@@ -27,6 +27,14 @@ function resolveRateLimitBucket(pathname: string): {
   }
 
   if (
+    pathname === "/api/whiteboard/model-3d" ||
+    pathname === "/api/whiteboard/molecule-3d" ||
+    pathname === "/api/whiteboard/protein-3d"
+  ) {
+    return { bucket: "api_general", limit: 120, windowMs: ONE_MINUTE_MS };
+  }
+
+  if (
     pathname.startsWith("/api/qbank") ||
     pathname.startsWith("/api/summary") ||
     pathname.startsWith("/api/morph") ||
@@ -131,7 +139,7 @@ export default clerkMiddleware(async (_auth, req) => {
 export const config = {
   matcher: [
     // Skip Next.js internals and all static files, unless found in search params
-    "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
+    "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest|wasm|glb)).*)",
     // Always run for API routes
     "/(api|trpc)(.*)",
     // Route Clerk's app-origin auto-proxy requests on *.vercel.app

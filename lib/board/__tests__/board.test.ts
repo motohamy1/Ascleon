@@ -370,7 +370,28 @@ describe("Living Board safe math compiler & 4-tier lab resolver", () => {
       ],
       script: [{ id: "seg-h", nodeId: "nh1", text: "Wall stress climbs." }],
     };
-    expect(resolveGuaranteedLabScene(heartSec).tier).toBe("anatomy-rig");
+    const heartLab = resolveGuaranteedLabScene(heartSec);
+    expect(heartLab.tier).toBe("glb-anatomy");
+    if (heartLab.tier === "glb-anatomy") {
+      expect(heartLab.packId).toBe("heart");
+    }
+
+    const elbowSec: LessonSection = {
+      id: "s-elbow",
+      title: "C5 Myotome Biceps Reflex",
+      kind: "clinical",
+      nodes: [
+        {
+          id: "ne1",
+          text: "Elbow flexion test via biceps brachii",
+          kind: "test",
+          tone: "normal",
+          source: { page: 9, quote: "Elbow flexion tests C5 root" },
+        },
+      ],
+      script: [{ id: "seg-e", nodeId: "ne1", text: "Test C5 elbow flexion." }],
+    };
+    expect(resolveGuaranteedLabScene(elbowSec).tier).toBe("anatomy-rig");
 
     const brokenSimSec: LessonSection = {
       id: "s-broken",

@@ -6,12 +6,14 @@ import {
   LessonTone,
 } from "@/types/lesson-board";
 import {
+  InkStroke,
   partialStroke,
   sketchArrow,
   sketchEllipse,
   sketchLine,
   sketchRoundedRect,
   SketchPoint,
+  strokeToPath2D,
 } from "./prng-sketch";
 import { synthesizeOpsFromSection } from "./validate";
 import { compileMathExpr } from "./math-presets";
@@ -121,6 +123,47 @@ export interface BoardOpsLayout {
   height: number;
   primitives: BoardPrimitive[];
   totalSeq: number;
+  target3dByNodeId?: Record<string, string>;
+}
+
+/**
+ * Computes the union bounding box in 1000x625 virtual board coordinates
+ * for all primitives tagged with `nodeId` (for Auto-Focus pan/zoom & 2D-to-3D click picking).
+ */
+export function getNodeBounds(
+  layout: BoardOpsLayout,
+  nodeId: string
+): { x: number; y: number; w: number; h: number } | null {
+  if (!nodeId) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const p of layout.primitives) {
+    if (p.nodeId !== nodeId) continue;
+    if (p.k === "stroke") {
+      for (const pt of p.points) {
+        if (pt.x < minX) minX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+    } else {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x + p.w > maxX) maxX = p.x + p.w;
+      if (p.y + p.h > maxY) maxY = p.y + p.h;
+    }
+  }
+
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+  return {
+    x: minX,
+    y: minY,
+    w: Math.max(24, maxX - minX),
+    h: Math.max(24, maxY - minY),
+  };
 }
 
 const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
@@ -1386,11 +1429,32 @@ export function layoutBoardOps(params: {
     }
   }
 
+  const target3dByNodeId: Record<string, string> = {};
+  for (const op of ops) {
+    if ("nodeId" in op && op.nodeId && "target3dId" in op && op.target3dId) {
+      target3dByNodeId[op.nodeId] = op.target3dId;
+    }
+    if (op.t === "flow") {
+      for (const st of op.steps) {
+        if (st.nodeId && st.target3dId) target3dByNodeId[st.nodeId] = st.target3dId;
+      }
+    } else if (op.t === "cycle") {
+      for (const nd of op.nodes) {
+        if (nd.nodeId && nd.target3dId) target3dByNodeId[nd.nodeId] = nd.target3dId;
+      }
+    } else if (op.t === "timeline") {
+      for (const ev of op.events) {
+        if (ev.nodeId && ev.target3dId) target3dByNodeId[ev.nodeId] = ev.target3dId;
+      }
+    }
+  }
+
   return {
     width: BOARD.w,
     height: BOARD.h,
     primitives,
     totalSeq: Math.max(1, seq),
+    target3dByNodeId,
   };
 }
 
@@ -1426,7 +1490,9 @@ export function revealAt(
 
   const clamped = Math.max(0, Math.min(1, fraction));
   const totalSeq = Math.max(1, layout.totalSeq);
-  const floatSeq = clamped * totalSeq + 0.35; // gentle lead-in so first stroke starts moving immediately
+  // Gentle audio-lead pacing so ink completes slightly ahead of narration cue end
+  const leadFraction = Math.min(1, clamped * 1.12);
+  const floatSeq = leadFraction * totalSeq + 0.52;
 
   let penTip: BoardRevealFrame["penTip"] = null;
   let latestActiveSeq = -1;
@@ -1455,4 +1521,199 @@ export function revealAt(
   }
 
   return { progressById, visibleStrokes, penTip };
+}
+
+export interface PaintBoardCanvasOptions {
+  targetW: number;
+  targetH: number;
+  fraction: number;
+  isPosterFull?: boolean;
+  activeNodeId?: string | null;
+  includeTextForExport?: boolean;
+  studentInk?: InkStroke[];
+}
+
+function drawStrokeBatch(
+  ctx: CanvasRenderingContext2D,
+  strokes: Array<{ points: SketchPoint[]; color: string; width: number; alpha?: number }>
+) {
+  for (const s of strokes) {
+    if (s.points.length < 2) continue;
+    ctx.save();
+    ctx.globalAlpha = s.alpha ?? 1;
+    ctx.fillStyle = s.color;
+    ctx.strokeStyle = s.color;
+    const path = strokeToPath2D(s.points, s.width);
+    if (path) {
+      ctx.fill(path);
+    } else {
+      ctx.lineWidth = s.width;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(s.points[0].x, s.points[0].y);
+      for (let i = 1; i < s.points.length; i++) {
+        ctx.lineTo(s.points[i].x, s.points[i].y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+export function paintBoardOpsToCanvas(
+  canvas: HTMLCanvasElement,
+  layout: BoardOpsLayout,
+  opts: PaintBoardCanvasOptions
+) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const {
+    targetW,
+    targetH,
+    fraction,
+    isPosterFull = false,
+    activeNodeId = null,
+    includeTextForExport = false,
+    studentInk = [],
+  } = opts;
+
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const reveal = revealAt(layout, fraction, { isPosterFull, activeNodeId });
+
+  ctx.save();
+  ctx.scale(targetW / BOARD.w, targetH / BOARD.h);
+
+  if (includeTextForExport) {
+    ctx.fillStyle = "#FCFBF8";
+    ctx.fillRect(0, 0, BOARD.w, BOARD.h);
+    ctx.fillStyle = "rgba(148, 163, 184, 0.35)";
+    for (let gx = 24; gx < BOARD.w; gx += 24) {
+      for (let gy = 24; gy < BOARD.h; gy += 24) {
+        ctx.beginPath();
+        ctx.arc(gx, gy, 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else {
+    ctx.clearRect(0, 0, BOARD.w, BOARD.h);
+  }
+
+  for (const prim of layout.primitives) {
+    if (prim.k !== "fill") continue;
+    const p = reveal.progressById[prim.id] ?? 0;
+    if (p <= 0.02) continue;
+    ctx.save();
+    ctx.globalAlpha = (prim.alpha ?? 0.85) * Math.min(1, p * 1.4);
+    ctx.fillStyle = prim.color;
+    ctx.beginPath();
+    ctx.roundRect(prim.x, prim.y, prim.w, prim.h, prim.r);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  if (activeNodeId && !isPosterFull) {
+    for (const prim of layout.primitives) {
+      if (prim.k === "fill" && prim.nodeId === activeNodeId) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(255, 76, 0, 0.48)";
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.roundRect(prim.x - 4, prim.y - 4, prim.w + 8, prim.h + 8, prim.r + 3);
+        ctx.stroke();
+        ctx.restore();
+        break;
+      }
+    }
+  }
+
+  if (includeTextForExport) {
+    for (const prim of layout.primitives) {
+      if (prim.k === "text") {
+        const p = reveal.progressById[prim.id] ?? 0;
+        if (p <= 0.05) continue;
+        ctx.save();
+        ctx.fillStyle = prim.color;
+        ctx.font = `${prim.weight} ${prim.fontSize}px ${
+          prim.fontKind === "mono"
+            ? "monospace"
+            : prim.fontKind === "body"
+            ? "sans-serif"
+            : "Kalam, Caveat, cursive"
+        }`;
+        ctx.textBaseline = "middle";
+        const ty = prim.y + prim.h / 2;
+        let tx = prim.x;
+        if (prim.align === "center") {
+          ctx.textAlign = "center";
+          tx = prim.x + prim.w / 2;
+        } else if (prim.align === "right") {
+          ctx.textAlign = "right";
+          tx = prim.x + prim.w;
+        } else {
+          ctx.textAlign = "left";
+        }
+        const measured = ctx.measureText(prim.text).width;
+        if (measured > prim.w && prim.w > 0) {
+          const sx = Math.max(BOARD.minScale, prim.w / measured);
+          ctx.translate(tx, ty);
+          ctx.scale(sx, 1);
+          ctx.fillText(prim.text, 0, 0);
+        } else {
+          ctx.fillText(prim.text, tx, ty);
+        }
+        ctx.restore();
+      } else if (prim.k === "formula") {
+        ctx.save();
+        ctx.fillStyle = prim.color;
+        ctx.font = "600 18px serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(prim.tex, prim.x + prim.w / 2, prim.y + prim.h / 2);
+        ctx.restore();
+      }
+    }
+  }
+
+  const strokes: Array<{ points: SketchPoint[]; color: string; width: number; alpha?: number }> = [];
+  for (const prim of layout.primitives) {
+    if (prim.k !== "stroke") continue;
+    const pts = reveal.visibleStrokes.get(prim.id);
+    if (!pts || pts.length < 2) continue;
+    strokes.push({
+      points: pts,
+      color: prim.color,
+      width: prim.width,
+      alpha: prim.alpha,
+    });
+  }
+  drawStrokeBatch(ctx, strokes);
+
+  for (const s of studentInk) {
+    if (s.k !== "h" || s.points.length < 2) continue;
+    ctx.save();
+    ctx.globalCompositeOperation = "multiply";
+    ctx.globalAlpha = 0.38;
+    ctx.strokeStyle = s.c;
+    ctx.lineWidth = s.w;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(s.points[0].x, s.points[0].y);
+    for (let i = 1; i < s.points.length; i++) {
+      ctx.lineTo(s.points[i].x, s.points[i].y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+  drawStrokeBatch(
+    ctx,
+    studentInk
+      .filter((s) => s.k === "p")
+      .map((s) => ({ points: s.points, color: s.c, width: s.w, alpha: 1 }))
+  );
+
+  ctx.restore();
 }

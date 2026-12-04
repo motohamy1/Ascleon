@@ -6,9 +6,11 @@ import {
   BookOpen,
   Box,
   Captions,
+  CircleDot,
   Columns2,
   Download,
   Eraser,
+  Film,
   Highlighter,
   LayoutGrid,
   Loader2,
@@ -38,6 +40,7 @@ import { layoutBoardOps } from "@/lib/board/ops-layout";
 import { resolveGuaranteedLabScene } from "@/lib/board/math-presets";
 import { computeBoardTimeline } from "@/lib/board/timeline";
 import { synthesizeChallengeFromSection } from "@/lib/board/validate";
+import { exportLessonVideo } from "@/lib/board/video-exporter";
 import { useLessonAudioEngine, warmLessonAudioContext } from "@/hooks/useLessonAudioEngine";
 import { WHITEBOARD_NARRATOR_VOICES } from "@/lib/whiteboard/voices";
 import { LessonBoardData } from "@/types/lesson-board";
@@ -48,6 +51,11 @@ import {
   InkTool,
 } from "./HandwrittenBoardSurface";
 import { LabScene3D, LabScene3DHandle } from "./lab/LabScene3D";
+import {
+  StageInkOverlay,
+  StageInkOverlayHandle,
+  StageInkTool,
+} from "./StageInkOverlay";
 import { BoardChallengePanel } from "./BoardChallengePanel";
 
 interface LessonBoardPlayerProps {
@@ -103,10 +111,18 @@ export function LessonBoardPlayer({
   const [showSources, setShowSources] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
 
-  // Student Freehand Ink State (Explore Mode)
-  const [inkTool, setInkTool] = useState<InkTool>("none");
-  const [inkColor, setInkColor] = useState<string>("#1D4ED8");
+  // Student Freehand Ink State (Unified 2D + 3D Explore Mode)
+  const [inkTool, setInkTool] = useState<StageInkTool>("none");
+  const [inkColor, setInkColor] = useState<string>("#FF4C00");
   const [inkHistory, setInkHistory] = useState({ canUndo: false, canRedo: false, count: 0 });
+  const [stageInkHistory, setStageInkHistory] = useState({ canUndo: false, canRedo: false, count: 0 });
+
+  // Bidirectional 2D <-> 3D Spatial Tethering
+  const [tetheredNodeId, setTetheredNodeId] = useState<string | null>(null);
+  const [focused3dId, setFocused3dId] = useState<string | null>(null);
+
+  // Client-side Video Export progress
+  const [videoExportPct, setVideoExportPct] = useState<number | null>(null);
 
   // Ask-at-this-step Sticky Note Q&A
   const [showAskBox, setShowAskBox] = useState(false);
@@ -119,6 +135,8 @@ export function LessonBoardPlayer({
   } | null>(null);
 
   const boardSurfaceRef = useRef<HandwrittenBoardSurfaceHandle | null>(null);
+  const stageInkRef = useRef<StageInkOverlayHandle | null>(null);
+  const stageBoxRef = useRef<HTMLDivElement | null>(null);
   const lab3DRef = useRef<LabScene3DHandle | null>(null);
 
   const voiceTrack = lesson.voiceTracks?.[lesson.activeVoiceId];
@@ -286,10 +304,36 @@ export function LessonBoardPlayer({
       const contextText = activeSection.nodes
         .map((n) => `${n.text}${n.detail ? ` (${n.detail})` : ""}: "${n.source.quote}"`)
         .join("\n");
-      const inkDataUrl =
-        inkHistory.count > 0
-          ? boardSurfaceRef.current?.exportToCanvas(1200)?.toDataURL("image/png") || undefined
-          : undefined;
+
+      const boardCanvas = boardSurfaceRef.current?.exportToCanvas(1200) || null;
+      const threeCanvas = lab3DRef.current?.captureFrameCanvas() || null;
+      const overlayInkCanvas = stageInkRef.current?.exportInkCanvas(1200, 750) || null;
+
+      let inkDataUrl: string | undefined;
+      if (boardCanvas || threeCanvas || overlayInkCanvas) {
+        const comp = document.createElement("canvas");
+        comp.width = 1200;
+        comp.height = 750;
+        const cctx = comp.getContext("2d");
+        if (cctx) {
+          cctx.fillStyle = "#FCFBF8";
+          cctx.fillRect(0, 0, comp.width, comp.height);
+          if (boardCanvas && threeCanvas && stageSplit === "split") {
+            cctx.drawImage(boardCanvas, 0, 0, 660, 750);
+            cctx.drawImage(threeCanvas, 668, 0, 532, 750);
+          } else if (threeCanvas && stageSplit === "3d") {
+            cctx.drawImage(threeCanvas, 0, 0, comp.width, comp.height);
+          } else if (boardCanvas) {
+            cctx.drawImage(boardCanvas, 0, 0, comp.width, comp.height);
+          }
+          if (overlayInkCanvas) {
+            cctx.drawImage(overlayInkCanvas, 0, 0, comp.width, comp.height);
+          }
+          inkDataUrl = comp.toDataURL("image/png");
+        }
+      }
+
+      const hasAnyInk = inkHistory.count > 0 || stageInkHistory.count > 0;
       const res = await fetch("/api/reader-assistant", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -299,7 +343,9 @@ export function LessonBoardPlayer({
           query: q,
           currentPageNumber: activeSection.nodes[0]?.source.page || 1,
           currentSegmentContent: `Section "${activeSection.title}":\n${contextText}${
-            inkDataUrl ? "\n[Student drew an annotation sketch on the attached whiteboard image.]" : ""
+            hasAnyInk
+              ? "\n[Student drew an annotation or circled an area on the attached 2D/3D whiteboard image.]"
+              : ""
           }`,
           selectedImage: inkDataUrl,
           language: lesson.language,
@@ -322,6 +368,43 @@ export function LessonBoardPlayer({
       setShowAskBox(false);
     } finally {
       setAskLoading(false);
+    }
+  };
+
+  const handleShareVideo = async (aspect: "16:9" | "9:16") => {
+    if (videoExportPct !== null || !activeSection) return;
+    engine.pause();
+    setShowMoreMenu(false);
+    setVideoExportPct(1);
+    try {
+      const res = await exportLessonVideo({
+        aspect,
+        title: lesson.title,
+        sectionTitle: activeSection.title,
+        durationMs: activeSecDurationMs,
+        layout: activeOpsLayout,
+        audioUrl: activeSecTrack?.audioUrl,
+        captions: activeSecTrack?.cues || activeSection.script.map((s, i) => ({
+          text: s.text,
+          startMs: i * 3500,
+          endMs: (i + 1) * 3500,
+        })),
+        capture3DFrame: () => lab3DRef.current?.captureFrameCanvas() || null,
+        onProgress: (p) => setVideoExportPct(Math.max(1, Math.round(p * 100))),
+      });
+      const url = URL.createObjectURL(res.blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = res.filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported ${aspect} video clip!`);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Could not export video clip."
+      );
+    } finally {
+      setVideoExportPct(null);
     }
   };
 
@@ -579,6 +662,26 @@ export function LessonBoardPlayer({
 
           <button
             type="button"
+            onClick={() => handleShareVideo("16:9")}
+            disabled={videoExportPct !== null}
+            title="Share as Narrated Video (16:9)"
+            className="cursor-pointer flex items-center gap-1 rounded-full border-[1.5px] border-[var(--study-pill-border)] bg-[var(--study-surface-muted)] px-2 py-0.5 font-mono text-[9.5px] font-bold text-[var(--study-text)] hover:bg-[color:var(--orange)] hover:text-[#0f0e10] disabled:opacity-50"
+          >
+            {videoExportPct !== null ? (
+              <>
+                <Loader2 className="size-3 animate-spin" />
+                <span>{videoExportPct}%</span>
+              </>
+            ) : (
+              <>
+                <Film className="size-3" />
+                <span className="hidden md:inline">Video</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={handlePrintStudySheet}
             title="Print / Save PDF Study Sheet"
             className="cursor-pointer rounded-full border-[1.5px] border-[var(--study-pill-border)] bg-[var(--study-surface-muted)] p-1 text-[var(--study-text)] hover:bg-[var(--study-glass-hover)]"
@@ -641,6 +744,27 @@ export function LessonBoardPlayer({
                   </div>
                 </div>
 
+                <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[var(--study-border)]">
+                  <button
+                    type="button"
+                    disabled={videoExportPct !== null}
+                    onClick={() => handleShareVideo("16:9")}
+                    className="cursor-pointer flex items-center justify-center gap-1 rounded-xl border border-[var(--study-border)] bg-[var(--study-surface-muted)] px-2 py-1.5 font-mono text-[9.5px] font-black uppercase hover:bg-[color:var(--orange)] hover:text-[#0f0e10] disabled:opacity-45"
+                  >
+                    <Film className="size-3" />
+                    <span>16:9 MP4</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={videoExportPct !== null}
+                    onClick={() => handleShareVideo("9:16")}
+                    className="cursor-pointer flex items-center justify-center gap-1 rounded-xl border border-[var(--study-border)] bg-[var(--study-surface-muted)] px-2 py-1.5 font-mono text-[9.5px] font-black uppercase hover:bg-[color:var(--orange)] hover:text-[#0f0e10] disabled:opacity-45"
+                  >
+                    <Film className="size-3" />
+                    <span>9:16 Clip</span>
+                  </button>
+                </div>
+
                 {onChangeScope && (
                   <button
                     type="button"
@@ -689,12 +813,12 @@ export function LessonBoardPlayer({
         </div>
       </div>
 
-      {/* Explore Mode Freehand Student Ink Toolbar */}
-      {mode === "explore" && !isOverview && stageSplit !== "3d" && (
+      {/* Explore Mode Unified Student Ink Toolbar (2D Board + 3D Lab Overlay!) */}
+      {mode === "explore" && !isOverview && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--study-border)] bg-[var(--study-surface)] backdrop-blur-md px-3 py-1.5 text-xs text-[var(--study-text)]">
           <div className="flex items-center gap-1">
             <span className="font-mono text-[9.5px] font-black uppercase text-[var(--study-text-muted)] mr-1">
-              Annotate:
+              {has3DScene && stageSplit !== "2d" ? "Annotate 2D+3D:" : "Annotate:"}
             </span>
             <button
               type="button"
@@ -708,6 +832,19 @@ export function LessonBoardPlayer({
             >
               <PenTool className="size-3" />
               <span>Pen</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setInkTool((t) => (t === "circle" ? "none" : "circle"))}
+              className={cn(
+                "cursor-pointer flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold",
+                inkTool === "circle"
+                  ? "border-[var(--study-panel-border)] bg-[#ff4c00] text-[#0f0e10]"
+                  : "border-[var(--study-border-strong)] bg-[var(--study-surface-muted)] text-[var(--study-text)]"
+              )}
+            >
+              <CircleDot className="size-3" />
+              <span>Circle</span>
             </button>
             <button
               type="button"
@@ -759,51 +896,79 @@ export function LessonBoardPlayer({
           </div>
 
           <div className="flex items-center gap-1">
-            <button
-              type="button"
-              disabled={!inkHistory.canUndo}
-              onClick={() => boardSurfaceRef.current?.undoInk()}
-              title="Undo stroke"
-              className="cursor-pointer rounded-full border border-[var(--study-border-strong)] bg-[var(--study-surface-muted)] text-[var(--study-text)] p-1 disabled:opacity-35"
-            >
-              <Undo2 className="size-3" />
-            </button>
-            <button
-              type="button"
-              disabled={!inkHistory.canRedo}
-              onClick={() => boardSurfaceRef.current?.redoInk()}
-              title="Redo stroke"
-              className="cursor-pointer rounded-full border border-[var(--study-border-strong)] bg-[var(--study-surface-muted)] text-[var(--study-text)] p-1 disabled:opacity-35"
-            >
-              <Redo2 className="size-3" />
-            </button>
-            <button
-              type="button"
-              disabled={inkHistory.count === 0}
-              onClick={() => boardSurfaceRef.current?.clearInk()}
-              title="Clear all ink"
-              className="cursor-pointer rounded-full border border-[var(--study-border-strong)] bg-[var(--study-surface-muted)] p-1 text-red-500 disabled:opacity-35"
-            >
-              <Trash2 className="size-3" />
-            </button>
+            {(() => {
+              const useStageOverlay = has3DScene && stageSplit !== "2d";
+              const canUndo = useStageOverlay ? stageInkHistory.canUndo : inkHistory.canUndo;
+              const canRedo = useStageOverlay ? stageInkHistory.canRedo : inkHistory.canRedo;
+              const count = useStageOverlay ? stageInkHistory.count : inkHistory.count;
+              return (
+                <>
+                  <button
+                    type="button"
+                    disabled={!canUndo}
+                    onClick={() =>
+                      useStageOverlay
+                        ? stageInkRef.current?.undo()
+                        : boardSurfaceRef.current?.undoInk()
+                    }
+                    title="Undo stroke"
+                    className="cursor-pointer rounded-full border border-[var(--study-border-strong)] bg-[var(--study-surface-muted)] text-[var(--study-text)] p-1 disabled:opacity-35"
+                  >
+                    <Undo2 className="size-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canRedo}
+                    onClick={() =>
+                      useStageOverlay
+                        ? stageInkRef.current?.redo()
+                        : boardSurfaceRef.current?.redoInk()
+                    }
+                    title="Redo stroke"
+                    className="cursor-pointer rounded-full border border-[var(--study-border-strong)] bg-[var(--study-surface-muted)] text-[var(--study-text)] p-1 disabled:opacity-35"
+                  >
+                    <Redo2 className="size-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={count === 0}
+                    onClick={() => {
+                      if (useStageOverlay) stageInkRef.current?.clear();
+                      else boardSurfaceRef.current?.clearInk();
+                    }}
+                    title="Clear all ink"
+                    className="cursor-pointer rounded-full border border-[var(--study-border-strong)] bg-[var(--study-surface-muted)] p-1 text-red-500 disabled:opacity-35"
+                  >
+                    <Trash2 className="size-3" />
+                  </button>
+                </>
+              );
+            })()}
             <button
               type="button"
               onClick={() => {
                 engine.pause();
                 setShowAskBox(true);
               }}
-              title="Ask AI about your sketch or step"
+              title="Ask AI about your circled area or step"
               className="cursor-pointer flex items-center gap-1 rounded-full border border-[var(--study-panel-border)] bg-[color:var(--orange)] px-2 py-0.5 font-mono text-[10px] font-black text-[#0f0e10] transition-transform hover:brightness-105"
             >
               <MessageCircleQuestion className="size-3" />
-              <span>Ask Sketch</span>
+              <span>
+                {stageInkHistory.count > 0 || inkHistory.count > 0
+                  ? "Ask Circled"
+                  : "Ask Sketch"}
+              </span>
             </button>
           </div>
         </div>
       )}
 
       {/* Main Living Stage */}
-      <div className="study-dotted-canvas relative flex-1 min-h-[260px] p-2 sm:p-3 overflow-hidden">
+      <div
+        ref={stageBoxRef}
+        className="study-dotted-canvas relative flex-1 min-h-[260px] p-2 sm:p-3 overflow-hidden"
+      >
         {isOverview ? (
           <div className="size-full rounded-[14px] overflow-hidden border-2 border-[var(--study-panel-border)]">
             <LessonBoardCanvas
@@ -837,9 +1002,14 @@ export function LessonBoardPlayer({
                 scene={activeLabScene}
                 section={activeSection}
                 links={lesson.links}
-                activeNodeId={timeline.activeNodeId}
+                activeNodeId={timeline.activeNodeId || tetheredNodeId}
+                focused3dId={focused3dId}
                 timelineFraction={sectionFraction}
                 language={lesson.language}
+                onSelectStructure={(id) => {
+                  const matched = activeSection.nodes.find((n) => n.id === id);
+                  if (matched) setTetheredNodeId(matched.id);
+                }}
                 onNavigateToPage={onNavigateToPage}
               />
             )}
@@ -847,7 +1017,7 @@ export function LessonBoardPlayer({
         ) : (
           <div
             className={cn(
-              "grid size-full gap-2.5",
+              "grid size-full gap-2.5 relative",
               stageSplit === "split" && has3DScene
                 ? isCinema
                   ? "grid-cols-1 lg:grid-cols-[1.25fr_1fr]"
@@ -863,9 +1033,17 @@ export function LessonBoardPlayer({
                   fraction={sectionFraction}
                   isPlaying={engine.isPlaying}
                   isPosterFull={isPosterFull}
-                  activeNodeId={timeline.activeNodeId}
-                  inkTool={mode === "explore" ? inkTool : "none"}
+                  activeNodeId={timeline.activeNodeId || tetheredNodeId}
+                  inkTool={
+                    mode === "explore" && (!has3DScene || stageSplit === "2d")
+                      ? ((inkTool === "circle" ? "pen" : inkTool) as InkTool)
+                      : "none"
+                  }
                   inkColor={inkColor}
+                  onSelectNode={(nodeId, target3dId) => {
+                    setTetheredNodeId(nodeId);
+                    setFocused3dId(target3dId || nodeId);
+                  }}
                   onNavigateToPage={onNavigateToPage}
                   onInkHistoryChange={setInkHistory}
                 />
@@ -879,12 +1057,27 @@ export function LessonBoardPlayer({
                   scene={activeLabScene}
                   section={activeSection}
                   links={lesson.links}
-                  activeNodeId={timeline.activeNodeId}
+                  activeNodeId={timeline.activeNodeId || tetheredNodeId}
+                  focused3dId={focused3dId}
                   timelineFraction={sectionFraction}
                   language={lesson.language}
+                  onSelectStructure={(id) => {
+                    const matched = activeSection.nodes.find((n) => n.id === id);
+                    if (matched) setTetheredNodeId(matched.id);
+                    else setFocused3dId(id);
+                  }}
                   onNavigateToPage={onNavigateToPage}
                 />
               </div>
+            )}
+
+            {has3DScene && stageSplit !== "2d" && (
+              <StageInkOverlay
+                ref={stageInkRef}
+                tool={mode === "explore" ? inkTool : "none"}
+                color={inkColor}
+                onHistoryChange={setStageInkHistory}
+              />
             )}
           </div>
         )}

@@ -6,7 +6,11 @@ import {
   PROCEDURAL_3D_BLUEPRINTS,
   Procedural3DBlueprintId,
 } from "@/types/lesson-board";
-import { matchReal3DAsset } from "./anatomy-registry";
+import {
+  ANATOMY_PACK_CATALOG,
+  buildPackUrl,
+  matchReal3DAsset,
+} from "./anatomy-registry";
 
 // =============================================================================
 // SAFE DETERMINISTIC MATH EXPRESSION COMPILER (Zero eval / Zero Function)
@@ -504,12 +508,12 @@ const PROCEDURAL_KEYWORDS: Array<{
 ];
 
 const SIM_KEYWORDS: Array<{ presetId: keyof typeof CANONICAL_SIM_PRESETS; re: RegExp }> = [
-  { presetId: "frank_starling", re: /\b(frank.?starling|stroke volume|cardiac output|preload|contractility|inotropy)\b/i },
-  { presetId: "michaelis_menten", re: /\b(michaelis|menten|vmax|km|enzyme kinetics|saturation)\b/i },
-  { presetId: "dose_response", re: /\b(dose.?response|ec50|emax|potency|efficacy|agonist|antagonist)\b/i },
-  { presetId: "oxyhemoglobin", re: /\b(bohr|dissociation|hemoglobin|sao2|p50|oxygen affinity)\b/i },
-  { presetId: "pk_washout", re: /\b(half.?life|clearance|pharmacokinetic\w*|elimination|first.?order)\b/i },
-  { presetId: "action_potential", re: /\b(action potential|depolariz\w*|repolariz\w*|threshold|nernst|membrane potential)\b/i },
+  { presetId: "frank_starling", re: /\b(frank.?starling|stroke volume|cardiac output curve|preload curve|contractility curve|inotropy curve)\b/i },
+  { presetId: "michaelis_menten", re: /\b(michaelis|menten|vmax|km|enzyme kinetics|saturation curve)\b/i },
+  { presetId: "dose_response", re: /\b(dose.?response|ec50|emax|potency curve|efficacy curve)\b/i },
+  { presetId: "oxyhemoglobin", re: /\b(bohr shift|oxyhemoglobin dissociation|oxygen dissociation curve|sao2 curve|p50 shift)\b/i },
+  { presetId: "pk_washout", re: /\b(half.?life elimination|first.?order elimination|plasma clearance curve|washout curve)\b/i },
+  { presetId: "action_potential", re: /\b(nernst equation|membrane potential curve|action potential curve)\b/i },
 ];
 
 export function isKnownAnatomyModel(id: string): id is AnatomyRigModelId {
@@ -520,6 +524,26 @@ export function isKnownProceduralBlueprint(id: string): id is Procedural3DBluepr
   return (PROCEDURAL_3D_BLUEPRINTS as readonly string[]).includes(id);
 }
 
+const VALID_GEOMETRY_SHAPES = new Set([
+  "cube",
+  "prism",
+  "pyramid",
+  "cylinder",
+  "cone",
+  "octahedron",
+  "dodecahedron",
+]);
+
+const VALID_PHYSICS_PRESETS = new Set([
+  "incline",
+  "forces",
+  "pendulum",
+  "spring",
+  "projectile",
+  "lever",
+  "gradient-descent",
+]);
+
 /**
  * Guarantees that ANY section (even from a legacy V1 lesson or an invalid LLM labScene)
  * resolves to a valid, visually rich, non-blank 3D or Interactive Simulation scene.
@@ -528,18 +552,80 @@ export function resolveGuaranteedLabScene(
   section: Pick<LessonSection, "id" | "title" | "kind" | "nodes" | "labScene">,
   lessonTitle = ""
 ): LabSceneDescriptor {
+  const sectionCorpus = [
+    section.title,
+    ...section.nodes.map((n) => `${n.text} ${n.detail || ""}`),
+  ].join(" ");
+  const fullCorpus = `${lessonTitle} ${sectionCorpus}`;
+
   // 1. Validate caller-provided high-tier labScene if present
-  // Note: If the saved candidate is only a generic "smart-diagram-3d", allow deterministic
-  // domain inference below to upgrade it to a specialized Tier 1/2/3 model when keywords match!
+  // Note: If saved candidate is generic "smart-diagram-3d", allow domain upgrade below.
+  // Also auto-upgrade visceral "anatomy-rig" models without clinical joint exam pose/testOverlay to real HuBMAP GLBs!
   const candidate = section.labScene;
   if (candidate) {
-    if (candidate.tier === "glb-anatomy" && candidate.glbUrl) {
-      return candidate;
+    if (candidate.tier === "glb-anatomy") {
+      if (candidate.glbUrl) return candidate;
+      const spec = ANATOMY_PACK_CATALOG.find((p) => p.id === candidate.packId);
+      const url = spec
+        ? buildPackUrl(spec.glbFile, spec.id)
+        : candidate.packId
+        ? buildPackUrl(`${candidate.packId}.glb`, candidate.packId)
+        : null;
+      if (url) {
+        return {
+          ...candidate,
+          glbUrl: url,
+          highlightMeshes: candidate.highlightMeshes || spec?.defaultMeshes,
+          attribution: candidate.attribution || spec?.attribution,
+        };
+      }
     }
     if (candidate.tier === "molecule-3d" && candidate.compoundName) {
       return candidate;
     }
+    if (
+      candidate.tier === "element-3d" &&
+      Number.isInteger(candidate.atomicNumber) &&
+      candidate.atomicNumber >= 1 &&
+      candidate.atomicNumber <= 118
+    ) {
+      return candidate;
+    }
+    if (
+      candidate.tier === "protein-3d" &&
+      (candidate.pdbId || candidate.query)
+    ) {
+      return candidate;
+    }
+    if (
+      candidate.tier === "geometry-3d" &&
+      VALID_GEOMETRY_SHAPES.has(candidate.shape)
+    ) {
+      return candidate;
+    }
+    if (
+      candidate.tier === "physics-3d" &&
+      VALID_PHYSICS_PRESETS.has(candidate.preset)
+    ) {
+      return candidate;
+    }
     if (candidate.tier === "anatomy-rig" && isKnownAnatomyModel(candidate.model)) {
+      const hasClinicalJointOverlay =
+        Boolean(candidate.testOverlay) ||
+        Boolean(candidate.pose && Object.keys(candidate.pose).length > 0) ||
+        candidate.model === "elbow" ||
+        candidate.model === "shoulder";
+      if (hasClinicalJointOverlay) {
+        return candidate;
+      }
+      const upgraded = matchReal3DAsset(
+        `${candidate.model} ${sectionCorpus}`,
+        section.title,
+        section.nodes
+      );
+      if (upgraded) {
+        return upgraded;
+      }
       return candidate;
     }
     if (
@@ -571,21 +657,14 @@ export function resolveGuaranteedLabScene(
     }
   }
 
-  // 2. Deterministic keyword inference from section content + nodes + title
-  const sectionCorpus = [
-    section.title,
-    ...section.nodes.map((n) => `${n.text} ${n.detail || ""}`),
-  ].join(" ");
-  const fullCorpus = `${lessonTitle} ${sectionCorpus}`;
-
-  // Check if a curve simulator fits best for mechanism/diagnosis math concepts
+  // 2. Quantitative physiology/PK curve simulators when explicitly teaching curve dynamics
   for (const sim of SIM_KEYWORDS) {
     if (sim.re.test(sectionCorpus) || sim.re.test(fullCorpus)) {
       return CANONICAL_SIM_PRESETS[sim.presetId];
     }
   }
 
-  // Check Real 3D Asset Registry (PubChem molecules & configured Z-Anatomy .glb packs)
+  // 3. Real 3D Asset Registry (PubChem molecules, RCSB PDB proteins, 118 elements, 28 HuBMAP GLBs, 3D geometry & physics)
   const sectionRealAsset = matchReal3DAsset(
     sectionCorpus,
     section.title,
@@ -603,7 +682,7 @@ export function resolveGuaranteedLabScene(
     return fullRealAsset;
   }
 
-  // Check Tier 1 anatomy rigs
+  // 4. Articulated joint examination rigs (elbow / shoulder / goniometer exams)
   for (const item of ANATOMY_KEYWORDS) {
     if (item.re.test(sectionCorpus) || item.re.test(fullCorpus)) {
       const nodeLabels = section.nodes.slice(0, 4).map((n, idx) => ({

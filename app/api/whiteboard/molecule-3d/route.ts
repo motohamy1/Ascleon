@@ -1,4 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getWhiteboardAccess } from "@/lib/whiteboard/feature-gate";
+import {
+  computeMolecularFormulaAndMass,
+  getElementByZ,
+} from "@/lib/board/elements-data";
+
+export const dynamic = "force-dynamic";
 
 export interface MoleculeAtom {
   aid: number;
@@ -17,29 +24,11 @@ export interface MoleculeBond {
 export interface Molecule3DResponse {
   compoundName: string;
   cid: number;
+  formula: string;
+  molarMass: number;
   atoms: MoleculeAtom[];
   bonds: MoleculeBond[];
 }
-
-const ELEMENT_BY_Z: Record<number, string> = {
-  1: "H",
-  5: "B",
-  6: "C",
-  7: "N",
-  8: "O",
-  9: "F",
-  11: "Na",
-  12: "Mg",
-  15: "P",
-  16: "S",
-  17: "Cl",
-  19: "K",
-  20: "Ca",
-  26: "Fe",
-  30: "Zn",
-  35: "Br",
-  53: "I",
-};
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 120;
@@ -109,9 +98,10 @@ function normalizeMolecule(
     meanX += x;
     meanY += y;
     meanZ += z;
+    const spec = getElementByZ(Number(elems[i] ?? 6));
     rawAtoms.push({
       aid: aids[i],
-      element: ELEMENT_BY_Z[elems[i]] || "C",
+      element: spec?.symbol || "C",
       x,
       y,
       z,
@@ -141,17 +131,38 @@ function normalizeMolecule(
     });
   }
 
+  const { formula, molarMass } = computeMolecularFormulaAndMass(
+    atoms.map((a) => a.element)
+  );
+
   return {
     compoundName,
     cid: comp.id?.id?.cid || 0,
+    formula,
+    molarMass,
     atoms,
     bonds,
   };
 }
 
 export async function GET(req: NextRequest) {
+  const access = await getWhiteboardAccess();
+  if (!access.allowed) {
+    return NextResponse.json(
+      { error: "Whiteboard is currently locked." },
+      { status: 403, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  const cacheControl =
+    access.mode === "public" ? "public, max-age=86400" : "private, max-age=86400";
+
   const rawName = req.nextUrl.searchParams.get("name")?.trim() || "";
-  if (!rawName || rawName.length > 80 || !/^[\p{L}\p{N}\s\-(),']+$/u.test(rawName)) {
+  if (
+    !rawName ||
+    rawName.length > 80 ||
+    !/^[\p{L}\p{N}\s\-(),']+$/u.test(rawName)
+  ) {
     return NextResponse.json(
       { error: "Provide a valid ?name= compound parameter." },
       { status: 400 }
@@ -161,7 +172,10 @@ export async function GET(req: NextRequest) {
   const cacheKey = rawName.toLowerCase();
   const cached = moleculeCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
-    return NextResponse.json(cached.payload, { status: 200 });
+    return NextResponse.json(cached.payload, {
+      status: 200,
+      headers: { "Cache-Control": cacheControl },
+    });
   }
 
   const encoded = encodeURIComponent(rawName);
@@ -190,5 +204,8 @@ export async function GET(req: NextRequest) {
   }
 
   setCache(cacheKey, normalized);
-  return NextResponse.json(normalized, { status: 200 });
+  return NextResponse.json(normalized, {
+    status: 200,
+    headers: { "Cache-Control": cacheControl },
+  });
 }

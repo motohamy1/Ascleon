@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 14px 14px 18px; color: var(--foreground); font-family: var(--font-sans, ui-sans-serif, system-ui);
+    background: transparent; -webkit-font-smoothing: antialiased;
+  }
+  .wrap { display: flex; flex-direction: column; gap: 10px; max-width: 960px; }
+
+  .topbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted-foreground); }
+  .title { font-weight: 650; color: var(--foreground); font-size: 13.5px; letter-spacing: .01em; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px;
+    border: 1px solid var(--border); background: color-mix(in oklab, var(--card) 70%, transparent);
+    font-size: 11.5px; white-space: nowrap;
+  }
+  .chip.live { border-color: color-mix(in oklab, var(--accent) 55%, var(--border)); color: var(--accent); }
+  .dot { width: 6px; height: 6px; border-radius: 999px; background: var(--accent); }
+  .spacer { flex: 1 1 auto; }
+
+  .board-shell { position: relative; }
+  .paper {
+    position: relative; border-radius: 14px; border: 1px solid var(--border);
+    background: var(--card); padding: 22px 26px 24px; overflow: hidden;
+    box-shadow: 0 1px 2px rgb(0 0 0 / .04), 0 14px 40px -24px rgb(0 0 0 / .45);
+  }
+  .grain { position: absolute; inset: 0; opacity: .18; pointer-events: none;
+    background-image: radial-gradient(circle at 20% 30%, currentColor 0.4px, transparent 0.5px);
+    background-size: 7px 7px; color: var(--muted-foreground); }
+  .board { position: relative; display: grid; grid-template-columns: 1.15fr .85fr; gap: 18px 26px; align-items: start; }
+  @media (max-width: 620px) {
+    .board { grid-template-columns: 1fr; }
+    .figure { order: 3; max-width: none; justify-self: stretch; }
+    .figcap { padding-right: 0; margin-bottom: 14px; }
+    .paper { padding: 18px 16px 20px; }
+  }
+
+  .hand { font-family: "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive; font-weight: 600; letter-spacing: .2px; }
+  h1.hand { font-size: clamp(22px, 3.2vw, 31px); margin: 0 0 4px; line-height: 1.12; }
+  .rule { height: 3px; border-radius: 3px; background: var(--foreground); opacity: .55; transform-origin: left center;
+    width: min(300px, 78%); margin-bottom: 16px; }
+
+  .line { font-family: "Segoe Print", "Bradley Hand", cursive; font-size: clamp(15px, 1.9vw, 18px); line-height: 1.45; margin: 0 0 10px; }
+  .muted { color: var(--muted-foreground); }
+  .accent { color: var(--accent); }
+
+  .formula { font-family: ui-serif, Georgia, serif; font-size: clamp(17px, 2.1vw, 20px); padding: 8px 12px; border-radius: 10px;
+    border: 1px dashed color-mix(in oklab, var(--border) 80%, var(--foreground) 20%); display: inline-block; background: transparent; }
+  .formula i { font-style: italic; }
+
+  .figure { border: 1px solid var(--border); border-radius: 12px; padding: 10px; max-width: 430px; justify-self: end; align-self: start; }
+  .figure svg { width: 100%; height: auto; max-height: 250px; display: block; }
+  .figcap { font-family: "Segoe Print", cursive; font-size: 12.5px; color: var(--muted-foreground); margin-top: 6px; padding-right: 84px; text-wrap: balance; }
+
+  .cite { position: absolute; right: 14px; top: 14px; font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase;
+    padding: 3px 7px; border-radius: 6px; border: 1px solid var(--border); color: var(--muted-foreground); background: var(--card); }
+
+  .follow { position: absolute; right: 14px; bottom: 10px; font-size: 11px;
+    padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--card);
+    color: var(--muted-foreground); display: none; }
+  .follow.on { display: inline-flex; gap: 6px; align-items: center; }
+
+  .pen { position: absolute; width: 9px; height: 9px; border-radius: 999px; background: var(--foreground);
+    box-shadow: 0 0 0 5px color-mix(in oklab, var(--foreground) 10%, transparent); opacity: 0; }
+  .pen.on { animation: penMove 3.4s ease-in-out .35s 1 forwards; }
+  @keyframes penMove {
+    0%   { opacity: 1; transform: translate(8px, 150px); }
+    45%  { opacity: 1; transform: translate(190px, 148px); }
+    70%  { opacity: 1; transform: translate(214px, 150px); }
+    100% { opacity: 0; transform: translate(300px, 150px); }
+  }
+
+  .draw { stroke-dasharray: var(--len, 400); stroke-dashoffset: var(--len, 400); }
+  .go .draw { animation: ink 1.1s cubic-bezier(.4,.1,.2,1) forwards; }
+  .go .d1 { animation-delay: .15s; } .go .d2 { animation-delay: .55s; }
+  .go .d3 { animation-delay: .95s; } .go .d4 { animation-delay: 1.35s; }
+  @keyframes ink { to { stroke-dashoffset: 0; } }
+
+  .fade { opacity: 0; }
+  .go .fade { animation: in .5s ease forwards; }
+  .go .f1 { animation-delay: .1s; } .go .f2 { animation-delay: .6s; } .go .f3 { animation-delay: 1.1s; } .go .f4 { animation-delay: 1.6s; }
+  @keyframes in { to { opacity: 1; } }
+
+  .live {
+    display: flex; gap: 10px; align-items: flex-start; border: 1px solid color-mix(in oklab, var(--accent) 40%, var(--border));
+    background: color-mix(in oklab, var(--accent) 7%, transparent); border-radius: 12px; padding: 10px 12px; font-size: 12.5px;
+  }
+  .live b { color: var(--accent); font-weight: 600; }
+  .badge { margin-left: auto; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted-foreground);
+    border: 1px solid var(--border); border-radius: 5px; padding: 2px 6px; white-space: nowrap; }
+
+  .caption { font-size: 13px; color: var(--muted-foreground); min-height: 18px; text-wrap: pretty; }
+  .caption b { color: var(--foreground); font-weight: 600; }
+
+  .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border-radius: 8px;
+    border: 1px solid var(--border); background: transparent; color: var(--foreground); font-size: 12px; cursor: pointer; }
+  .btn:hover { background: color-mix(in oklab, var(--foreground) 6%, transparent); }
+  .btn.primary { background: var(--foreground); color: var(--card); border-color: var(--foreground); }
+  .btn svg { width: 13px; height: 13px; }
+
+  .track { flex: 1 1 220px; display: flex; align-items: center; gap: 0; position: relative; height: 22px; min-width: 180px; }
+  .track .bar { position: absolute; left: 0; right: 0; height: 3px; border-radius: 3px; background: var(--border); }
+  .track .fill { position: absolute; left: 0; height: 3px; border-radius: 3px; background: var(--foreground); width: 34%; }
+  .tick { position: relative; width: 3px; height: 3px; border-radius: 999px; background: var(--muted-foreground); margin: 0 auto; opacity: .55; }
+  .tick.done { opacity: 1; background: var(--foreground); }
+  .tick.now { width: 9px; height: 9px; background: var(--accent); opacity: 1; box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent); }
+  .ticks { position: absolute; inset: 0; display: flex; justify-content: space-between; align-items: center; padding: 0 2px; }
+
+  .composer { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 10px; padding: 6px 8px; }
+  .composer input { flex: 1; border: 0; background: transparent; color: var(--foreground); font-size: 12.5px; outline: none; }
+  .icon-btn { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; border: 0; background: transparent;
+    color: var(--muted-foreground); cursor: pointer; }
+  .icon-btn:hover { background: color-mix(in oklab, var(--foreground) 7%, transparent); color: var(--foreground); }
+  .icon-btn svg { width: 14px; height: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="topbar">
+    <span class="title">Cardiac output — preload &amp; stroke volume</span>
+    <span class="chip">Guyton ch. 12</span>
+    <span class="chip">EN · <span class="muted">عربي</span></span>
+    <span class="spacer"></span>
+    <span class="chip live"><span class="dot"></span> live insert committed</span>
+  </div>
+
+  <div class="board-shell">
+    <div class="paper" id="paper">
+      <div class="grain"></div>
+      <div class="cite">from p. 214</div>
+
+      <div class="board">
+        <div>
+          <h1 class="hand fade f1">Cardiac Output</h1>
+          <div class="rule draw d1" style="--len:300"></div>
+
+          <p class="line fade f2">CO = how much the heart pushes out in a minute.</p>
+          <div class="formula fade f3"><i>CO</i> = <i>HR</i> × <i>SV</i></div>
+          <p class="line fade f4" style="margin-top:12px"><span class="muted">↑ preload → ↑ SV</span> <span class="accent">(up to a limit)</span></p>
+        </div>
+
+        <div class="figure fade f2">
+          <svg viewBox="0 0 260 150" role="img" aria-label="Preload to stroke volume curve">
+            <line x1="26" y1="124" x2="238" y2="124" stroke="currentColor" stroke-opacity=".35" stroke-width="1.4" class="draw d1" style="--len:212"/>
+            <line x1="26" y1="124" x2="26" y2="16" stroke="currentColor" stroke-opacity=".35" stroke-width="1.4" class="draw d1" style="--len:108"/>
+            <path d="M26 120 C 70 118, 92 84, 120 62 S 176 38, 214 40"
+                  fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" class="draw d2" style="--len:260"/>
+            <circle cx="120" cy="62" r="17" fill="none" stroke="currentColor" stroke-opacity=".8" stroke-width="2" class="draw d3" style="--len:107"/>
+            <text x="44" y="140" font-size="9" fill="currentColor" fill-opacity=".55">preload →</text>
+            <text x="182" y="140" font-size="9" fill="currentColor" fill-opacity=".55">afterload ↑</text>
+          </svg>
+          <div class="figcap">the plateau is where afterload wins</div>
+        </div>
+      </div>
+
+      <div class="pen on" id="pen"></div>
+      <div class="follow on">◎ Follow</div>
+    </div>
+  </div>
+
+  <div class="live">
+    <div><b>You asked:</b> why does afterload lower stroke volume?</div>
+    <span class="badge">step 4 · live</span>
+  </div>
+
+  <div class="caption"><b>Step 3 of 9.</b> Preload stretches the fibres, so the next beat is stronger — until the wall stress catches up.</div>
+
+  <div class="controls">
+    <button class="btn primary" onclick="replay()">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg> Play
+    </button>
+    <div class="track">
+      <div class="bar"></div><div class="fill"></div>
+      <div class="ticks">
+        <span class="tick done"></span><span class="tick done"></span><span class="tick now"></span>
+        <span class="tick"></span><span class="tick"></span><span class="tick"></span>
+        <span class="tick"></span><span class="tick"></span><span class="tick"></span>
+      </div>
+    </div>
+    <span class="chip">1.0×</span>
+    <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h10M4 18h7"/></svg> Transcript</button>
+    <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg> PDF</button>
+  </div>
+
+  <div class="composer">
+    <button class="icon-btn" title="Pen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20l4-1 10-10-3-3L5 16z"/></svg></button>
+    <input placeholder="Ask, or draw your working…">
+    <button class="icon-btn" title="Photo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="6" width="18" height="13" rx="2"/><circle cx="12" cy="12.5" r="3.2"/></svg></button>
+    <button class="icon-btn" title="Voice"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="10" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+  </div>
+
+</div>
+
+<script>
+function replay() {
+  const p = document.getElementById('paper');
+  p.classList.remove('go');
+  void p.offsetWidth;
+  p.classList.add('go');
+}
+document.getElementById('paper').classList.add('go');
+</script>
+</body>
+</html>

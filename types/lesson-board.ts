@@ -73,6 +73,7 @@ export type BoardOp =
       subtitle?: string;
       tone?: LessonTone;
       nodeId?: string;
+      target3dId?: string;
     }
   | {
       t: "write";
@@ -81,6 +82,7 @@ export type BoardOp =
       wash?: BoardWashTone;
       emphasis?: "underline" | "box" | "highlight" | "none";
       nodeId?: string;
+      target3dId?: string;
     }
   | {
       t: "bullets";
@@ -89,6 +91,7 @@ export type BoardOp =
       tone?: LessonTone;
       wash?: BoardWashTone;
       nodeId?: string;
+      target3dId?: string;
     }
   | {
       t: "term";
@@ -97,10 +100,17 @@ export type BoardOp =
       tone?: LessonTone;
       wash?: BoardWashTone;
       nodeId?: string;
+      target3dId?: string;
     }
   | {
       t: "flow";
-      steps: Array<{ label: string; sub?: string; tone?: LessonTone; nodeId?: string }>;
+      steps: Array<{
+        label: string;
+        sub?: string;
+        tone?: LessonTone;
+        nodeId?: string;
+        target3dId?: string;
+      }>;
       direction?: "row" | "col";
     }
   | {
@@ -114,11 +124,22 @@ export type BoardOp =
   | {
       t: "cycle";
       title?: string;
-      nodes: Array<{ label: string; tone?: LessonTone; nodeId?: string }>;
+      nodes: Array<{
+        label: string;
+        tone?: LessonTone;
+        nodeId?: string;
+        target3dId?: string;
+      }>;
     }
   | {
       t: "timeline";
-      events: Array<{ time: string; label: string; tone?: LessonTone; nodeId?: string }>;
+      events: Array<{
+        time: string;
+        label: string;
+        tone?: LessonTone;
+        nodeId?: string;
+        target3dId?: string;
+      }>;
     }
   | {
       t: "formula";
@@ -126,6 +147,7 @@ export type BoardOp =
       label?: string;
       wash?: BoardWashTone;
       nodeId?: string;
+      target3dId?: string;
     }
   | {
       t: "function_plot";
@@ -138,6 +160,7 @@ export type BoardOp =
       highlightPoints?: Array<{ x: number; label: string }>;
       wash?: BoardWashTone;
       nodeId?: string;
+      target3dId?: string;
     }
   | {
       t: "data_chart";
@@ -151,6 +174,7 @@ export type BoardOp =
       unit?: string;
       wash?: BoardWashTone;
       nodeId?: string;
+      target3dId?: string;
     }
   | {
       t: "source_figure";
@@ -159,6 +183,7 @@ export type BoardOp =
       callouts?: string[];
       wash?: BoardWashTone;
       nodeId?: string;
+      target3dId?: string;
     }
   | {
       t: "pointer";
@@ -277,13 +302,65 @@ export type LabSceneDescriptor =
       highlightMeshes?: string[];
       labels?: LabLabelPoint[];
       attribution?: string;
+      defaultExplode?: number;
+      defaultClipAxis?: "none" | "x" | "y" | "z";
     }
   | {
       tier: "molecule-3d";
       title: string;
       compoundName: string;
       cid?: number;
+      style?: "ball-and-stick" | "space-filling" | "wireframe";
       cam?: LabCameraPreset;
+      labels?: LabLabelPoint[];
+    }
+  | {
+      tier: "element-3d";
+      title: string;
+      atomicNumber: number;
+      symbol: string;
+      mode?: "bohr" | "orbitals" | "lattice";
+      cam?: LabCameraPreset;
+      labels?: LabLabelPoint[];
+    }
+  | {
+      tier: "protein-3d";
+      title: string;
+      pdbId: string;
+      query?: string;
+      colorMode?: "structure" | "chain";
+      cam?: LabCameraPreset;
+      labels?: LabLabelPoint[];
+    }
+  | {
+      tier: "geometry-3d";
+      title: string;
+      shape:
+        | "cube"
+        | "prism"
+        | "pyramid"
+        | "cylinder"
+        | "cone"
+        | "octahedron"
+        | "dodecahedron";
+      unfold?: number;
+      cam?: LabCameraPreset;
+      params?: LabParamControl[];
+      labels?: LabLabelPoint[];
+    }
+  | {
+      tier: "physics-3d";
+      title: string;
+      preset:
+        | "incline"
+        | "forces"
+        | "pendulum"
+        | "spring"
+        | "projectile"
+        | "lever"
+        | "gradient-descent";
+      cam?: LabCameraPreset;
+      params?: LabParamControl[];
       labels?: LabLabelPoint[];
     }
   | {

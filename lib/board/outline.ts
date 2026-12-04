@@ -166,6 +166,7 @@ function buildOutlineJsonSchema(limits: BoardLimits) {
                         sub: { type: "string" },
                         tone: { type: "string" },
                         nodeId: { type: "string" },
+                        target3dId: { type: "string" },
                       },
                     },
                   },
@@ -177,6 +178,7 @@ function buildOutlineJsonSchema(limits: BoardLimits) {
                         label: { type: "string" },
                         tone: { type: "string" },
                         nodeId: { type: "string" },
+                        target3dId: { type: "string" },
                       },
                     },
                   },
@@ -189,6 +191,7 @@ function buildOutlineJsonSchema(limits: BoardLimits) {
                         label: { type: "string" },
                         tone: { type: "string" },
                         nodeId: { type: "string" },
+                        target3dId: { type: "string" },
                       },
                     },
                   },
@@ -196,6 +199,7 @@ function buildOutlineJsonSchema(limits: BoardLimits) {
                   wash: { type: "string" },
                   emphasis: { type: "string" },
                   nodeId: { type: "string" },
+                  target3dId: { type: "string" },
                 },
                 required: ["t"],
               },
@@ -208,6 +212,10 @@ function buildOutlineJsonSchema(limits: BoardLimits) {
                   enum: [
                     "glb-anatomy",
                     "molecule-3d",
+                    "element-3d",
+                    "protein-3d",
+                    "geometry-3d",
+                    "physics-3d",
                     "anatomy-rig",
                     "procedural-3d",
                     "interactive-sim",
@@ -216,7 +224,38 @@ function buildOutlineJsonSchema(limits: BoardLimits) {
                   ],
                 },
                 title: { type: "string" },
+                packId: { type: "string" },
                 compoundName: { type: "string" },
+                atomicNumber: { type: "integer" },
+                symbol: { type: "string" },
+                mode: { type: "string", enum: ["bohr", "orbitals", "lattice"] },
+                pdbId: { type: "string" },
+                query: { type: "string" },
+                shape: {
+                  type: "string",
+                  enum: [
+                    "cube",
+                    "prism",
+                    "pyramid",
+                    "cylinder",
+                    "cone",
+                    "octahedron",
+                    "dodecahedron",
+                  ],
+                },
+                unfold: { type: "number" },
+                preset: {
+                  type: "string",
+                  enum: [
+                    "incline",
+                    "forces",
+                    "pendulum",
+                    "spring",
+                    "projectile",
+                    "lever",
+                    "gradient-descent",
+                  ],
+                },
                 model: { type: "string", enum: [...ANATOMY_RIG_MODELS] },
                 blueprint: { type: "string", enum: [...PROCEDURAL_3D_BLUEPRINTS] },
                 cam: { type: "string", enum: ["front", "side", "iso", "top"] },
@@ -443,10 +482,15 @@ BOARD & 3D LAB RULES:
    - { "t": "function_plot", "title": "...", "expr": "sin(x)", "xRange": [0, 6.28], "yRange": [-1.2, 1.2], "xLabel": "x", "yLabel": "y", "highlightPoints": [{ "x": 1.57, "label": "Peak" }] } (for quantitative curves/functions)
    - { "t": "data_chart", "title": "...", "chartType": "bar"|"pie", "chartItems": [{ "label": "...", "value": 45, "tone": "normal|pathology|neutral" }], "unit": "%" } (for statistics/comparisons/proportions)
    - { "t": "source_figure", "caption": "...", "page": 1, "callouts": ["..."] } (to reference a figure or diagram from the PDF page)
-5. SYNCHRONIZED 3D / LAB SCENE ("labScene") — pick the BEST matching tier (use "none" if the section has no physical 3D object):
-   - "anatomy-rig": model in [${ANATOMY_RIG_MODELS.join(", ")}], optional cam ("front"|"side"|"iso"|"top"), highlight, labels.
-   - "molecule-3d": set "compoundName" (e.g. "aspirin", "dopamine", "glucose") when teaching a specific small-molecule drug or metabolite.
-   - "procedural-3d": blueprint in [${PROCEDURAL_3D_BLUEPRINTS.join(", ")}] for salivary/exocrine glands (glandular-acinus), neoplasia/invasion (tumor-architecture), inflammation/autoimmunity (immune-cascade), vessels/plaques, receptors/membranes, axons, compartment diffusion, molecular binding, 3D math fields, or biomechanics.
+5. SYNCHRONIZED 3D / LAB SCENE ("labScene") — pick the BEST realistic 3D tier (use "none" if the section has no physical/spatial 3D object). Attach matching "target3dId" on 2D ops when tethering a concept to an organ structure:
+   - "glb-anatomy": real segmented human organ GLBs — prefer over schematic models! Set "packId" in [heart, brain, lungs, bronchi, trachea, larynx, kidney, ureter, urinary-bladder, liver, pancreas, spleen, colon, small-intestine, knee, pelvis, spinal-cord, eye, uterus, ovary, prostate, lymph-node, thymus, palatine-tonsil, sternum, placenta, blood-vasculature, skin] when teaching human anatomy/pathology of that organ.
+   - "element-3d": set "atomicNumber" (1..118), "symbol", and "mode" ("bohr"|"orbitals"|"lattice") when teaching periodic elements, valence shells, quantum orbitals, or crystal unit cells.
+   - "molecule-3d": set "compoundName" (e.g. "aspirin", "dopamine", "glucose", "caffeine") when teaching a specific small-molecule drug or metabolite.
+   - "protein-3d": set "pdbId" (4-char code like "1GZX", "4INS", "1HZH", "1BNA", "2RH1") and/or "query" when teaching real proteins, receptors, antibodies, enzymes, or DNA helices.
+   - "anatomy-rig": articulated MSK exam rig with model in [${ANATOMY_RIG_MODELS.join(", ")}] when teaching joint goniometry/orthopedic range of motion (elbow/shoulder/knee).
+   - "procedural-3d": blueprint in [${PROCEDURAL_3D_BLUEPRINTS.join(", ")}] for microscopic tissue pathology & physiology (salivary glandular-acinus, tumor-architecture, immune-cascade, vessel-flow, receptor-membrane, action-potential-axon, compartment-exchange, molecular-lattice, 3d-surface-field, vector-force-rig).
+   - "geometry-3d": set "shape" in [cube, prism, pyramid, cylinder, cone, octahedron, dodecahedron] and optional "unfold" (0..1) for solid geometry & unfolding nets.
+   - "physics-3d": set "preset" in [incline, forces, pendulum, spring, projectile, lever, gradient-descent] for mechanics & optimization demos.
    - "interactive-sim": for physiological/PK curves (use presetId in [frank_starling, michaelis_menten, dose_response, oxyhemoglobin, pk_washout, action_potential] or valid xLabel/yLabel).
    - "none": for pure conceptual text, history, classification tables, or policies where 2D whiteboard alone is clearest.
 6. LINKS: Connect nodes meaningfully with "links" ({ "from", "to", "kind": "leads_to"|"causes"|"contrasts"|"treats", "label"? }) both within and across sections.

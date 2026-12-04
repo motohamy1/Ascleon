@@ -482,6 +482,10 @@ export function sanitizeBoardOps(
     const nodeId = typeof o.nodeId === "string" && o.nodeId.trim() ? o.nodeId.trim() : undefined;
     const tone = normalizeTone(o.tone);
     const wash = normalizeWash(o.wash);
+    const target3dId =
+      typeof o.target3dId === "string" && o.target3dId.trim()
+        ? o.target3dId.trim()
+        : undefined;
 
     if (t === "function_plot") {
       const expr = typeof o.expr === "string" ? o.expr.trim() : "";
@@ -542,6 +546,7 @@ export function sanitizeBoardOps(
         highlightPoints: highlightPoints && highlightPoints.length > 0 ? highlightPoints : undefined,
         wash: wash || "sky",
         nodeId,
+        target3dId,
       });
       continue;
     }
@@ -598,6 +603,7 @@ export function sanitizeBoardOps(
         unit: typeof o.unit === "string" ? cleanSpokenProse(o.unit) : undefined,
         wash: wash || "sand",
         nodeId,
+        target3dId,
       });
       continue;
     }
@@ -635,6 +641,7 @@ export function sanitizeBoardOps(
         callouts: callouts && callouts.length > 0 ? callouts : undefined,
         wash: wash || "head",
         nodeId,
+        target3dId,
       });
       continue;
     }

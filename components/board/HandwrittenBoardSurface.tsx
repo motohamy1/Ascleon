@@ -10,10 +10,13 @@ import React, {
   useState,
 } from "react";
 import katex from "katex";
+import { Compass, Minus, Plus, RotateCcw } from "lucide-react";
 import {
   BOARD,
   BoardOpsLayout,
   BoardPrimitive,
+  getNodeBounds,
+  paintBoardOpsToCanvas,
   revealAt,
 } from "@/lib/board/ops-layout";
 import {
@@ -21,9 +24,9 @@ import {
   eraseFromInkStroke,
   InkStroke,
   SketchPoint,
-  strokeToPath2D,
 } from "@/lib/board/prng-sketch";
 import { renderBidiNodes, resolveTextDirection } from "@/components/ui/BiDiText";
+
 export type InkTool = "none" | "pen" | "highlighter" | "eraser";
 
 export interface HandwrittenBoardSurfaceHandle {
@@ -41,10 +44,12 @@ interface HandwrittenBoardSurfaceProps {
   isPlaying: boolean;
   isPosterFull?: boolean;
   activeNodeId?: string | null;
+  autoFollow?: boolean;
   inkTool?: InkTool;
   inkColor?: string;
   inkWidth?: number;
   onNavigateToPage?: (page: number) => void;
+  onSelectNode?: (nodeId: string, target3dId?: string) => void;
   onInkHistoryChange?: (state: { canUndo: boolean; canRedo: boolean; count: number }) => void;
 }
 
@@ -85,75 +90,14 @@ function PencilCursor({
       style={{ pointerEvents: "none" }}
       opacity={0.9}
     >
-      {/* Subtle ink contact halo directly at drawing tip (0,0) */}
       <circle cx="0" cy="0" r="4.5" fill={accent} fillOpacity="0.18" />
       <circle cx="0" cy="0" r="1.8" fill={accent} />
-      {/* Slender pencil-only wooden cone + graphite tip (no bulky hand) */}
       <polygon points="0,0 8.5,-5 11.5,-1.5" fill="#FDE68A" stroke="#18181B" strokeWidth="1" strokeLinejoin="round" />
       <polygon points="0,0 4.5,-2.6 5.8,-0.8" fill={accent} />
-      {/* Sleek amber/slate pencil shaft */}
       <polygon points="8.5,-5 38,-28 42.5,-23 11.5,-1.5" fill="#F59E0B" stroke="#18181B" strokeWidth="1.2" strokeLinejoin="round" />
-      {/* Ferrule + eraser cap */}
       <polygon points="38,-28 43,-32 47.5,-27 42.5,-23" fill="#CBD5E1" stroke="#334155" strokeWidth="1" />
       <polygon points="43,-32 47,-35.2 51.5,-30.2 47.5,-27" fill="#FB7185" stroke="#334155" strokeWidth="1" />
     </g>
-  );
-}
-
-function paintStrokeList(
-  ctx: CanvasRenderingContext2D,
-  strokes: Array<{ points: SketchPoint[]; color: string; width: number; alpha?: number }>
-) {
-  for (const s of strokes) {
-    if (s.points.length < 2) continue;
-    ctx.save();
-    ctx.globalAlpha = s.alpha ?? 1;
-    ctx.fillStyle = s.color;
-    ctx.strokeStyle = s.color;
-    const path = strokeToPath2D(s.points, s.width);
-    if (path) {
-      ctx.fill(path);
-    } else {
-      ctx.lineWidth = s.width;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.beginPath();
-      ctx.moveTo(s.points[0].x, s.points[0].y);
-      for (let i = 1; i < s.points.length; i++) {
-        ctx.lineTo(s.points[i].x, s.points[i].y);
-      }
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-}
-
-function paintStudentInk(ctx: CanvasRenderingContext2D, strokes: InkStroke[]) {
-  // Pass 1: Multiply-blended highlighter strokes
-  for (const s of strokes) {
-    if (s.k !== "h" || s.points.length < 2) continue;
-    ctx.save();
-    ctx.globalCompositeOperation = "multiply";
-    ctx.globalAlpha = 0.38;
-    ctx.strokeStyle = s.c;
-    ctx.lineWidth = s.w;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.beginPath();
-    ctx.moveTo(s.points[0].x, s.points[0].y);
-    for (let i = 1; i < s.points.length; i++) {
-      ctx.lineTo(s.points[i].x, s.points[i].y);
-    }
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Pass 2: Pen strokes with pressure ribbon
-  paintStrokeList(
-    ctx,
-    strokes
-      .filter((s) => s.k === "p")
-      .map((s) => ({ points: s.points, color: s.c, width: s.w, alpha: 1 }))
   );
 }
 
@@ -319,10 +263,12 @@ export const HandwrittenBoardSurface = forwardRef<
     isPlaying,
     isPosterFull = false,
     activeNodeId = null,
+    autoFollow = true,
     inkTool = "none",
     inkColor = "#1D4ED8",
     inkWidth = 3.6,
     onNavigateToPage,
+    onSelectNode,
     onInkHistoryChange,
   },
   ref
@@ -332,12 +278,69 @@ export const HandwrittenBoardSurface = forwardRef<
   const [surfaceSize, setSurfaceSize] = useState({ width: 800, height: 500 });
   const [fontsReadySeq, setFontsReadySeq] = useState(0);
 
+  // Camera Pan & Zoom + Focus Follow State
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 }); // Normalized fraction [-0.4..0.4] of container
+  const [userCameraOverride, setUserCameraOverride] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
+  const isPanningRef = useRef(false);
+  const panStartRef = useRef({ clientX: 0, clientY: 0, panX: 0, panY: 0, moved: false });
+
   // Freehand Student Ink state with bounded Undo/Redo
   const [inkPast, setInkPast] = useState<InkStroke[][]>([]);
   const [inkPresent, setInkPresent] = useState<InkStroke[]>([]);
   const [inkFuture, setInkFuture] = useState<InkStroke[][]>([]);
   const activeInkRef = useRef<InkStroke | null>(null);
   const isDrawingRef = useRef(false);
+
+  const clampCamera = useCallback(
+    (nextZoom: number, nextPan: { x: number; y: number }) => {
+      const z = Math.max(1, Math.min(2.3, Number(nextZoom.toFixed(2))));
+      const maxPan = Math.max(0, (z - 1) / (2 * z));
+      return {
+        zoom: z,
+        pan: {
+          x: Math.max(-maxPan, Math.min(maxPan, nextPan.x)),
+          y: Math.max(-maxPan, Math.min(maxPan, nextPan.y)),
+        },
+      };
+    },
+    []
+  );
+
+  // Auto-Focus Follow camera on active teaching node during Guided playback,
+  // and cleanly frame the full poster when paused/exploring unless manually zoomed.
+  useEffect(() => {
+    if (userCameraOverride) return;
+    if (!autoFollow || !isPlaying || isPosterFull || !activeNodeId) {
+      const resetT = setTimeout(() => {
+        setZoom((cur) => (cur !== 1 ? 1 : cur));
+        setPan((cur) => (cur.x !== 0 || cur.y !== 0 ? { x: 0, y: 0 } : cur));
+      }, 0);
+      return () => clearTimeout(resetT);
+    }
+    const bounds = getNodeBounds(layout, activeNodeId);
+    if (!bounds) return;
+
+    const cx = (bounds.x + bounds.w * 0.5) / BOARD.w;
+    const cy = (bounds.y + bounds.h * 0.5) / BOARD.h;
+    const targetZoom = bounds.w < BOARD.w * 0.5 ? 1.24 : 1.14;
+    const next = clampCamera(targetZoom, {
+      x: 0.5 - cx,
+      y: 0.5 - cy,
+    });
+    const t = setTimeout(() => {
+      setZoom(next.zoom);
+      setPan(next.pan);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [layout, activeNodeId, isPlaying, isPosterFull, autoFollow, userCameraOverride, clampCamera]);
+
+  const handleRecenter = useCallback(() => {
+    setUserCameraOverride(false);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
 
   const notifyInk = useCallback(
     (past: InkStroke[][], present: InkStroke[], future: InkStroke[][]) => {
@@ -390,7 +393,6 @@ export const HandwrittenBoardSurface = forwardRef<
     commitInkState([]);
   }, [inkPresent.length, commitInkState]);
 
-  // Explicitly wait on handwriting fonts before measuring text
   useEffect(() => {
     if (typeof document === "undefined" || !("fonts" in document)) return;
     let cancelled = false;
@@ -411,7 +413,6 @@ export const HandwrittenBoardSurface = forwardRef<
     };
   }, []);
 
-  // Track responsive canvas pixel dimensions
   useEffect(() => {
     const el = surfaceRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -434,150 +435,29 @@ export const HandwrittenBoardSurface = forwardRef<
     [layout, fraction, isPosterFull, activeNodeId]
   );
 
-  // Paint deterministic sketchy strokes + fills + student ink onto high-DPI canvas
-  const paintToCanvas = useCallback(
+  const paintCanvasNow = useCallback(
     (
       canvas: HTMLCanvasElement,
       targetW: number,
       targetH: number,
       includeTextForExport = false
     ) => {
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-
-      canvas.width = targetW;
-      canvas.height = targetH;
-
-      ctx.save();
-      ctx.scale(targetW / BOARD.w, targetH / BOARD.h);
-
-      if (includeTextForExport) {
-        ctx.fillStyle = "#FCFBF8";
-        ctx.fillRect(0, 0, BOARD.w, BOARD.h);
-        // Subtle export dot grid
-        ctx.fillStyle = "rgba(148, 163, 184, 0.35)";
-        for (let gx = 24; gx < BOARD.w; gx += 24) {
-          for (let gy = 24; gy < BOARD.h; gy += 24) {
-            ctx.beginPath();
-            ctx.arc(gx, gy, 1.1, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-      } else {
-        ctx.clearRect(0, 0, BOARD.w, BOARD.h);
-      }
-
-      // 1. Pastel highlight fills
-      for (const prim of layout.primitives) {
-        if (prim.k !== "fill") continue;
-        const p = reveal.progressById[prim.id] ?? 0;
-        if (p <= 0.02) continue;
-        ctx.save();
-        ctx.globalAlpha = (prim.alpha ?? 0.85) * Math.min(1, p * 1.4);
-        ctx.fillStyle = prim.color;
-        ctx.beginPath();
-        ctx.roundRect(prim.x, prim.y, prim.w, prim.h, prim.r);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // 2. Active node soft orange halo
-      if (activeNodeId && !isPosterFull) {
-        for (const prim of layout.primitives) {
-          if (prim.k === "fill" && prim.nodeId === activeNodeId) {
-            ctx.save();
-            ctx.strokeStyle = "rgba(255, 76, 0, 0.45)";
-            ctx.lineWidth = 4;
-            ctx.beginPath();
-            ctx.roundRect(prim.x - 4, prim.y - 4, prim.w + 8, prim.h + 8, prim.r + 3);
-            ctx.stroke();
-            ctx.restore();
-            break;
-          }
-        }
-      }
-
-      // 3. Export text if requested (offscreen WYSIWYG PNG export)
-      if (includeTextForExport) {
-        for (const prim of layout.primitives) {
-          if (prim.k === "text") {
-            const p = reveal.progressById[prim.id] ?? 0;
-            if (p <= 0.05) continue;
-            ctx.save();
-            ctx.fillStyle = prim.color;
-            ctx.font = `${prim.weight} ${prim.fontSize}px ${
-              prim.fontKind === "mono"
-                ? "monospace"
-                : prim.fontKind === "body"
-                ? "sans-serif"
-                : "Kalam, Caveat, cursive"
-            }`;
-            ctx.textBaseline = "middle";
-            const ty = prim.y + prim.h / 2;
-            let tx = prim.x;
-            if (prim.align === "center") {
-              ctx.textAlign = "center";
-              tx = prim.x + prim.w / 2;
-            } else if (prim.align === "right") {
-              ctx.textAlign = "right";
-              tx = prim.x + prim.w;
-            } else {
-              ctx.textAlign = "left";
-            }
-            const measured = ctx.measureText(prim.text).width;
-            if (measured > prim.w && prim.w > 0) {
-              const sx = Math.max(BOARD.minScale, prim.w / measured);
-              ctx.translate(tx, ty);
-              ctx.scale(sx, 1);
-              ctx.fillText(prim.text, 0, 0);
-            } else {
-              ctx.fillText(prim.text, tx, ty);
-            }
-            ctx.restore();
-          } else if (prim.k === "formula") {
-            ctx.save();
-            ctx.fillStyle = prim.color;
-            ctx.font = "600 18px serif";
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.fillText(prim.tex, prim.x + prim.w / 2, prim.y + prim.h / 2);
-            ctx.restore();
-          }
-        }
-      }
-
-      // 4. Deterministic sketchy ink strokes
-      const strokeDrawList: Array<{
-        points: SketchPoint[];
-        color: string;
-        width: number;
-        alpha?: number;
-      }> = [];
-      for (const prim of layout.primitives) {
-        if (prim.k !== "stroke") continue;
-        const pts = reveal.visibleStrokes.get(prim.id);
-        if (!pts || pts.length < 2) continue;
-        strokeDrawList.push({
-          points: pts,
-          color: prim.color,
-          width: prim.width,
-          alpha: prim.alpha,
-        });
-      }
-      paintStrokeList(ctx, strokeDrawList);
-
-      // 5. Freehand Student Ink + active stroke preview
       const allInk = activeInkRef.current
         ? [...inkPresent, activeInkRef.current]
         : inkPresent;
-      paintStudentInk(ctx, allInk);
-
-      ctx.restore();
+      paintBoardOpsToCanvas(canvas, layout, {
+        targetW,
+        targetH,
+        fraction,
+        isPosterFull,
+        activeNodeId,
+        includeTextForExport,
+        studentInk: allInk,
+      });
     },
-    [layout, reveal, activeNodeId, isPosterFull, inkPresent]
+    [layout, fraction, isPosterFull, activeNodeId, inkPresent]
   );
 
-  // Trigger canvas repaint whenever layout, reveal, size, or student ink changes
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -585,8 +465,8 @@ export const HandwrittenBoardSurface = forwardRef<
       typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2.5) : 1;
     const targetW = Math.max(400, Math.round(surfaceSize.width * dpr));
     const targetH = Math.max(250, Math.round(surfaceSize.height * dpr));
-    paintToCanvas(canvas, targetW, targetH, false);
-  }, [surfaceSize, paintToCanvas]);
+    paintCanvasNow(canvas, targetW, targetH, false);
+  }, [surfaceSize, paintCanvasNow]);
 
   useImperativeHandle(
     ref,
@@ -595,7 +475,7 @@ export const HandwrittenBoardSurface = forwardRef<
         if (typeof document === "undefined") return null;
         const off = document.createElement("canvas");
         const targetH = Math.round((targetWidth * BOARD.h) / BOARD.w);
-        paintToCanvas(off, targetWidth, targetH, true);
+        paintCanvasNow(off, targetWidth, targetH, true);
         return off;
       },
       undoInk,
@@ -604,16 +484,20 @@ export const HandwrittenBoardSurface = forwardRef<
       canUndo: inkPast.length > 0,
       canRedo: inkFuture.length > 0,
     }),
-    [paintToCanvas, undoInk, redoInk, clearInk, inkPast.length, inkFuture.length]
+    [paintCanvasNow, undoInk, redoInk, clearInk, inkPast.length, inkFuture.length]
   );
 
-  // Freehand pointer interaction mapped into 1000x625 board coordinates
+  // Screen -> 1000x625 board coordinate inverse mapping accounting for Pan & Zoom
   const toBoardPoint = (e: React.PointerEvent<HTMLDivElement>): SketchPoint => {
     const rect = surfaceRef.current?.getBoundingClientRect();
     if (!rect || rect.width === 0 || rect.height === 0) return { x: 0, y: 0, p: 0.85 };
+    const nx = (e.clientX - rect.left) / rect.width;
+    const ny = (e.clientY - rect.top) / rect.height;
+    const bx = ((nx - 0.5) / zoom + 0.5 - pan.x) * BOARD.w;
+    const by = ((ny - 0.5) / zoom + 0.5 - pan.y) * BOARD.h;
     return {
-      x: ((e.clientX - rect.left) / rect.width) * BOARD.w,
-      y: ((e.clientY - rect.top) / rect.height) * BOARD.h,
+      x: Math.max(0, Math.min(BOARD.w, bx)),
+      y: Math.max(0, Math.min(BOARD.h, by)),
       p: e.pressure && e.pressure > 0 ? Math.max(0.4, Math.min(1.25, e.pressure * 1.1)) : 0.85,
     };
   };
@@ -623,7 +507,7 @@ export const HandwrittenBoardSurface = forwardRef<
     if (!canvas) return;
     const dpr =
       typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2.5) : 1;
-    paintToCanvas(
+    paintCanvasNow(
       canvas,
       Math.max(400, Math.round(surfaceSize.width * dpr)),
       Math.max(250, Math.round(surfaceSize.height * dpr)),
@@ -631,8 +515,29 @@ export const HandwrittenBoardSurface = forwardRef<
     );
   };
 
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!e.ctrlKey && !e.metaKey && zoom <= 1.01) return;
+    e.preventDefault();
+    setUserCameraOverride(true);
+    const delta = e.deltaY < 0 ? 0.14 : -0.14;
+    const next = clampCamera(zoom + delta, pan);
+    setZoom(next.zoom);
+    setPan(next.pan);
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (inkTool === "none") return;
+    if (inkTool === "none") {
+      isPanningRef.current = true;
+      panStartRef.current = {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        panX: pan.x,
+        panY: pan.y,
+        moved: false,
+      };
+      return;
+    }
+
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = toBoardPoint(e);
 
@@ -657,7 +562,26 @@ export const HandwrittenBoardSurface = forwardRef<
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDrawingRef.current || inkTool === "none") return;
+    if (inkTool === "none") {
+      if (!isPanningRef.current || zoom <= 1.01) return;
+      const dx = e.clientX - panStartRef.current.clientX;
+      const dy = e.clientY - panStartRef.current.clientY;
+      if (Math.hypot(dx, dy) > 4) {
+        if (!panStartRef.current.moved) {
+          panStartRef.current.moved = true;
+          setIsPanning(true);
+        }
+        setUserCameraOverride(true);
+      }
+      const next = clampCamera(zoom, {
+        x: panStartRef.current.panX + dx / (Math.max(1, surfaceSize.width) * zoom),
+        y: panStartRef.current.panY + dy / (Math.max(1, surfaceSize.height) * zoom),
+      });
+      setPan(next.pan);
+      return;
+    }
+
+    if (!isDrawingRef.current) return;
     const pt = toBoardPoint(e);
 
     if (inkTool === "eraser") {
@@ -674,7 +598,30 @@ export const HandwrittenBoardSurface = forwardRef<
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (inkTool === "none") {
+      const wasPanDrag = panStartRef.current.moved;
+      isPanningRef.current = false;
+      setIsPanning(false);
+      if (!wasPanDrag && onSelectNode) {
+        const pt = toBoardPoint(e);
+        const hit = [...layout.primitives].reverse().find(
+          (p) =>
+            p.k !== "stroke" &&
+            p.nodeId &&
+            pt.x >= p.x &&
+            pt.x <= p.x + p.w &&
+            pt.y >= p.y &&
+            pt.y <= p.y + p.h
+        );
+        if (hit && hit.k !== "stroke" && hit.nodeId) {
+          const target3dId = layout.target3dByNodeId?.[hit.nodeId];
+          onSelectNode(hit.nodeId, target3dId);
+        }
+      }
+      return;
+    }
+
     if (!isDrawingRef.current) return;
     isDrawingRef.current = false;
     if (activeInkRef.current) {
@@ -691,6 +638,7 @@ export const HandwrittenBoardSurface = forwardRef<
     <div
       ref={surfaceRef}
       data-board-surface="true"
+      onWheel={handleWheel}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -698,88 +646,151 @@ export const HandwrittenBoardSurface = forwardRef<
       style={{
         aspectRatio: "1000 / 625",
         containerType: "inline-size",
-        touchAction: inkTool !== "none" ? "none" : "auto",
+        touchAction: inkTool !== "none" || zoom > 1.02 ? "none" : "auto",
       }}
       className="relative w-full max-h-full overflow-hidden rounded-[14px] border-2 border-[#18181B] bg-[#FCFBF8] shadow-[0_6px_24px_rgba(15,14,16,0.12)] select-none"
     >
-      {/* Subtle dry-erase dot grid */}
+      {/* Transformed Camera Viewport */}
       <div
-        className="pointer-events-none absolute inset-0 opacity-40"
+        className="relative size-full"
         style={{
-          backgroundImage: "radial-gradient(#cbd5e1 1.1px, transparent 1.1px)",
-          backgroundSize: "22px 22px",
+          transformOrigin: "50% 50%",
+          transform: `scale(${zoom}) translate(${(pan.x * 100).toFixed(2)}%, ${(pan.y * 100).toFixed(2)}%)`,
+          transition: isPanning ? "none" : "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)",
         }}
-      />
+      >
+        <div
+          className="pointer-events-none absolute inset-0 opacity-40"
+          style={{
+            backgroundImage: "radial-gradient(#cbd5e1 1.1px, transparent 1.1px)",
+            backgroundSize: "22px 22px",
+          }}
+        />
 
-      {/* High-DPI Canvas for fills, seeded PRNG strokes & student freehand ink */}
-      <canvas
-        ref={canvasRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 size-full"
-      />
+        <canvas
+          ref={canvasRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 size-full"
+        />
 
-      {/* Percentage-positioned measured text, KaTeX formulas & page badges */}
-      {layout.primitives.map((prim) => {
-        const p = reveal.progressById[prim.id] ?? 0;
-        if (prim.k === "text") {
-          return (
-            <MeasuredTextNode
-              key={prim.id}
-              prim={prim}
-              progress={p}
-              isActiveNode={Boolean(activeNodeId && prim.nodeId === activeNodeId)}
-              fontsReadySeq={fontsReadySeq}
+        {layout.primitives.map((prim) => {
+          const p = reveal.progressById[prim.id] ?? 0;
+          if (prim.k === "text") {
+            return (
+              <MeasuredTextNode
+                key={prim.id}
+                prim={prim}
+                progress={p}
+                isActiveNode={Boolean(activeNodeId && prim.nodeId === activeNodeId)}
+                fontsReadySeq={fontsReadySeq}
+              />
+            );
+          }
+          if (prim.k === "formula") {
+            return <KaTeXFormulaNode key={prim.id} prim={prim} progress={p} />;
+          }
+          if (prim.k === "badge" && p > 0.45 && prim.page) {
+            return (
+              <button
+                key={prim.id}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onNavigateToPage?.(prim.page!);
+                }}
+                title={
+                  prim.inferred
+                    ? `Synthesized context from Page ${prim.page}`
+                    : `Jump to Page ${prim.page}: "${prim.quote || ""}"`
+                }
+                style={{
+                  position: "absolute",
+                  left: `${(prim.x / BOARD.w) * 100}%`,
+                  top: `${(prim.y / BOARD.h) * 100}%`,
+                  width: `${(prim.w / BOARD.w) * 100}%`,
+                  height: `${(prim.h / BOARD.h) * 100}%`,
+                }}
+                className="z-10 cursor-pointer flex items-center justify-center rounded-full border border-slate-300 bg-white/95 font-mono text-[10px] font-black text-slate-700 hover:border-[#ff4c00] hover:text-[#ff4c00] transition-colors shadow-2xs"
+              >
+                {prim.label}
+              </button>
+            );
+          }
+          return null;
+        })}
+
+        {isPlaying && reveal.penTip && !isPosterFull && (
+          <svg
+            viewBox={`0 0 ${BOARD.w} ${BOARD.h}`}
+            className="pointer-events-none absolute inset-0 z-20 size-full"
+          >
+            <PencilCursor
+              x={reveal.penTip.x}
+              y={reveal.penTip.y}
+              visible={reveal.penTip.active}
+              isWriting={isPlaying}
+              color={reveal.penTip.color}
             />
-          );
-        }
-        if (prim.k === "formula") {
-          return <KaTeXFormulaNode key={prim.id} prim={prim} progress={p} />;
-        }
-        if (prim.k === "badge" && p > 0.45 && prim.page) {
-          return (
-            <button
-              key={prim.id}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onNavigateToPage?.(prim.page!);
-              }}
-              title={
-                prim.inferred
-                  ? `Synthesized context from Page ${prim.page}`
-                  : `Jump to Page ${prim.page}: "${prim.quote || ""}"`
-              }
-              style={{
-                position: "absolute",
-                left: `${(prim.x / BOARD.w) * 100}%`,
-                top: `${(prim.y / BOARD.h) * 100}%`,
-                width: `${(prim.w / BOARD.w) * 100}%`,
-                height: `${(prim.h / BOARD.h) * 100}%`,
-              }}
-              className="z-10 cursor-pointer flex items-center justify-center rounded-full border border-slate-300 bg-white/95 font-mono text-[10px] font-black text-slate-700 hover:border-[#ff4c00] hover:text-[#ff4c00] transition-colors shadow-2xs"
-            >
-              {prim.label}
-            </button>
-          );
-        }
-        return null;
-      })}
+          </svg>
+        )}
+      </div>
 
-      {/* Live Pencil Nib tracking the active drawing tip (pencil-only, zero bulky hand) */}
-      {isPlaying && reveal.penTip && !isPosterFull && (
-        <svg
-          viewBox={`0 0 ${BOARD.w} ${BOARD.h}`}
-          className="pointer-events-none absolute inset-0 z-20 size-full"
+      {/* Subtle Floating 2D Camera Zoom / Follow Controls */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="absolute bottom-2 right-2 z-20 flex items-center gap-1 rounded-full border border-slate-300/90 bg-white/92 px-1.5 py-0.5 text-[9.5px] font-mono font-bold text-slate-700 shadow-xs backdrop-blur-xs"
+      >
+        {(zoom > 1.02 || userCameraOverride) && (
+          <button
+            type="button"
+            onClick={handleRecenter}
+            title="Reset zoom & resume focus follow"
+            className="cursor-pointer flex items-center gap-0.5 rounded-full bg-[#FF4C00] px-1.5 py-0.5 text-[8.5px] font-black uppercase text-[#0f0e10]"
+          >
+            <Compass className="size-2.5" />
+            <span>{userCameraOverride ? "Follow" : "1x"}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            setUserCameraOverride(true);
+            const next = clampCamera(zoom - 0.25, pan);
+            setZoom(next.zoom);
+            setPan(next.pan);
+          }}
+          disabled={zoom <= 1}
+          title="Zoom out 2D board"
+          className="cursor-pointer rounded-full p-0.5 hover:bg-slate-100 disabled:opacity-35"
         >
-          <PencilCursor
-            x={reveal.penTip.x}
-            y={reveal.penTip.y}
-            visible={reveal.penTip.active}
-            isWriting={isPlaying}
-            color={reveal.penTip.color}
-          />
-        </svg>
-      )}
+          <Minus className="size-2.5" />
+        </button>
+        <span className="min-w-[26px] text-center text-[9px]">{zoom.toFixed(1)}x</span>
+        <button
+          type="button"
+          onClick={() => {
+            setUserCameraOverride(true);
+            const next = clampCamera(zoom + 0.25, pan);
+            setZoom(next.zoom);
+            setPan(next.pan);
+          }}
+          disabled={zoom >= 2.25}
+          title="Zoom in 2D board"
+          className="cursor-pointer rounded-full p-0.5 hover:bg-slate-100 disabled:opacity-35"
+        >
+          <Plus className="size-2.5" />
+        </button>
+        {zoom > 1.02 && (
+          <button
+            type="button"
+            onClick={handleRecenter}
+            title="Reset view"
+            className="cursor-pointer rounded-full p-0.5 hover:bg-slate-100"
+          >
+            <RotateCcw className="size-2.5" />
+          </button>
+        )}
+      </div>
     </div>
   );
 });
