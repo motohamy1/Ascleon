@@ -1,7 +1,20 @@
 import { NextResponse } from "next/server";
-import { clerkMiddleware } from "@clerk/nextjs/server";
+import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 import { applyCorsHeaders, isOriginAllowed } from "@/lib/security/cors";
 import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
+
+const isPublicRoute = createRouteMatcher([
+  "/sign-in(.*)",
+  "/sign-up(.*)",
+  "/__clerk(.*)",
+  "/api/vapi-search-book(.*)",
+  "/robots.txt",
+  "/sitemap.xml",
+  "/icon.svg",
+  "/favicon.svg",
+]);
+
+const isAuthEntryRoute = createRouteMatcher(["/sign-in", "/sign-up"]);
 
 const ONE_MINUTE_MS = 60_000;
 
@@ -47,6 +60,10 @@ function resolveRateLimitBucket(pathname: string): {
     return { bucket: "ai_generation", limit: 30, windowMs: ONE_MINUTE_MS };
   }
 
+  if (pathname === "/api/storage/file") {
+    return { bucket: "storage_file", limit: 600, windowMs: ONE_MINUTE_MS };
+  }
+
   if (pathname.startsWith("/api/")) {
     return { bucket: "api_general", limit: 120, windowMs: ONE_MINUTE_MS };
   }
@@ -54,7 +71,7 @@ function resolveRateLimitBucket(pathname: string): {
   return null;
 }
 
-export default clerkMiddleware(async (_auth, req) => {
+export default clerkMiddleware(async (auth, req) => {
   const { pathname } = req.nextUrl;
   const host = req.headers.get("host") || "";
   const forwardedProto = req.headers.get("x-forwarded-proto");
@@ -124,6 +141,23 @@ export default clerkMiddleware(async (_auth, req) => {
     }
   }
 
+  if (!isApiRoute && !isPublicRoute(req)) {
+    const { userId } = await auth();
+    if (!userId) {
+      const signInUrl = new URL("/sign-in", req.url);
+      const returnPath = pathname + req.nextUrl.search;
+      if (returnPath && returnPath !== "/") {
+        signInUrl.searchParams.set("redirect_url", returnPath);
+      }
+      return NextResponse.redirect(signInUrl);
+    }
+  } else if (isAuthEntryRoute(req)) {
+    const { userId } = await auth();
+    if (userId) {
+      return NextResponse.redirect(new URL("/", req.url));
+    }
+  }
+
   const res = NextResponse.next();
   if (isApiRoute && origin && !isWebhookRoute) {
     applyCorsHeaders(res.headers, origin);
@@ -139,7 +173,7 @@ export default clerkMiddleware(async (_auth, req) => {
 export const config = {
   matcher: [
     // Skip Next.js internals and all static files, unless found in search params
-    "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest|wasm|glb)).*)",
+    "/((?!_next|[^?]*\\.(?:html?|css|m?js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest|wasm|glb)).*)",
     // Always run for API routes
     "/(api|trpc)(.*)",
     // Route Clerk's app-origin auto-proxy requests on *.vercel.app

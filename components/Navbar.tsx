@@ -62,9 +62,10 @@ const Navbar = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Collapse marketing navbar inside the dedicated Study Space to maximize vertical viewing canvas
+  // Collapse marketing navbar inside the dedicated Study Space and Auth Portal
   const isStudySpace = pathname?.startsWith('/books/') || pathname === '/space/active';
-  if (isStudySpace) {
+  const isAuthRoute = pathname?.startsWith('/sign-in') || pathname?.startsWith('/sign-up');
+  if (isStudySpace || isAuthRoute) {
     return null;
   }
 

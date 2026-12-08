@@ -18,7 +18,7 @@ interface LibraryPageProps {
 
 const LibraryPage = async ({ searchParams }: LibraryPageProps) => {
   const { userId } = await auth();
-  if (!userId) redirect('/');
+  if (!userId) redirect('/sign-in');
 
   const params = await searchParams;
   const searchQuery = typeof params.search === 'string' ? params.search : undefined;

@@ -4,7 +4,7 @@ import { getActiveStudySource } from '@/lib/actions/study-progress.actions';
 
 const ActiveSpacePage = async () => {
   const { userId } = await auth();
-  if (!userId) redirect('/');
+  if (!userId) redirect('/sign-in');
 
   const activeStudyRes = await getActiveStudySource();
   const activeStudy = activeStudyRes.success ? activeStudyRes.data : null;

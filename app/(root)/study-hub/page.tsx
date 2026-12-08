@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 export default async function StudyHubPage() {
   const { userId } = await auth();
   if (!userId) {
-    redirect("/");
+    redirect("/sign-in");
   }
 
   await connectToDatabase();

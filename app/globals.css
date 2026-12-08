@@ -1136,6 +1136,143 @@ button[data-variant='unstyled'] *,
     }
   }
 }
+
+/* ===========================================================
+   AUTH PORTAL ANIMATIONS & SCOPED CLERK SURFACE
+   =========================================================== */
+@keyframes authFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes authFloat {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(4px, -10px, 0);
+  }
+}
+
+@keyframes authPulseRing {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+.auth-enter {
+  animation: authFadeUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.auth-stagger-1 {
+  animation: authFadeUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.09s both;
+}
+
+.auth-stagger-2 {
+  animation: authFadeUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.17s both;
+}
+
+.auth-stagger-3 {
+  animation: authFadeUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.25s both;
+}
+
+.auth-float {
+  animation: authFloat 7s ease-in-out infinite;
+}
+
+.auth-float-delayed {
+  animation: authFloat 9s ease-in-out 1.5s infinite;
+}
+
+.auth-pulse-ring {
+  animation: authPulseRing 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* Scoped Clerk overrides inside AuthPortal */
+.auth-portal-clerk [class*='cl-'] button[class*='formButtonPrimary'],
+.auth-portal-clerk .cl-formButtonPrimary {
+  background-color: var(--ink) !important;
+  color: var(--panel) !important;
+  border: 2px solid var(--ink) !important;
+  border-radius: 0.85rem !important;
+  min-height: 2.85rem !important;
+  font-weight: 700 !important;
+  box-shadow: var(--shadow-chip) !important;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.2s ease,
+    color 0.2s ease,
+    box-shadow 0.2s ease !important;
+}
+
+.auth-portal-clerk [class*='cl-'] button[class*='formButtonPrimary'] *,
+.auth-portal-clerk .cl-formButtonPrimary * {
+  color: inherit !important;
+}
+
+.auth-portal-clerk [class*='cl-'] button[class*='formButtonPrimary']:hover,
+.auth-portal-clerk .cl-formButtonPrimary:hover {
+  background-color: var(--orange) !important;
+  color: var(--ink) !important;
+  transform: translateY(-1px) !important;
+}
+
+.auth-portal-clerk [class*='cl-'] button[class*='formButtonPrimary']:active,
+.auth-portal-clerk .cl-formButtonPrimary:active {
+  transform: translateY(0) scale(0.99) !important;
+}
+
+.auth-portal-clerk .cl-formFieldInput {
+  border: 2px solid rgba(15, 14, 16, 0.16) !important;
+  background-color: #ffffff !important;
+  border-radius: 0.85rem !important;
+  min-height: 2.75rem !important;
+  color: var(--ink) !important;
+  box-shadow: none !important;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
+}
+
+.auth-portal-clerk .cl-formFieldInput:focus {
+  border-color: var(--ink) !important;
+  box-shadow: 0 0 0 3px rgba(255, 76, 0, 0.2) !important;
+}
+
+.auth-portal-clerk .cl-socialButtonsBlockButton {
+  border: 2px solid rgba(15, 14, 16, 0.14) !important;
+  background-color: #ffffff !important;
+  border-radius: 0.85rem !important;
+  min-height: 2.75rem !important;
+  box-shadow: none !important;
+  transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.2s ease !important;
+}
+
+.auth-portal-clerk .cl-socialButtonsBlockButton:hover {
+  background-color: rgba(246, 215, 161, 0.35) !important;
+  border-color: rgba(15, 14, 16, 0.45) !important;
+  transform: translateY(-1px) !important;
+}
+
+.auth-portal-clerk .cl-cardBox,
+.auth-portal-clerk .cl-card,
+.auth-portal-clerk .cl-main {
+  width: 100% !important;
+  max-width: 100% !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  border: none !important;
+}
 /* END ACID/Y2K DESIGN SYSTEM */
 
 /* Style the Active badge with better contrast */
