@@ -26,24 +26,37 @@ export function RagDigestionBadge({
   const [retryNonce, setRetryNonce] = useState(0);
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
   const autoHealedRef = useRef<boolean>(false);
+  const onBlueprintUpdatedRef = useRef(onBlueprintUpdated);
 
-  const triggerReindex = useCallback(async () => {
-    try {
-      await fetch("/api/books/ingest-background", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bookId }),
-      });
-    } catch {
-      // Non-fatal
-    }
-  }, [bookId]);
+  onBlueprintUpdatedRef.current = onBlueprintUpdated;
+
+  const triggerReindex = useCallback(
+    async (force = false) => {
+      try {
+        await fetch("/api/books/ingest-background", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ bookId, force }),
+        });
+      } catch {
+        // Non-fatal
+      }
+    },
+    [bookId]
+  );
 
   useEffect(() => {
     let isMounted = true;
 
+    const stopPolling = () => {
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+
     const startPolling = () => {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      stopPolling();
       pollTimerRef.current = setInterval(checkStatus, 3000);
     };
 
@@ -51,7 +64,7 @@ export function RagDigestionBadge({
       try {
         const res = await fetch(`/api/books/${bookId}/ingestion-status`);
         if (!res.ok) {
-          if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+          stopPolling();
           if (isMounted) setStatus(res.status === 404 ? "unavailable" : "failed");
           return;
         }
@@ -61,28 +74,41 @@ export function RagDigestionBadge({
         if (data.needsReindex && !autoHealedRef.current) {
           autoHealedRef.current = true;
           setStatus("processing");
-          setProgress(10);
-          setStage("Indexing study pages for RAG...");
-          await triggerReindex();
-          startPolling();
+          setProgress((prev) =>
+            typeof data.progress === "number" && data.progress > 0 && data.progress < 100
+              ? data.progress
+              : prev > 0 && prev < 100
+                ? prev
+                : 10
+          );
+          setStage("Resuming page indexing...");
+          await triggerReindex(false);
+          if (isMounted) startPolling();
           return;
         }
 
-        setStatus(data.status || "completed");
+        const nextStatus = data.status || "completed";
+        setStatus(nextStatus);
         setProgress(data.progress ?? 100);
         setStage(data.stage || "completed");
         if (data.domain) setDomain(data.domain);
 
-        if (data.status === "completed") {
-          if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-          if (onBlueprintUpdated && data.blueprint) {
-            onBlueprintUpdated(data.blueprint);
+        if (nextStatus === "completed") {
+          stopPolling();
+          if (onBlueprintUpdatedRef.current && data.blueprint) {
+            onBlueprintUpdatedRef.current(data.blueprint);
           }
-        } else if (data.status === "processing" || data.status === "pending") {
+        } else if (
+          nextStatus === "failed" ||
+          nextStatus === "stale" ||
+          nextStatus === "unavailable"
+        ) {
+          stopPolling();
+        } else if (nextStatus === "processing" || nextStatus === "pending") {
           if (!pollTimerRef.current) startPolling();
         }
       } catch {
-        if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+        stopPolling();
         if (isMounted) setStatus("failed");
       }
     }
@@ -100,9 +126,9 @@ export function RagDigestionBadge({
 
     return () => {
       isMounted = false;
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      stopPolling();
     };
-  }, [bookId, initialStatus, initialProgress, onBlueprintUpdated, retryNonce, triggerReindex]);
+  }, [bookId, initialStatus, initialProgress, retryNonce, triggerReindex]);
 
   const isFailed = status === "failed" || status === "unavailable" || status === "stale";
   const isCompleted = !isFailed && (status === "completed" || progress >= 100);
@@ -141,7 +167,7 @@ export function RagDigestionBadge({
               setStatus("processing");
               setProgress(10);
               setStage("Re-indexing book pages...");
-              triggerReindex().finally(() => setRetryNonce((n) => n + 1));
+              triggerReindex(true).finally(() => setRetryNonce((n) => n + 1));
             }}
             className="ml-1 inline-flex items-center gap-1 rounded-full border border-red-500/35 bg-red-500/15 px-1.5 py-0.5 text-[9.5px] font-bold text-red-700 dark:text-red-200 hover:bg-red-500/25 cursor-pointer shrink-0"
             title="Trigger RAG page indexing"

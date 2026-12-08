@@ -18,6 +18,7 @@ import {
   tokenizeText,
   type PageChunk,
 } from "@/lib/ai/rag/chunker";
+import { cosineSimilarity, embedQuery } from "@/lib/ai/rag/embeddings";
 
 export interface RetrievedSegmentResult {
   pageNumber: number;
@@ -44,6 +45,15 @@ export interface BookRagRetrievalResult {
   subField: string;
   alignmentStatus: RagAlignmentStatus;
   matchedChunksCount: number;
+  retrievalMode: "hybrid_semantic" | "bm25_lexical";
+}
+
+export interface HybridScoredChunk extends PageChunk {
+  bm25Score: number;
+  cosineScore: number;
+  hybridScore: number;
+  matchedTerms: string[];
+  sourceSeg?: any;
 }
 
 const CROSS_BOOK_LOOKUP_RE =
@@ -53,7 +63,7 @@ const BOOK_CHUNKS_CACHE_TTL_MS = 10 * 60 * 1000;
 const BOOK_CHUNKS_CACHE_MAX_ENTRIES = 20;
 
 interface BookChunksCacheEntry {
-  chunks: PageChunk[];
+  chunks: Array<PageChunk & { sourceSeg?: any }>;
   expiresAt: number;
 }
 
@@ -65,7 +75,44 @@ const bookChunksCache =
   globalForBookChunks.__ascleonBookChunksCache ??
   (globalForBookChunks.__ascleonBookChunksCache = new Map<string, BookChunksCacheEntry>());
 
-async function getCachedBookChunks(bookId: string): Promise<PageChunk[]> {
+/**
+ * Invalidates the in-memory cached chunks for a book (e.g. after re-digestion).
+ */
+export function invalidateBookChunksCache(bookId: string): void {
+  if (!bookId) return;
+  bookChunksCache.delete(String(bookId));
+}
+
+function segmentPageNumber(seg: { pageNumber?: number; segmentIndex?: number }): number {
+  if (typeof seg.pageNumber === "number" && seg.pageNumber > 0) return seg.pageNumber;
+  return Number(seg.segmentIndex ?? 0) + 1;
+}
+
+function extractChunksFromSegment(seg: any): Array<PageChunk & { sourceSeg?: any }> {
+  const pNum = segmentPageNumber(seg);
+  if (Array.isArray(seg.chunks) && seg.chunks.length > 0) {
+    return seg.chunks.map((c: any, idx: number) => ({
+      chunkId: String(c.chunkId || `p${pNum}-c${idx}`),
+      pageNumber: pNum,
+      chunkIndex: typeof c.chunkIndex === "number" ? c.chunkIndex : idx,
+      text: String(c.text || ""),
+      wordCount: Number(c.wordCount) || String(c.text || "").split(/\s+/).filter(Boolean).length,
+      headingHint: c.headingHint || (Array.isArray(seg.headings) ? seg.headings[0] : undefined),
+      embedding: Array.isArray(c.embedding) && c.embedding.length > 0 ? c.embedding : undefined,
+      sourceSeg: seg,
+    }));
+  }
+
+  return chunkPageText(pNum, String(seg.content || "")).map((ch) => ({
+    ...ch,
+    headingHint: ch.headingHint || (Array.isArray(seg.headings) ? seg.headings[0] : undefined),
+    sourceSeg: seg,
+  }));
+}
+
+async function getCachedBookChunks(
+  bookId: string
+): Promise<Array<PageChunk & { sourceSeg?: any }>> {
   const now = Date.now();
   const cached = bookChunksCache.get(bookId);
   if (cached && cached.expiresAt > now) {
@@ -74,14 +121,15 @@ async function getCachedBookChunks(bookId: string): Promise<PageChunk[]> {
 
   const allSegments = (await BookSegment.find({ bookId })
     .sort({ pageNumber: 1, segmentIndex: 1 })
-    .limit(400)
+    .limit(500)
     .lean()) as any[];
 
-  const chunks: PageChunk[] = [];
-  for (const seg of allSegments) {
-    if (isPlaceholderPageText(seg.content)) continue;
-    const pNum = segmentPageNumber(seg);
-    chunks.push(...chunkPageText(pNum, String(seg.content || "")));
+  const chunks: Array<PageChunk & { sourceSeg?: any }> = [];
+  if (Array.isArray(allSegments)) {
+    for (const seg of allSegments) {
+      if (isPlaceholderPageText(seg.content)) continue;
+      chunks.push(...extractChunksFromSegment(seg));
+    }
   }
 
   if (bookChunksCache.size >= BOOK_CHUNKS_CACHE_MAX_ENTRIES) {
@@ -112,11 +160,6 @@ function buildSyntheticSegment(pageNumber: number, liveText: string): RetrievedS
   };
 }
 
-function segmentPageNumber(seg: { pageNumber?: number; segmentIndex?: number }): number {
-  if (typeof seg.pageNumber === "number" && seg.pageNumber > 0) return seg.pageNumber;
-  return Number(seg.segmentIndex ?? 0) + 1;
-}
-
 function getLastWords(text: string, maxWords: number): string {
   const words = (text || "").trim().split(/\s+/).filter(Boolean);
   if (words.length <= maxWords) return words.join(" ");
@@ -124,10 +167,92 @@ function getLastWords(text: string, maxWords: number): string {
 }
 
 /**
+ * Scores chunks using calibrated Hybrid Fusion of Gemini semantic cosine similarity (65%)
+ * and multilingual Okapi BM25 lexical relevance (35%). Falls back cleanly to BM25 when
+ * embeddings are unavailable.
+ */
+export function scoreChunksHybrid(
+  query: string,
+  queryEmbedding: ReadonlyArray<number> | null,
+  chunks: ReadonlyArray<PageChunk & { sourceSeg?: any }>
+): { scored: HybridScoredChunk[]; usedSemantic: boolean } {
+  if (!chunks.length) return { scored: [], usedSemantic: false };
+
+  const bm25Results = scoreChunksBM25(query, chunks as PageChunk[]);
+  const bm25ById = new Map(bm25Results.map((r) => [r.chunkId, r]));
+
+  let maxBm25 = 0;
+  for (const r of bm25Results) {
+    if (r.bm25Score > maxBm25) maxBm25 = r.bm25Score;
+  }
+
+  const hasQueryVector = Array.isArray(queryEmbedding) && queryEmbedding.length > 0;
+  let anyVectorMatch = false;
+
+  const rawCosById = new Map<string, number>();
+  let minCos = Infinity;
+  let maxCos = -Infinity;
+
+  if (hasQueryVector) {
+    for (const ch of chunks) {
+      if (Array.isArray(ch.embedding) && ch.embedding.length > 0) {
+        const cosSim = cosineSimilarity(queryEmbedding, ch.embedding);
+        rawCosById.set(ch.chunkId, cosSim);
+        anyVectorMatch = true;
+        if (cosSim < minCos) minCos = cosSim;
+        if (cosSim > maxCos) maxCos = cosSim;
+      }
+    }
+  }
+
+  const cosRange = maxCos - minCos;
+
+  const scored: HybridScoredChunk[] = chunks.map((ch) => {
+    const bm25Item = bm25ById.get(ch.chunkId);
+    const bm25Score = bm25Item?.bm25Score ?? 0;
+    const matchedTerms = bm25Item?.matchedTerms ?? [];
+
+    const hasChunkVector = rawCosById.has(ch.chunkId);
+    const cosSim = rawCosById.get(ch.chunkId) ?? 0;
+
+    const bm25Norm = maxBm25 > 0 ? bm25Score / maxBm25 : 0;
+    const cosNorm =
+      hasChunkVector && cosRange > 0.01
+        ? (cosSim - minCos) / cosRange
+        : Math.max(0, cosSim);
+
+    const hybridScore = hasChunkVector
+      ? maxBm25 > 0
+        ? 0.65 * cosNorm * 10 + 0.35 * bm25Norm * 10
+        : cosNorm * 10
+      : bm25Score;
+
+    return {
+      ...ch,
+      bm25Score,
+      cosineScore: cosSim,
+      hybridScore,
+      matchedTerms,
+    };
+  });
+
+  scored.sort(
+    (a, b) =>
+      b.hybridScore - a.hybridScore ||
+      b.bm25Score - a.bm25Score ||
+      a.pageNumber - b.pageNumber ||
+      a.chunkIndex - b.chunkIndex
+  );
+
+  return { scored, usedSemantic: anyVectorMatch };
+}
+
+/**
  * Universal Hybrid Book RAG Retriever
  * 1. Validates ObjectId & verifies alignment between live PDF text and MongoDB segments.
- * 2. Enforces single-page supremacy when in single-page scope (never overwrites live page with misaligned DB pages).
- * 3. Uses structure-aware overlapping chunks + multilingual Okapi BM25 across ranges, topics, and explicit cross-book lookups.
+ * 2. Enforces single-page supremacy when in single-page scope while augmenting with semantically
+ *    related book excerpts when the user's question spans beyond the active page.
+ * 3. Uses persisted structure-aware chunks + Gemini vector embeddings + multilingual Okapi BM25.
  */
 export async function retrieveFromBookRAG(params: {
   bookId: string;
@@ -163,13 +288,20 @@ export async function retrieveFromBookRAG(params: {
       subField: "General Academic",
       alignmentStatus: "live_only",
       matchedChunksCount: fallbackSeg ? 1 : 0,
+      retrievalMode: "bm25_lexical",
     };
   }
 
   await connectToDatabase();
-  const book = await Book.findById(bookId)
-    .select("title domain subspecialty blueprint")
-    .lean();
+
+  const shouldEmbedQuery = query.trim().length > 3;
+  const [book, queryEmbedding] = await Promise.all([
+    Book.findById(bookId)
+      .select("title domain subspecialty blueprint")
+      .lean(),
+    shouldEmbedQuery ? embedQuery(query, { timeoutMs: 3500 }).catch(() => null) : Promise.resolve(null),
+  ]);
+
   const primaryField = book?.domain || book?.blueprint?.primaryField || "General Academic";
   const subField = book?.subspecialty || book?.blueprint?.subField || primaryField;
 
@@ -294,6 +426,7 @@ export async function retrieveFromBookRAG(params: {
     const resultSegments: RetrievedSegmentResult[] = primarySegment ? [primarySegment] : [];
     const contextParts: string[] = [];
     let matchedChunksCount = primarySegment ? 1 : 0;
+    let retrievalMode: "hybrid_semantic" | "bm25_lexical" = "bm25_lexical";
 
     if (primarySegment) {
       const headingText = primarySegment.headings.length
@@ -327,67 +460,61 @@ export async function retrieveFromBookRAG(params: {
       }
     }
 
-    // Optional cross-book chunk BM25 lookup when explicitly requested OR when user asks about a specific topic absent from active page
-    const queryTokens = tokenizeText(query);
-    const activeTokenSet = new Set(tokenizeText(activeAuthoritativeText));
-    const hasActiveOverlap = queryTokens.some((t) => activeTokenSet.has(t));
+    // Hybrid Semantic + BM25 off-page lookup whenever query is substantive and not strictly locked to "this page"
     const referencesCurrentPageOnly =
       /\b(this page|current page|here|this section)\b|الصفحة\s*(دي|هذه|الحالية)/i.test(query);
-    const shouldSearchOffPageTopic =
-      wantsCrossBookLookup ||
-      (!referencesCurrentPageOnly && queryTokens.length >= 2 && !hasActiveOverlap);
 
-    if (shouldSearchOffPageTopic && query.trim().length > 3) {
-      let candidateChunks: PageChunk[] = [];
-
-      // Fast path: use indexed MongoDB text search before falling back to full-book scan/cache
+    if (query.trim().length > 3 && !referencesCurrentPageOnly) {
+      let candidateChunks: Array<PageChunk & { sourceSeg?: any }> = [];
       try {
-        const textMatchedSegments = (await BookSegment.find(
-          { bookId, $text: { $search: query } },
-          { score: { $meta: "textScore" } }
-        )
-          .sort({ score: { $meta: "textScore" } })
-          .limit(12)
-          .lean()) as any[];
-
-        for (const seg of textMatchedSegments) {
-          const pNum = segmentPageNumber(seg);
-          if (pNum === activePage) continue;
-          if (isPlaceholderPageText(seg.content)) continue;
-          candidateChunks.push(...chunkPageText(pNum, String(seg.content || "")));
-        }
-      } catch {
-        // Fallback below if text index is unavailable
-      }
-
-      if (candidateChunks.length === 0) {
         const cachedChunks = await getCachedBookChunks(bookId);
         candidateChunks = cachedChunks.filter((c) => c.pageNumber !== activePage);
+      } catch {
+        candidateChunks = [];
       }
 
-      const minScore = wantsCrossBookLookup ? 1.5 : 2.2;
-      const scoredChunks = scoreChunksBM25(query, candidateChunks)
-        .filter((c) => c.bm25Score > minScore)
-        .slice(0, 3);
-
-      matchedChunksCount += scoredChunks.length;
-
-      for (const ch of scoredChunks) {
-        contextParts.push(
-          `--- [RELATED BOOK EXCERPT — Page ${ch.pageNumber}] ---\n${ch.text}`
+      if (candidateChunks.length > 0) {
+        const { scored, usedSemantic } = scoreChunksHybrid(
+          query,
+          queryEmbedding,
+          candidateChunks
         );
-        resultSegments.push({
-          pageNumber: ch.pageNumber,
-          segmentIndex: Math.max(0, ch.pageNumber - 1),
-          content: ch.text,
-          headings: ch.headingHint ? [ch.headingHint] : [],
-          keyTerms: [],
-          clinicalEntities: [],
-          goldStandards: [],
-          summary: "",
-          relevanceScore: ch.bm25Score,
-          matchReasons: ch.matchedTerms.map((t) => `bm25:${t}`),
-        });
+        if (usedSemantic) retrievalMode = "hybrid_semantic";
+
+        const minBm25 = wantsCrossBookLookup ? 1.5 : 2.2;
+        const minCosine = wantsCrossBookLookup ? 0.58 : 0.66;
+
+        const relevantOffPage = scored
+          .filter((c) =>
+            usedSemantic && c.cosineScore > 0
+              ? c.cosineScore >= minCosine || c.bm25Score > minBm25
+              : c.bm25Score > minBm25
+          )
+          .slice(0, 3);
+
+        matchedChunksCount += relevantOffPage.length;
+
+        for (const ch of relevantOffPage) {
+          contextParts.push(
+            `--- [RELATED BOOK EXCERPT — Page ${ch.pageNumber}] ---\n${ch.text}`
+          );
+          const reasons = ch.matchedTerms.map((t) => `bm25:${t}`);
+          if (ch.cosineScore >= minCosine) {
+            reasons.unshift(`semantic:${ch.cosineScore.toFixed(2)}`);
+          }
+          resultSegments.push({
+            pageNumber: ch.pageNumber,
+            segmentIndex: Math.max(0, ch.pageNumber - 1),
+            content: ch.text,
+            headings: ch.headingHint ? [ch.headingHint] : [],
+            keyTerms: ch.sourceSeg?.keyTerms || [],
+            clinicalEntities: ch.sourceSeg?.clinicalEntities || [],
+            goldStandards: ch.sourceSeg?.goldStandards || [],
+            summary: ch.sourceSeg?.summary || "",
+            relevanceScore: ch.hybridScore,
+            matchReasons: reasons,
+          });
+        }
       }
     }
 
@@ -406,17 +533,18 @@ export async function retrieveFromBookRAG(params: {
       subField,
       alignmentStatus,
       matchedChunksCount,
+      retrievalMode,
     };
   }
 
   // =========================================================================
-  // PATH B: MULTI-PAGE / TOPIC / RANGE HYBRID CHUNKED BM25 RETRIEVAL
+  // PATH B: MULTI-PAGE / TOPIC / RANGE HYBRID SEMANTIC + BM25 RETRIEVAL
   // =========================================================================
   const allBookPool =
     alignmentStatus === "misaligned_fallback" && hasRealLiveText
       ? ((await BookSegment.find({ bookId })
           .sort({ pageNumber: 1, segmentIndex: 1 })
-          .limit(400)
+          .limit(500)
           .lean()) as any[])
       : candidateSegments;
 
@@ -425,15 +553,12 @@ export async function retrieveFromBookRAG(params: {
 
   for (const seg of allBookPool) {
     const pNum = segmentPageNumber(seg);
-    // Skip stale/misaligned DB content for activePage when we have live text
     if (pNum === activePage && alignmentStatus === "misaligned_fallback" && hasRealLiveText) {
       continue;
     }
     if (!segByPage.has(pNum)) segByPage.set(pNum, seg);
     if (isPlaceholderPageText(seg.content)) continue;
-    for (const ch of chunkPageText(pNum, String(seg.content || ""))) {
-      chunks.push({ ...ch, sourceSeg: seg });
-    }
+    chunks.push(...extractChunksFromSegment(seg));
   }
 
   if (hasRealLiveText) {
@@ -452,21 +577,33 @@ export async function retrieveFromBookRAG(params: {
       ? `${query} ${tokenizeText(cleanLiveText).slice(0, 12).join(" ")}`
       : query;
 
-  const queryTokens = Array.from(new Set(tokenizeText(effectiveQuery)));
-  const scoredBm25 = scoreChunksBM25(effectiveQuery, chunks);
+  const effectiveQueryEmbedding =
+    alignmentStatus === "misaligned_fallback" && hasRealLiveText
+      ? await embedQuery(effectiveQuery, { timeoutMs: 3500 }).catch(() => queryEmbedding)
+      : queryEmbedding;
 
-  const rescored = scoredBm25.map((ch) => {
-    const seg = (ch as PageChunk & { sourceSeg?: any }).sourceSeg;
-    let totalScore = ch.bm25Score;
+  const queryTokens = Array.from(new Set(tokenizeText(effectiveQuery)));
+  const { scored: hybridScored, usedSemantic } = scoreChunksHybrid(
+    effectiveQuery,
+    effectiveQueryEmbedding,
+    chunks
+  );
+
+  const rescored = hybridScored.map((ch) => {
+    const seg = ch.sourceSeg;
+    let totalScore = ch.hybridScore;
     const reasons = ch.matchedTerms.map((t) => `bm25:${t}`);
+    if (ch.cosineScore > 0) {
+      reasons.unshift(`semantic:${ch.cosineScore.toFixed(2)}`);
+    }
 
     if (ch.pageNumber === activePage) {
-      totalScore += 12;
+      totalScore += 2;
       reasons.push("active_page");
     } else {
       const dist = Math.abs(ch.pageNumber - activePage);
-      if (dist <= 3) {
-        totalScore += Math.max(0, 4 - dist);
+      if (dist <= 2) {
+        totalScore += 0.35 * (3 - dist);
       }
     }
 
@@ -545,7 +682,6 @@ export async function retrieveFromBookRAG(params: {
       a.chunk.chunkIndex - b.chunk.chunkIndex
   );
 
-  // Merge selected chunks per page in chronological order
   const mergedByPage = new Map<
     number,
     {
@@ -618,5 +754,6 @@ export async function retrieveFromBookRAG(params: {
     subField,
     alignmentStatus,
     matchedChunksCount: selected.length,
+    retrievalMode: usedSemantic ? "hybrid_semantic" : "bm25_lexical",
   };
 }

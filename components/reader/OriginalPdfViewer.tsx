@@ -28,9 +28,12 @@ import {
   ArrowLeftRight,
   ZoomIn,
   ZoomOut,
+  RefreshCw,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { getCachedPdfBuffer, cachePdfBuffer } from "@/lib/storage/pdf-local-cache";
+import { resolvePdfLoadUrl } from "@/lib/storage/pdf-url";
+import { extractStructuredPageText } from "@/lib/ai/rag/pdf-text";
 
 export interface OriginalPdfViewerHandle {
   extractPageText: (pageNum: number) => Promise<string>;
@@ -551,7 +554,13 @@ const OriginalPdfViewer = forwardRef<OriginalPdfViewerHandle, OriginalPdfViewerP
     const pdfDocRef = useRef<any>(null);
     const [totalPages, setTotalPages] = useState<number>(0);
     const [loading, setLoading] = useState<boolean>(true);
+    const [loadProgress, setLoadProgress] = useState<{
+      loaded: number;
+      total: number;
+      percent: number | null;
+    } | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [reloadNonce, setReloadNonce] = useState<number>(0);
 
     // Intrinsic Page Size
     const [docPageSize, setDocPageSize] = useState<{ width: number; height: number }>({
@@ -615,11 +624,7 @@ const OriginalPdfViewer = forwardRef<OriginalPdfViewerHandle, OriginalPdfViewerP
         try {
           const pageObj = await doc.getPage(pageNum);
           const textContent = await pageObj.getTextContent();
-          const pageString = textContent.items
-            .map((item: any) => item.str)
-            .join(" ")
-            .replace(/\s+/g, " ")
-            .trim();
+          const pageString = extractStructuredPageText(textContent.items as any);
           pageTextCacheRef.current.set(pageNum, pageString);
           return pageString;
         } catch {
@@ -738,107 +743,437 @@ const OriginalPdfViewer = forwardRef<OriginalPdfViewerHandle, OriginalPdfViewerP
     // 2. Initialize and Load Document
     useEffect(() => {
       let isMounted = true;
+      let activeLoadingTask: any = null;
+      let activeTransport: { abort: () => void } | null = null;
+      const initAbortCtrl = new AbortController();
+      const bgCacheAbortCtrl = new AbortController();
+      let bgCacheTimer: ReturnType<typeof setTimeout> | null = null;
+
       setLoading(true);
       setError(null);
+      setLoadProgress(null);
+
+      const updateChunkProgress = (loaded: number, total: number) => {
+        if (!isMounted) return;
+        const percent =
+          total > 0 ? Math.min(99, Math.max(0, Math.round((loaded / total) * 100))) : null;
+        setLoadProgress({ loaded, total, percent });
+      };
+
+      const attachProgress = (task: any, knownTotal: number) => {
+        task.onProgress = (progressData: { loaded?: number; total?: number }) => {
+          if (!isMounted) return;
+          const loaded = typeof progressData?.loaded === "number" ? progressData.loaded : 0;
+          const total =
+            typeof progressData?.total === "number" && progressData.total > 0
+              ? progressData.total
+              : knownTotal;
+          updateChunkProgress(loaded, total);
+        };
+      };
+
+      const createRangeSource = async (
+        pdfjsLib: any,
+        url: string,
+        onTransportError?: (err: Error) => void
+      ): Promise<{
+        docSource: any;
+        totalLength: number;
+        fullBuffer: ArrayBuffer | null;
+        transport: { abort: () => void } | null;
+      }> => {
+        const fallbackSource = () => ({
+          docSource: {
+            url,
+            withCredentials: false,
+            disableAutoFetch: true,
+            disableStream: false,
+            rangeChunkSize: 262144,
+          },
+          totalLength: 0,
+          fullBuffer: null,
+          transport: null,
+        });
+
+        const timeoutCtrl = new AbortController();
+        const onParentAbort = () => timeoutCtrl.abort();
+        initAbortCtrl.signal.addEventListener("abort", onParentAbort, { once: true });
+        const timer = setTimeout(() => timeoutCtrl.abort(), 8000);
+
+        try {
+          const res = await fetch(url, {
+            headers: { Range: "bytes=0-262143" },
+            signal: timeoutCtrl.signal,
+          });
+
+          if (res.status === 206) {
+            const contentRange = res.headers.get("content-range") || "";
+            const match = /bytes\s+(\d+)-(\d+)\/(\d+)/i.exec(contentRange);
+            const totalLength = match ? Number(match[3]) : 0;
+            const initBytes = new Uint8Array(await res.arrayBuffer());
+
+            if (totalLength > 0 && initBytes.byteLength >= totalLength) {
+              return {
+                docSource: { data: initBytes },
+                totalLength,
+                fullBuffer: initBytes.buffer,
+                transport: null,
+              };
+            }
+
+            if (totalLength > 0 && initBytes.byteLength < totalLength) {
+              const RangeTransportBase = pdfjsLib.PDFDataRangeTransport as any;
+              class ProxyRangeTransport extends RangeTransportBase {
+                private aborted = false;
+                private controllers = new Set<AbortController>();
+                private loadedBytes = initBytes.byteLength;
+
+                constructor() {
+                  super(totalLength, initBytes.slice());
+                }
+
+                requestDataRange(begin: number, end: number) {
+                  if (this.aborted) return;
+                  void (async () => {
+                    let lastErr: Error | null = null;
+                    for (let attempt = 0; attempt < 2; attempt++) {
+                      if (this.aborted) return;
+                      const ctrl = new AbortController();
+                      this.controllers.add(ctrl);
+                      let timedOut = false;
+                      const reqTimer = setTimeout(() => {
+                        timedOut = true;
+                        ctrl.abort();
+                      }, 12_000);
+                      try {
+                        const rangeRes = await fetch(url, {
+                          headers: { Range: `bytes=${begin}-${end - 1}` },
+                          signal: ctrl.signal,
+                        });
+                        if (rangeRes.status !== 206 && !rangeRes.ok) {
+                          throw new Error(`Range request failed (${rangeRes.status})`);
+                        }
+                        const buf = await rangeRes.arrayBuffer();
+                        const chunk =
+                          rangeRes.status === 206
+                            ? new Uint8Array(buf)
+                            : new Uint8Array(buf.slice(begin, end));
+                        if (this.aborted) return;
+                        this.loadedBytes += chunk.byteLength;
+                        updateChunkProgress(this.loadedBytes, totalLength);
+                        this.onDataRange(begin, chunk);
+                        return;
+                      } catch (rangeErr: any) {
+                        if (this.aborted) return;
+                        if (rangeErr?.name === "AbortError" && !timedOut) return;
+                        lastErr = timedOut
+                          ? new Error("PDF range request timed out")
+                          : rangeErr instanceof Error
+                            ? rangeErr
+                            : new Error(String(rangeErr || "Range request failed"));
+                        if (attempt === 0) {
+                          await new Promise((r) => setTimeout(r, 150));
+                        }
+                      } finally {
+                        clearTimeout(reqTimer);
+                        this.controllers.delete(ctrl);
+                      }
+                    }
+
+                    if (!this.aborted) {
+                      this.abort();
+                      onTransportError?.(
+                        lastErr ?? new Error("Failed to load PDF range chunk.")
+                      );
+                    }
+                  })();
+                }
+
+                abort() {
+                  this.aborted = true;
+                  for (const ctrl of this.controllers) {
+                    ctrl.abort();
+                  }
+                  this.controllers.clear();
+                }
+              }
+
+              const transport = new ProxyRangeTransport();
+              updateChunkProgress(initBytes.byteLength, totalLength);
+              return {
+                docSource: {
+                  range: transport,
+                  rangeChunkSize: 262144,
+                  disableAutoFetch: true,
+                  disableStream: true,
+                },
+                totalLength,
+                fullBuffer: null,
+                transport,
+              };
+            }
+          } else if (res.status === 200) {
+            const clRaw = res.headers.get("content-length");
+            const cl = clRaw ? Number(clRaw) : NaN;
+            if (!Number.isFinite(cl) || cl <= 25 * 1024 * 1024) {
+              const initBytes = new Uint8Array(await res.arrayBuffer());
+              return {
+                docSource: { data: initBytes },
+                totalLength: initBytes.byteLength,
+                fullBuffer: initBytes.buffer,
+                transport: null,
+              };
+            }
+            res.body?.cancel().catch(() => {});
+          } else {
+            res.body?.cancel().catch(() => {});
+          }
+
+          return fallbackSource();
+        } catch {
+          return fallbackSource();
+        } finally {
+          clearTimeout(timer);
+          initAbortCtrl.signal.removeEventListener("abort", onParentAbort);
+        }
+      };
+
+      const finalizeLoadedDoc = async (
+        doc: any,
+        cachedBuffer: ArrayBuffer | null,
+        totalLength: number,
+        sourceUrl: string,
+        fullBuffer: ArrayBuffer | null
+      ) => {
+        if (!isMounted) {
+          try {
+            doc?.destroy?.();
+          } catch {}
+          return;
+        }
+
+        try {
+          const firstPage = await Promise.race([
+            doc.getPage(1),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+          ]);
+          if (firstPage && isMounted) {
+            const vp = firstPage.getViewport({ scale: 1.0 });
+            setDocPageSize({ width: vp.width, height: vp.height });
+            docSizeInitializedForRef.current = doc;
+          }
+        } catch {}
+
+        if (!isMounted) {
+          try {
+            doc?.destroy?.();
+          } catch {}
+          return;
+        }
+
+        setPdfDoc(doc);
+        pdfDocRef.current = doc;
+        setTotalPages(doc.numPages);
+        callbacksRef.current.onTotalPagesLoaded?.(doc.numPages);
+        setLoading(false);
+
+        if (!cachedBuffer) {
+          if (fullBuffer) {
+            cachePdfBuffer(fileURL, fullBuffer).catch(() => {});
+          } else if (totalLength > 0 && totalLength <= 20 * 1024 * 1024) {
+            bgCacheTimer = setTimeout(async () => {
+              if (!isMounted) return;
+              try {
+                const resp = await fetch(sourceUrl, { signal: bgCacheAbortCtrl.signal });
+                if (!resp.ok || !isMounted) return;
+                const buf = await resp.arrayBuffer();
+                if (isMounted && buf.byteLength > 0) {
+                  await cachePdfBuffer(fileURL, buf);
+                }
+              } catch {
+                // Ignore background cache abort or network failures
+              }
+            }, 6000);
+          }
+        }
+
+        const initPage = Math.max(1, Math.min(currentPage || 1, doc.numPages));
+        extractPageText(initPage).then((initStr) => {
+          if (!isMounted) return;
+          if (activeVisiblePageRef.current === initPage) {
+            callbacksRef.current.onPageChange?.(initPage, initStr);
+          }
+        });
+      };
+
+      const awaitLoadingTaskWithTimeout = async (
+        loadingTask: any,
+        transportErrorPromise?: Promise<never>
+      ) => {
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(
+            () => reject(new Error("PDF document load timed out after 25s")),
+            25_000
+          );
+        });
+        const races: Promise<any>[] = [loadingTask.promise, timeoutPromise];
+        if (transportErrorPromise) {
+          races.push(transportErrorPromise);
+        }
+        try {
+          return await Promise.race(races);
+        } catch (err) {
+          try {
+            activeTransport?.abort();
+          } catch {}
+          activeTransport = null;
+          try {
+            loadingTask?.destroy?.();
+          } catch {}
+          throw err;
+        } finally {
+          if (timeoutId) clearTimeout(timeoutId);
+        }
+      };
+
+      const loadWithSource = async (pdfjsLib: any, urlToUse: string, cachedBuffer: ArrayBuffer | null) => {
+        if (cachedBuffer) {
+          const loadingTask = pdfjsLib.getDocument({ data: cachedBuffer });
+          activeLoadingTask = loadingTask;
+          attachProgress(loadingTask, cachedBuffer.byteLength);
+          const doc = await awaitLoadingTaskWithTimeout(loadingTask);
+          await finalizeLoadedDoc(doc, cachedBuffer, cachedBuffer.byteLength, urlToUse, null);
+          return;
+        }
+
+        let rejectTransportError!: (err: Error) => void;
+        const transportErrorPromise = new Promise<never>((_, reject) => {
+          rejectTransportError = reject;
+        });
+
+        const sourceResult = await createRangeSource(pdfjsLib, urlToUse, (err) => {
+          rejectTransportError(err);
+        });
+        if (!isMounted) {
+          sourceResult.transport?.abort();
+          return;
+        }
+        activeTransport = sourceResult.transport;
+        const loadingTask = pdfjsLib.getDocument(sourceResult.docSource);
+        activeLoadingTask = loadingTask;
+        if (!sourceResult.transport) {
+          attachProgress(loadingTask, sourceResult.totalLength);
+        }
+
+        const doc = await awaitLoadingTaskWithTimeout(
+          loadingTask,
+          sourceResult.transport ? transportErrorPromise : undefined
+        );
+        await finalizeLoadedDoc(
+          doc,
+          null,
+          sourceResult.totalLength,
+          urlToUse,
+          sourceResult.fullBuffer
+        );
+      };
+
+      const loadFullFileFallback = async (pdfjsLib: any, urlToUse: string) => {
+        const ctrl = new AbortController();
+        const onParentAbort = () => ctrl.abort();
+        initAbortCtrl.signal.addEventListener("abort", onParentAbort, { once: true });
+        const timer = setTimeout(() => ctrl.abort(), 20_000);
+        try {
+          const res = await fetch(urlToUse, { signal: ctrl.signal });
+          if (!res.ok) {
+            throw new Error(`Full PDF fetch failed (${res.status})`);
+          }
+          const buf = await res.arrayBuffer();
+          if (!isMounted) return;
+          updateChunkProgress(buf.byteLength, buf.byteLength);
+          const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buf) });
+          activeLoadingTask = loadingTask;
+          const doc = await awaitLoadingTaskWithTimeout(loadingTask);
+          await finalizeLoadedDoc(doc, null, buf.byteLength, urlToUse, buf);
+        } finally {
+          clearTimeout(timer);
+          initAbortCtrl.signal.removeEventListener("abort", onParentAbort);
+        }
+      };
 
       async function loadPdf() {
+        const effectiveUrl = resolvePdfLoadUrl(fileURL);
+        let cachedBuffer: ArrayBuffer | null = null;
+
         try {
           const pdfjsLib = await import("pdfjs-dist");
+          if (!isMounted) return;
+
           if (typeof window !== "undefined") {
             pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
           }
 
-          const effectiveUrl = fileURL.includes(".private.blob.vercel-storage.com")
-            ? `/api/storage/file?url=${encodeURIComponent(fileURL)}`
-            : fileURL;
-
-          const cachedBuffer = await getCachedPdfBuffer(fileURL);
-
-          const loadingTask = pdfjsLib.getDocument(
-            cachedBuffer
-              ? { data: cachedBuffer }
-              : {
-                  url: effectiveUrl,
-                  withCredentials: false,
-                  disableAutoFetch: true,
-                  disableStream: false,
-                  rangeChunkSize: 65536,
-                }
-          );
-
-          const doc = await loadingTask.promise;
+          cachedBuffer = await getCachedPdfBuffer(fileURL);
           if (!isMounted) return;
 
-          if (!cachedBuffer) {
-            doc
-              .getData()
-              .then((u8) => cachePdfBuffer(fileURL, u8.buffer as ArrayBuffer))
-              .catch(() => {});
-          }
-
           try {
-            const firstPage = await doc.getPage(1);
-            const vp = firstPage.getViewport({ scale: 1.0 });
-            setDocPageSize({ width: vp.width, height: vp.height });
-          } catch {}
-
-          setPdfDoc(doc);
-          pdfDocRef.current = doc;
-          setTotalPages(doc.numPages);
-          callbacksRef.current.onTotalPagesLoaded?.(doc.numPages);
-          setLoading(false);
-
-          const initPage = Math.max(1, Math.min(currentPage || 1, doc.numPages));
-          extractPageText(initPage).then((initStr) => {
+            await loadWithSource(pdfjsLib, effectiveUrl, cachedBuffer);
+          } catch (primaryErr) {
             if (!isMounted) return;
-            if (activeVisiblePageRef.current === initPage) {
-              callbacksRef.current.onPageChange?.(initPage, initStr);
+            if (!cachedBuffer) {
+              console.warn("Range/stream PDF load failed, trying full-file fallback:", primaryErr);
+              await loadFullFileFallback(pdfjsLib, effectiveUrl);
+            } else {
+              throw primaryErr;
             }
-          });
+          }
         } catch (err: any) {
+          if (!isMounted) return;
           console.warn("Local worker load issue, trying unpkg worker fallback:", err);
           try {
+            if (activeTransport) {
+              activeTransport.abort();
+              activeTransport = null;
+            }
             const pdfjsLib = await import("pdfjs-dist");
+            if (!isMounted) return;
             const workerVer = pdfjsLib.version || "5.5.207";
             pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${workerVer}/build/pdf.worker.min.mjs`;
 
-            const effectiveUrl = fileURL.includes(".private.blob.vercel-storage.com")
-              ? `/api/storage/file?url=${encodeURIComponent(fileURL)}`
-              : fileURL;
-
-            const fallbackTask = pdfjsLib.getDocument({
-              url: effectiveUrl,
-              withCredentials: false,
-              disableAutoFetch: true,
-              disableStream: false,
-              rangeChunkSize: 65536,
-            });
-
-            const doc = await fallbackTask.promise;
-            if (!isMounted) return;
-
-            try {
-              const firstPage = await doc.getPage(1);
-              const vp = firstPage.getViewport({ scale: 1.0 });
-              setDocPageSize({ width: vp.width, height: vp.height });
-            } catch {}
-
-            setPdfDoc(doc);
-            pdfDocRef.current = doc;
-            setTotalPages(doc.numPages);
-            callbacksRef.current.onTotalPagesLoaded?.(doc.numPages);
-            setLoading(false);
-
-            const initPage = Math.max(1, Math.min(currentPage || 1, doc.numPages));
-            extractPageText(initPage).then((initStr) => {
-              if (!isMounted) return;
-              if (activeVisiblePageRef.current === initPage) {
-                callbacksRef.current.onPageChange?.(initPage, initStr);
-              }
-            });
+            await loadWithSource(pdfjsLib, effectiveUrl, cachedBuffer);
           } catch (fallbackErr: any) {
-            console.error("Critical PDF load error:", fallbackErr);
             if (!isMounted) return;
+            const canTryDirectFallback =
+              !cachedBuffer &&
+              effectiveUrl !== fileURL &&
+              !fileURL.includes(".private.blob.vercel-storage.com") &&
+              fileURL.startsWith("https://");
+
+            if (canTryDirectFallback) {
+              try {
+                if (activeTransport) {
+                  activeTransport.abort();
+                  activeTransport = null;
+                }
+                const pdfjsLib = await import("pdfjs-dist");
+                if (!isMounted) return;
+
+                await loadWithSource(pdfjsLib, fileURL, null);
+                return;
+              } catch (directErr: any) {
+                if (!isMounted) return;
+                console.error("Critical PDF load error:", directErr);
+                setError(
+                  directErr?.message ||
+                    "Unable to load original PDF file. Please verify file availability."
+                );
+                setLoading(false);
+                return;
+              }
+            }
+
+            console.error("Critical PDF load error:", fallbackErr);
             setError(
               fallbackErr?.message ||
                 "Unable to load original PDF file. Please verify file availability."
@@ -857,9 +1192,24 @@ const OriginalPdfViewer = forwardRef<OriginalPdfViewerHandle, OriginalPdfViewerP
 
       return () => {
         isMounted = false;
+        initAbortCtrl.abort();
+        bgCacheAbortCtrl.abort();
+        if (bgCacheTimer) clearTimeout(bgCacheTimer);
+        if (activeTransport) {
+          try {
+            activeTransport.abort();
+          } catch {}
+          activeTransport = null;
+        }
+        if (activeLoadingTask) {
+          try {
+            activeLoadingTask.destroy();
+          } catch {}
+          activeLoadingTask = null;
+        }
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [fileURL]);
+    }, [fileURL, reloadNonce]);
 
     // 3. Compute Scale with Width/Height Fitting
     const computedScale = useMemo(() => {
@@ -1518,7 +1868,13 @@ const OriginalPdfViewer = forwardRef<OriginalPdfViewerHandle, OriginalPdfViewerP
             </div>
             <div className="flex items-center gap-2 pt-2 text-xs font-semibold text-[color:var(--orange)]">
               <Loader2 className="size-4 animate-spin" />
-              <span>Synchronizing pages</span>
+              <span>
+                {loadProgress?.percent !== null && loadProgress?.percent !== undefined
+                  ? `Synchronizing pages (${loadProgress.percent}%)`
+                  : loadProgress && loadProgress.loaded > 0
+                    ? `Synchronizing pages (${(loadProgress.loaded / 1048576).toFixed(1)} MB)`
+                    : "Synchronizing pages"}
+              </span>
             </div>
           </div>
         </div>
@@ -1538,6 +1894,14 @@ const OriginalPdfViewer = forwardRef<OriginalPdfViewerHandle, OriginalPdfViewerP
             <p className="max-w-md text-xs leading-relaxed text-[var(--study-text-muted)]">
               {error}
             </p>
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="mt-1 inline-flex items-center gap-1.5 rounded-full border-2 border-[color:var(--ink)] bg-[color:var(--orange)] px-4 py-1.5 text-xs font-bold text-[color:var(--ink)] shadow-chip transition-transform hover:-translate-y-0.5 cursor-pointer"
+            >
+              <RefreshCw className="size-3.5" />
+              <span>Retry Loading PDF</span>
+            </button>
           </div>
         </div>
       );

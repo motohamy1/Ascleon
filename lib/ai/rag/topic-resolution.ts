@@ -47,9 +47,108 @@ const GENERIC_SUBHEADINGS = new Set([
   "REFERENCES",
 ]);
 
+const SYNTHETIC_FALLBACK_RE =
+  /^(section|part|chunk|segment)\s+\d+(\s*\(pages?\s*\d+\s*[-–]\s*\d+\))?(\s*\(part\s+\d+\))?$/i;
+
+const TRAILING_PAGES_PAREN_RE = /\s*\(pages?\s*\d+\s*[-–]\s*\d+\)\s*$/i;
+
+export function isSyntheticFallbackTopicTitle(title?: string | null): boolean {
+  const trimmed = (title || "").trim();
+  if (!trimmed) return false;
+  return SYNTHETIC_FALLBACK_RE.test(trimmed);
+}
+
 export function isGenericTopicTitle(title?: string | null): boolean {
-  const low = (title || "").trim().toLowerCase();
-  return GENERIC_TOPIC_TITLES.has(low);
+  const trimmed = (title || "").trim();
+  const low = trimmed.toLowerCase();
+  if (GENERIC_TOPIC_TITLES.has(low)) return true;
+  return isSyntheticFallbackTopicTitle(trimmed);
+}
+
+const SMALL_CAPS_MINOR_WORDS = new Set([
+  "and", "or", "of", "in", "the", "for", "with", "to", "on", "at", "by", "from", "vs",
+]);
+
+/**
+ * Normalizes mixed-case small-caps PDF/OCR artifacts (e.g. "BradyarrhythMias",
+ * "sinus BradyCardia") while preserving true uppercase acronyms ("AV", "SVT", "ECG").
+ */
+export function normalizeSmallCapsHeading(raw: string): string {
+  const cleaned = (raw || "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+
+  const tokens = cleaned.split(" ");
+  const hasAnomalousMixedCaps = tokens.some(
+    (w) => /[a-z][A-Z]/.test(w) || (/[A-Z]/.test(w) && /[a-z]/.test(w) && !/^[A-Z][a-z]+$/.test(w))
+  );
+  const allLower = cleaned === cleaned.toLowerCase() && /[a-z]/.test(cleaned);
+
+  if (!hasAnomalousMixedCaps && !allLower) {
+    return cleaned;
+  }
+
+  return tokens
+    .map((word, idx) => {
+      // Preserve short all-caps acronyms (AV, SVT, ECG, MRCP, SSS, WPW, etc.)
+      if (/^[A-Z0-9]{2,6}$/.test(word)) return word;
+      // Preserve parenthesized acronyms like (SSS) or (PSVT)
+      if (/^\([A-Z0-9]{2,8}\)$/.test(word)) return word;
+
+      const lower = word.toLowerCase();
+      if (idx > 0 && SMALL_CAPS_MINOR_WORDS.has(lower)) {
+        return lower;
+      }
+      return lower.replace(/^([^a-z\u0600-\u06FF]*)([a-z])/i, (_, p, c) => `${p}${c.toUpperCase()}`);
+    })
+    .join(" ");
+}
+
+/**
+ * Extracts leading topic headings from flat single-line PDF text (e.g. legacy PDFs
+ * whose text items were joined with spaces and lack newlines).
+ */
+export function extractFlatLeadingHeadings(pageText: string): string[] {
+  if (!pageText || !pageText.trim()) return [];
+  let slice = pageText.trim().replace(/^\d{1,4}\s+/, "");
+  slice = slice.slice(0, 260);
+
+  // Stop before bullets or standard clinical subheading cues
+  const cueMatch = slice.match(
+    /(?:[•▪❖җÂ]|(?:^|\s)(?:overview|introduction|definition\s+and\s+overview|definition|aetiology|etiology|pathophysiology|clinical\s+features|management|treatment|diagnosis|investigations|causes|types|figure\s+\d+)\b)/i
+  );
+  if (cueMatch && typeof cueMatch.index === "number" && cueMatch.index > 3) {
+    slice = slice.slice(0, cueMatch.index).trim();
+  }
+
+  // Split by multi-space column/block gaps
+  const parts = slice
+    .split(/\s{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const headings: string[] = [];
+  const seen = new Set<string>();
+
+  for (const part of parts) {
+    if (headings.length >= 3) break;
+    if (part.length < 3 || part.length > 72) continue;
+    if (/^(page\s*\d+|\d+\s*\/\s*\d+|\d+)$/i.test(part)) continue;
+    if (/[.?!:;]$/.test(part)) break;
+    // Stop if part looks like a prose sentence rather than a heading
+    if (/^(these|this|the|in|a|an|it|when|patients|there|cardiac|for)\s+/i.test(part) && part.split(/\s+/).length > 5) {
+      break;
+    }
+    const normalized = normalizeSmallCapsHeading(part);
+    const upper = normalized.toUpperCase();
+    if (GENERIC_SUBHEADINGS.has(upper) || isGenericTopicTitle(normalized)) continue;
+    const key = normalized.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      headings.push(normalized);
+    }
+  }
+
+  return headings;
 }
 
 export function sanitizeStudyScope(
@@ -92,8 +191,9 @@ export function sanitizeTopicCandidates(topics: unknown): TopicCandidate[] {
   for (const item of topics) {
     if (!item || typeof item !== "object") continue;
     const raw = item as Record<string, unknown>;
-    const title = typeof raw.title === "string" ? raw.title.trim() : "";
-    if (isGenericTopicTitle(title)) continue;
+    const rawTitle = typeof raw.title === "string" ? raw.title.trim() : "";
+    const title = rawTitle.replace(TRAILING_PAGES_PAREN_RE, "").trim();
+    if (isGenericTopicTitle(rawTitle) || isGenericTopicTitle(title)) continue;
 
     const p1 = Number(raw.startPage);
     const p2 = Number(raw.endPage);
@@ -152,23 +252,29 @@ export function sanitizeTopicCandidates(topics: unknown): TopicCandidate[] {
  */
 export function extractPrimaryPageHeading(pageText: string): string | undefined {
   if (!pageText || !pageText.trim()) return undefined;
-  const lines = pageText
-    .slice(0, 700)
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const trimmed = pageText.trim();
 
-  for (const line of lines.slice(0, 8)) {
-    if (/^(page\s*\d+|\d+\s*\/\s*\d+|\d+)$/i.test(line)) continue;
-    if (line.length < 3 || line.length > 72) continue;
-    const upper = line.toUpperCase();
-    if (GENERIC_SUBHEADINGS.has(upper) || isGenericTopicTitle(line)) continue;
-    // Prefer lines without terminal sentence punctuation (headings/titles)
-    if (!/[.?!:;]$/.test(line) && /^[A-Za-z0-9\u0600-\u06FF]/.test(line)) {
-      return line;
+  if (trimmed.includes("\n")) {
+    const lines = trimmed
+      .slice(0, 700)
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    for (const line of lines.slice(0, 8)) {
+      if (/^(page\s*\d+|\d+\s*\/\s*\d+|\d+)$/i.test(line)) continue;
+      if (line.length < 3 || line.length > 72) continue;
+      const upper = line.toUpperCase();
+      if (GENERIC_SUBHEADINGS.has(upper) || isGenericTopicTitle(line)) continue;
+      // Prefer lines without terminal sentence punctuation (headings/titles)
+      if (!/[.?!:;]$/.test(line) && /^[A-Za-z0-9\u0600-\u06FF]/.test(line)) {
+        return normalizeSmallCapsHeading(line);
+      }
     }
   }
-  return undefined;
+
+  const flatHeadings = extractFlatLeadingHeadings(trimmed);
+  return flatHeadings[0];
 }
 
 /**

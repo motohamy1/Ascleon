@@ -1,5 +1,17 @@
 import { model, Schema, models } from "mongoose";
-import { IBookSegment } from "@/types";
+import { IBookSegment, PersistedSegmentChunk } from "@/types";
+
+const PersistedSegmentChunkSchema = new Schema<PersistedSegmentChunk>(
+  {
+    chunkId: { type: String, required: true },
+    chunkIndex: { type: Number, required: true },
+    text: { type: String, required: true },
+    wordCount: { type: Number, required: true },
+    headingHint: { type: String },
+    embedding: { type: [Number], default: undefined },
+  },
+  { _id: false }
+);
 
 const BookSegmentSchema = new Schema<IBookSegment>(
   {
@@ -19,6 +31,8 @@ const BookSegmentSchema = new Schema<IBookSegment>(
     clinicalEntities: { type: [String], default: [] },
     goldStandards: { type: [String], default: [] },
     summary: { type: String, default: "" },
+    chunks: { type: [PersistedSegmentChunkSchema], default: [] },
+    embeddingModel: { type: String },
   },
   { timestamps: true },
 );

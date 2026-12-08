@@ -108,6 +108,15 @@ export interface IBook extends Document {
   updatedAt: Date;
 }
 
+export interface PersistedSegmentChunk {
+  chunkId: string;
+  chunkIndex: number;
+  text: string;
+  wordCount: number;
+  headingHint?: string;
+  embedding?: number[];
+}
+
 export interface IBookSegment extends Document {
   clerkId: string;
   bookId: Types.ObjectId;
@@ -120,6 +129,8 @@ export interface IBookSegment extends Document {
   clinicalEntities?: string[];
   goldStandards?: string[];
   summary?: string;
+  chunks?: PersistedSegmentChunk[];
+  embeddingModel?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -137,6 +148,8 @@ export interface IBookSegmentData {
   clinicalEntities?: string[];
   goldStandards?: string[];
   summary?: string;
+  chunks?: PersistedSegmentChunk[];
+  embeddingModel?: string;
   createdAt?: string | Date;
   updatedAt?: string | Date;
 }

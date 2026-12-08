@@ -319,7 +319,7 @@ export async function POST(request: Request) {
           topK: effectiveScope.type === "page" ? 2 : 6,
         }),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("Book RAG lookup timed out after 2s")), 2000)
+          setTimeout(() => reject(new Error("Book RAG lookup timed out after 6.5s")), 6500)
         ),
       ]).catch((ragErr) => {
         console.warn("[reader-assistant] Book RAG retrieval fallback:", ragErr);

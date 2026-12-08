@@ -3747,6 +3747,7 @@ export default function LivingReader({
                         ? activePdfPage
                         : currentSegment?.pageNumber || currentIdx + 1
                     }
+                    totalPages={resolvedTotalPages}
                     activePageLiveText={activePageLiveText}
                     selectedText={selectedText}
                     studyLanguage={studyLanguage}

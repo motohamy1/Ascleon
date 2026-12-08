@@ -311,7 +311,12 @@ export default function DirectBookUpload({
             subspecialty: digestRes?.subspecialty,
             pedagogicalStyle: digestRes?.pedagogicalStyle,
             ingestionStatus: "processing",
-            blueprint: digestRes || {},
+            blueprint: {
+              ...(digestRes || {}),
+              ...(Array.isArray(parsedPDF.pdfOutline) && parsedPDF.pdfOutline.length > 0
+                ? { pdfOutline: parsedPDF.pdfOutline }
+                : {}),
+            },
           });
 
           if (!createRes.success) {

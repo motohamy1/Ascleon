@@ -8,7 +8,20 @@ import {
   scoreChunksBM25,
   tokenizeText,
 } from "@/lib/ai/rag/chunker";
+import { extractStructuredPageText } from "@/lib/ai/rag/pdf-text";
 import { preparePageAwareHistory } from "@/lib/ai/agent-harness";
+
+const mockEmbedQuery = vi.fn();
+
+vi.mock("@/lib/ai/rag/embeddings", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/ai/rag/embeddings")>(
+    "@/lib/ai/rag/embeddings"
+  );
+  return {
+    ...actual,
+    embedQuery: (...args: unknown[]) => mockEmbedQuery(...args),
+  };
+});
 
 const mockConnectToDatabase = vi.fn();
 const mockBookFindById = vi.fn();
@@ -126,6 +139,33 @@ describe("RAG Chunker, Multilingual BM25 & Misalignment Detection", () => {
     expect(computeLexicalOverlap(liveAortic, alignedDb)).toBeGreaterThan(0.35);
     expect(computeLexicalOverlap(liveAortic, misalignedDb)).toBeLessThan(0.12);
   });
+
+  it("preserves line breaks and paragraph gaps when extracting structured PDF text items", () => {
+    const structured = extractStructuredPageText([
+      { str: "Bradyarrhythmias", transform: [1, 0, 0, 14, 72, 740], height: 14 },
+      { str: "Sinus Bradycardia", transform: [1, 0, 0, 12, 72, 700], height: 12 },
+      { str: "• SA node fires at < 60 bpm.", transform: [1, 0, 0, 10, 72, 682], height: 10 },
+      { str: "Management", transform: [1, 0, 0, 12, 72, 640], height: 12 },
+      { str: "Atropine 0.5 mg IV", transform: [1, 0, 0, 10, 72, 622], height: 10 },
+    ]);
+
+    expect(structured).toContain("\n");
+    expect(structured.split("\n").map((l) => l.trim()).filter(Boolean)).toEqual([
+      "Bradyarrhythmias",
+      "Sinus Bradycardia",
+      "• SA node fires at < 60 bpm.",
+      "Management",
+      "Atropine 0.5 mg IV",
+    ]);
+  });
+
+  it("extracts normalized headings from legacy flat single-line small-caps MRCP pages", () => {
+    const flatPage196 =
+      "196  BradyarrhythMias  sinus BradyCardia overvieW  • SA node fires at < 60 bpm. • Physiological: sleep, athletes, increased vagal tone";
+    const meta = extractDeterministicPageMetadata(196, flatPage196);
+    expect(meta.headings).toContain("Bradyarrhythmias");
+    expect(meta.headings).toContain("Sinus Bradycardia");
+  });
 });
 
 describe("Hybrid Book RAG Retriever Alignment & Fallbacks", () => {
@@ -133,6 +173,7 @@ describe("Hybrid Book RAG Retriever Alignment & Fallbacks", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockEmbedQuery.mockResolvedValue(null);
     mockConnectToDatabase.mockResolvedValue(undefined);
     mockBookFindById.mockReturnValue(
       makeQueryChain({
@@ -246,6 +287,71 @@ describe("Hybrid Book RAG Retriever Alignment & Fallbacks", () => {
     expect(res.citedPages).toEqual([3]);
     expect(res.combinedContext).toContain("Ventricular septal defect");
     expect(mockBookFindById).not.toHaveBeenCalled();
+  });
+
+  it("retrieves cross-lingual / semantic matches via hybrid vector cosine even with zero BM25 overlap", async () => {
+    const semanticBookId = "65f1a2b3c4d5e6f7a8b9c0e9";
+    mockBookFindById.mockReturnValue(
+      makeQueryChain({
+        _id: semanticBookId,
+        title: "Essentials of MRCP",
+        domain: "Cardiology",
+        subspecialty: "Arrhythmias",
+        blueprint: {},
+      })
+    );
+    // Query vector points along axis 0 ([1, 0, 0, 0])
+    mockEmbedQuery.mockResolvedValue([1, 0, 0, 0]);
+    mockBookSegmentFind.mockReturnValue(
+      makeQueryChain([
+        {
+          pageNumber: 190,
+          segmentIndex: 189,
+          content: "Dyslipidaemia and statin therapy reduce LDL cholesterol.",
+          headings: ["Dyslipidaemia"],
+          chunks: [
+            {
+              chunkId: "p190-c0",
+              chunkIndex: 0,
+              text: "Dyslipidaemia and statin therapy reduce LDL cholesterol.",
+              wordCount: 8,
+              headingHint: "Dyslipidaemia",
+              embedding: [0, 1, 0, 0],
+            },
+          ],
+        },
+        {
+          pageNumber: 196,
+          segmentIndex: 195,
+          content: "Sinus bradycardia occurs when the SA node fires below 60 bpm; treat symptomatic cases with atropine.",
+          headings: ["Bradyarrhythmias"],
+          chunks: [
+            {
+              chunkId: "p196-c0",
+              chunkIndex: 0,
+              text: "Sinus bradycardia occurs when the SA node fires below 60 bpm; treat symptomatic cases with atropine.",
+              wordCount: 16,
+              headingHint: "Bradyarrhythmias",
+              embedding: [0.98, 0.2, 0, 0],
+            },
+          ],
+        },
+      ])
+    );
+
+    const { retrieveFromBookRAG } = await import("@/lib/ai/rag/book-rag-retriever");
+    const res = await retrieveFromBookRAG({
+      bookId: semanticBookId,
+      // Pure Arabic query -> 0 English lexical overlap with page 196!
+      query: "اشرح بطء ضربات القلب وعلاجه بالأدوية",
+      scope: { type: "range", startPage: 190, endPage: 200 },
+      activePage: 190,
+      topK: 2,
+    });
+
+    expect(res.retrievalMode).toBe("hybrid_semantic");
+    expect(res.citedPages).toContain(196);
+    expect(res.combinedContext).toContain("Sinus bradycardia");
   });
 });
 

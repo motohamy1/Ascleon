@@ -3,6 +3,8 @@ import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { DEFAULT_VOICE, voiceOptions, voiceLanguages, DEFAULT_VOICE_LANGUAGE, VoiceLanguage } from "./constants";
 
+import { extractStructuredPageText, resolvePdfOutline, type PdfOutlineEntry } from "@/lib/ai/rag/pdf-text";
+
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
@@ -198,23 +200,14 @@ export async function parsePDFFile(file: File) {
     const previewTexts: string[] = [];
     const pageRoadmap: Array<{ page: number; title: string }> = [];
 
-    // Extract PDF bookmarks/outline if present
-    let rawOutline: any = null;
-    try {
-      rawOutline = await pdfDocument.getOutline();
-    } catch {
-      rawOutline = null;
-    }
+    // Extract PDF bookmarks/outline resolved to 1-based page numbers if present
+    const pdfOutline: PdfOutlineEntry[] = await resolvePdfOutline(pdfDocument);
 
     for (let pageNum = 1; pageNum <= numPages; pageNum++) {
       try {
         const page = await pdfDocument.getPage(pageNum);
         const textContent = await page.getTextContent();
-        const pageText = textContent.items
-          .filter((item) => "str" in item)
-          .map((item) => (item as { str: string }).str)
-          .join(" ")
-          .trim();
+        const pageText = extractStructuredPageText(textContent.items as any);
 
         const words = pageText ? pageText.split(/\s+/).filter(Boolean) : [];
         const cleanContent = pageText || `[Page ${pageNum}: Visual diagram or scanned page]`;
@@ -267,7 +260,8 @@ export async function parsePDFFile(file: File) {
       numPages,
       totalPages: numPages,
       textPreview,
-      outline: rawOutline,
+      outline: pdfOutline,
+      pdfOutline,
       roadmap: pageRoadmap.slice(0, 150),
     };
   } catch (error) {

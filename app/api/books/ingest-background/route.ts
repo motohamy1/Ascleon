@@ -11,6 +11,7 @@ export const maxDuration = 300; // 5 minute max runtime for full document digest
 
 const IngestBackgroundSchema = z.object({
   bookId: z.string().trim().min(1),
+  force: z.boolean().optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -30,14 +31,57 @@ export async function POST(req: NextRequest) {
 
     await connectToDatabase();
     const book = await Book.findById(cleanBookId)
-      .select("clerkId")
-      .lean<{ clerkId?: string }>();
+      .select("clerkId ingestionStatus ingestionProgress updatedAt")
+      .lean<{
+        clerkId?: string;
+        ingestionStatus?: string;
+        ingestionProgress?: number;
+        updatedAt?: Date;
+      }>();
     if (!book) {
       return NextResponse.json({ error: "Book not found" }, { status: 404 });
     }
     if (book.clerkId && book.clerkId !== userId) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+
+    const updatedMs = book.updatedAt ? new Date(book.updatedAt).getTime() : 0;
+    if (
+      !parsed.data.force &&
+      book.ingestionStatus === "processing" &&
+      updatedMs > 0 &&
+      Date.now() - updatedMs < 40_000
+    ) {
+      return NextResponse.json(
+        {
+          success: true,
+          alreadyRunning: true,
+          message: "Universal RAG digestion already in progress",
+          bookId: cleanBookId,
+        },
+        { status: 202 }
+      );
+    }
+
+    const preserveExistingProgress =
+      typeof book.ingestionProgress === "number" &&
+      book.ingestionProgress > 0 &&
+      book.ingestionProgress < 100;
+
+    await Book.updateOne(
+      { _id: cleanBookId },
+      {
+        $set: {
+          ingestionStatus: "processing",
+          ...(preserveExistingProgress
+            ? {}
+            : {
+                ingestionProgress: 5,
+                ingestionStage: "Preparing background indexing...",
+              }),
+        },
+      }
+    );
 
     // Keep serverless execution alive after sending response via Next.js after()
     after(async () => {

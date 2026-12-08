@@ -1,4 +1,8 @@
-import { isGenericTopicTitle } from "@/lib/ai/rag/topic-resolution";
+import {
+  extractFlatLeadingHeadings,
+  isGenericTopicTitle,
+  normalizeSmallCapsHeading,
+} from "@/lib/ai/rag/topic-resolution";
 
 export interface PageChunk {
   chunkId: string;
@@ -7,6 +11,7 @@ export interface PageChunk {
   text: string;
   wordCount: number;
   headingHint?: string;
+  embedding?: number[];
 }
 
 export interface DeterministicPageMetadata {
@@ -154,8 +159,8 @@ function splitParagraphByWords(
 }
 
 function splitLongInlineBlock(text: string): string[] {
-  // Handle single-line PDF text extraction by splitting at sentence boundaries into ~90-word blocks
-  const sentences = text.split(/(?<=[.!?؟])\s+/u).filter(Boolean);
+  // Handle single-line PDF text extraction by splitting at sentence boundaries or bullet markers
+  const sentences = text.split(/(?<=[.!?؟])\s+|(?=\s*[•▪❖]\s+)/u).filter(Boolean);
   if (sentences.length <= 1) return [text];
 
   const blocks: string[] = [];
@@ -314,12 +319,32 @@ export function extractDeterministicPageMetadata(
   const headings: string[] = [];
   const seenHeadings = new Set<string>();
 
-  for (const line of lines.slice(0, 12)) {
-    if (looksLikeHeadingLine(line)) {
-      const key = line.toLowerCase();
+  if (clean.includes("\n")) {
+    for (const line of lines.slice(0, 12)) {
+      if (looksLikeHeadingLine(line)) {
+        const normalizedHeading = normalizeSmallCapsHeading(line);
+        const key = normalizedHeading.toLowerCase();
+        if (
+          normalizedHeading &&
+          !seenHeadings.has(key) &&
+          !isGenericTopicTitle(normalizedHeading) &&
+          !GENERIC_HEADING_SUBSTRINGS.has(key)
+        ) {
+          seenHeadings.add(key);
+          headings.push(normalizedHeading);
+          if (headings.length >= 3) break;
+        }
+      }
+    }
+  }
+
+  // Handle flat single-line legacy PDF text (e.g. small-caps / double-space separated headings)
+  if (headings.length === 0) {
+    for (const flatH of extractFlatLeadingHeadings(clean)) {
+      const key = flatH.toLowerCase();
       if (!seenHeadings.has(key)) {
         seenHeadings.add(key);
-        headings.push(line);
+        headings.push(flatH);
         if (headings.length >= 3) break;
       }
     }

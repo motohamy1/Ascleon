@@ -87,4 +87,27 @@ describe("topic-resolution", () => {
     expect(heading).toBe("ARRHYTHMIA");
     expect(isGenericTopicTitle("General")).toBe(true);
   });
+
+  it("rejects synthetic 'Section N (Pages X-Y)' topics and strips stale page parentheticals", () => {
+    expect(isGenericTopicTitle("Section 4 (Pages 177–200)")).toBe(true);
+    expect(isGenericTopicTitle("Section 4 (Pages 177-200) (Part 2)")).toBe(true);
+
+    const cleaned = sanitizeTopicCandidates([
+      { id: "s4", title: "Section 4 (Pages 177–200)", startPage: 177, endPage: 200 },
+      { id: "b1", title: "Bradyarrhythmias (Pages 195–198)", startPage: 195, endPage: 198 },
+    ]);
+    expect(cleaned).toHaveLength(1);
+    expect(cleaned[0]).toMatchObject({
+      id: "b1",
+      title: "Bradyarrhythmias",
+      startPage: 195,
+      endPage: 198,
+    });
+  });
+
+  it("extracts clean primary heading from flat single-line small-caps MRCP page text", () => {
+    const flatMrcpPage196 =
+      "196  BradyarrhythMias  sinus BradyCardia overvieW  • SA node fires at < 60 bpm. • Physiological: sleep, athletes, increased vagal tone";
+    expect(extractPrimaryPageHeading(flatMrcpPage196)).toBe("Bradyarrhythmias");
+  });
 });

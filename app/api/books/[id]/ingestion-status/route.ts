@@ -5,6 +5,8 @@ import { connectToDatabase } from "@/database/mongoose";
 import Book from "@/database/models/book.model";
 import BookSegment from "@/database/models/book-segment.model";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
+import { computeEffectiveIngestionState } from "@/lib/ai/rag/ingestion-status";
+import { isSyntheticFallbackTopicTitle } from "@/lib/ai/rag/topic-resolution";
 
 export async function GET(
   req: NextRequest,
@@ -27,16 +29,20 @@ export async function GET(
 
     await connectToDatabase();
     const bookObjectId = new mongoose.Types.ObjectId(id);
-    const [book, segCount, withHeadings] = await Promise.all([
+    const [book, segCount, withHeadings, withEmbeddings] = await Promise.all([
       Book.findById(bookObjectId)
         .select(
           "clerkId ingestionStatus ingestionProgress ingestionStage digestedPages totalPages domain subspecialty blueprint updatedAt"
         )
-        .lean(),
+        .lean<any>(),
       BookSegment.countDocuments({ bookId: bookObjectId }),
       BookSegment.countDocuments({
         bookId: bookObjectId,
         headings: { $exists: true, $ne: [] },
+      }),
+      BookSegment.countDocuments({
+        bookId: bookObjectId,
+        "chunks.0.embedding.0": { $exists: true },
       }),
     ]);
 
@@ -48,35 +54,34 @@ export async function GET(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const updatedMs = book.updatedAt ? new Date(book.updatedAt).getTime() : 0;
-    const isStaleProcessing =
-      (book.ingestionStatus === "processing" || book.ingestionStatus === "pending") &&
-      updatedMs > 0 &&
-      Date.now() - updatedMs > 90_000;
-    const hasUnindexedSegments =
-      segCount > 0 &&
-      withHeadings === 0 &&
-      (isStaleProcessing || (book.digestedPages || 0) === 0);
+    const rawTopics = Array.isArray(book.blueprint?.topicMap?.topics)
+      ? book.blueprint.topicMap.topics
+      : [];
+    const hasSyntheticTopics = rawTopics.some((t: any) =>
+      isSyntheticFallbackTopicTitle(t?.title)
+    );
 
-    const effectiveStatus = hasUnindexedSegments
-      ? "stale"
-      : book.ingestionStatus || "completed";
+    const effective = computeEffectiveIngestionState({
+      status: book.ingestionStatus,
+      progress: book.ingestionProgress,
+      stage: book.ingestionStage,
+      digestedPages: book.digestedPages,
+      segCount,
+      withHeadings,
+      withEmbeddings,
+      topicCount: rawTopics.length,
+      hasSyntheticTopics,
+      updatedAt: book.updatedAt,
+    });
 
     return NextResponse.json({
       success: true,
-      status: effectiveStatus,
-      needsReindex: hasUnindexedSegments,
+      status: effective.status,
+      needsReindex: effective.needsReindex,
       segCount,
       withHeadings,
-      progress:
-        hasUnindexedSegments
-          ? 0
-          : typeof book.ingestionProgress === "number"
-            ? book.ingestionProgress
-            : 100,
-      stage: hasUnindexedSegments
-        ? "Pending background index repair"
-        : book.ingestionStage || "completed",
+      progress: effective.progress,
+      stage: effective.stage,
       digestedPages: book.digestedPages || 0,
       totalPages: book.totalPages || 0,
       domain: book.domain || book.blueprint?.domain || "General Academic",

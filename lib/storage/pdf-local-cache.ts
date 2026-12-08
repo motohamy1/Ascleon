@@ -21,7 +21,19 @@ function openCacheDatabase(): Promise<IDBDatabase> {
       return;
     }
 
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+
     const request = window.indexedDB.open(DB_NAME, DB_VERSION);
+
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error("IndexedDB open timed out")));
+    }, 2500);
 
     request.onupgradeneeded = (event) => {
       const db = (event.target as IDBOpenDBRequest).result;
@@ -30,8 +42,17 @@ function openCacheDatabase(): Promise<IDBDatabase> {
       }
     };
 
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onblocked = () => {
+      finish(() => reject(new Error("IndexedDB open blocked")));
+    };
+
+    request.onsuccess = () => {
+      finish(() => resolve(request.result));
+    };
+
+    request.onerror = () => {
+      finish(() => reject(request.error || new Error("IndexedDB open failed")));
+    };
   });
 }
 
