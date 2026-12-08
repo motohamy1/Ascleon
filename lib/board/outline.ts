@@ -216,10 +216,7 @@ function buildOutlineJsonSchema(limits: BoardLimits) {
                     "protein-3d",
                     "geometry-3d",
                     "physics-3d",
-                    "anatomy-rig",
-                    "procedural-3d",
                     "interactive-sim",
-                    "smart-diagram-3d",
                     "none",
                   ],
                 },
@@ -482,19 +479,22 @@ BOARD & 3D LAB RULES:
    - { "t": "function_plot", "title": "...", "expr": "sin(x)", "xRange": [0, 6.28], "yRange": [-1.2, 1.2], "xLabel": "x", "yLabel": "y", "highlightPoints": [{ "x": 1.57, "label": "Peak" }] } (for quantitative curves/functions)
    - { "t": "data_chart", "title": "...", "chartType": "bar"|"pie", "chartItems": [{ "label": "...", "value": 45, "tone": "normal|pathology|neutral" }], "unit": "%" } (for statistics/comparisons/proportions)
    - { "t": "source_figure", "caption": "...", "page": 1, "callouts": ["..."] } (to reference a figure or diagram from the PDF page)
-5. SYNCHRONIZED 3D / LAB SCENE ("labScene") — pick the BEST realistic 3D tier (use "none" if the section has no physical/spatial 3D object). Attach matching "target3dId" on 2D ops when tethering a concept to an organ structure:
-   - "glb-anatomy": real segmented human organ GLBs — prefer over schematic models! Set "packId" in [heart, brain, lungs, bronchi, trachea, larynx, kidney, ureter, urinary-bladder, liver, pancreas, spleen, colon, small-intestine, knee, pelvis, spinal-cord, eye, uterus, ovary, prostate, lymph-node, thymus, palatine-tonsil, sternum, placenta, blood-vasculature, skin] when teaching human anatomy/pathology of that organ.
+5. SYNCHRONIZED 3D / LAB SCENE ("labScene") — whenever ANY authentic scientific, anatomical, biochemical, receptor, pathogen, pharmacology, geometric, or physics model fits the page, ACTIVELY attach it so the 3D Lab pane helps teach visually alongside the 2D board! Only use "none" if the topic is strictly non-physical history or policy. Attach matching "target3dId" on 2D ops when tethering a concept to an organ structure:
+   - "glb-anatomy": real NIH HuBMAP segmented human organ GLBs — set "packId" in [heart, brain, lungs, bronchi, trachea, larynx, kidney, renal-pelvis, ureter, urinary-bladder, liver, pancreas, spleen, colon, small-intestine, mouth, intervertebral-disk, knee, pelvis, spinal-cord, sternum, manubrium, eye, uterus, ovary, fallopian-tube, mammary-gland, prostate, lymph-node, thymus, palatine-tonsil, placenta, omentum, blood-vasculature, skin] when teaching human anatomy/pathology of that organ.
+   - "protein-3d": real experimental RCSB PDB macromolecular structures — set "pdbId" (e.g. "1GZX" hemoglobin, "4INS" insulin, "1HZH" IgG antibody, "1TUP" p53 tumor, "4EKW" Na+ channel, "1BL8" K+ channel, "2RH1" GPCR, "3B8E" Na/K-ATPase, "1PPB" thrombin, "1HWK" HMG-CoA, "5IKR" COX-2, "6VXX" spike, "1BNA" DNA) and/or "query" for receptor, immunology, oncology, coagulation, or microbiology mechanisms.
+   - "molecule-3d": real PubChem 3D conformers — set "compoundName" (e.g. "aspirin", "dopamine", "glucose", "warfarin", "metformin", "propranolol") when teaching specific drugs, neurotransmitters, or metabolites.
    - "element-3d": set "atomicNumber" (1..118), "symbol", and "mode" ("bohr"|"orbitals"|"lattice") when teaching periodic elements, valence shells, quantum orbitals, or crystal unit cells.
-   - "molecule-3d": set "compoundName" (e.g. "aspirin", "dopamine", "glucose", "caffeine") when teaching a specific small-molecule drug or metabolite.
-   - "protein-3d": set "pdbId" (4-char code like "1GZX", "4INS", "1HZH", "1BNA", "2RH1") and/or "query" when teaching real proteins, receptors, antibodies, enzymes, or DNA helices.
-   - "anatomy-rig": articulated MSK exam rig with model in [${ANATOMY_RIG_MODELS.join(", ")}] when teaching joint goniometry/orthopedic range of motion (elbow/shoulder/knee).
-   - "procedural-3d": blueprint in [${PROCEDURAL_3D_BLUEPRINTS.join(", ")}] for microscopic tissue pathology & physiology (salivary glandular-acinus, tumor-architecture, immune-cascade, vessel-flow, receptor-membrane, action-potential-axon, compartment-exchange, molecular-lattice, 3d-surface-field, vector-force-rig).
    - "geometry-3d": set "shape" in [cube, prism, pyramid, cylinder, cone, octahedron, dodecahedron] and optional "unfold" (0..1) for solid geometry & unfolding nets.
    - "physics-3d": set "preset" in [incline, forces, pendulum, spring, projectile, lever, gradient-descent] for mechanics & optimization demos.
    - "interactive-sim": for physiological/PK curves (use presetId in [frank_starling, michaelis_menten, dose_response, oxyhemoglobin, pk_washout, action_potential] or valid xLabel/yLabel).
-   - "none": for pure conceptual text, history, classification tables, or policies where 2D whiteboard alone is clearest.
+   - "none": ONLY for non-physical history, administrative policy, or ethical checklists without any authentic 3D structure.
 6. LINKS: Connect nodes meaningfully with "links" ({ "from", "to", "kind": "leads_to"|"causes"|"contrasts"|"treats", "label"? }) both within and across sections.
-7. TEACHER SCRIPT (${limits.minSegmentsPerSection} to ${limits.maxSegmentsPerSection} segments): Natural spoken teaching sentences (10–28 words each, ZERO markdown, NO emojis) referencing "nodeId" for live pen tracking.
+7. TEACHER SCRIPT — WARM MENTOR METHOD (${limits.minSegmentsPerSection} to ${limits.maxSegmentsPerSection} segments per section, 22 to 48 spoken words per segment; ~110–220 words per section):
+   - Adopt the voice of a supportive, perceptive human mentor sitting right next to the student at a desk. Speak conversationally with warmth and clinical curiosity — ZERO markdown, ZERO emojis.
+   - OPENING OF SECTION 1: Start immediately with a relatable clinical hook, bedside puzzle, or "why this matters before your exam" intuition (NEVER start with robotic phrasing like "In this section we will discuss...", "Welcome to this lesson", "Today we learn about...", or a sterile dictionary definition).
+   - MIDDLE SEGMENTS: Teach *with* the drawing in real time ("Watch what happens right here on the board...", "Notice why this step triggers the next...", short intuitive analogies, concrete cause-and-effect reasoning) and reference each exact "nodeId" so the pen highlights as you explain it.
+   - CLOSING SEGMENT OF EACH SECTION: Summarize the key takeaway as a crisp exam/clinical pearl and build a natural conversational bridge into the next step.
+   - IF ARABIC OR MIXED: Sound like an encouraging senior mentor explaining naturally (e.g. "تعالى نفهمها ببساطة مع بعض...", "ركز في النقطة دي لأنها أساس السؤال ده...") — never stiff textbook translation.
 
 Return ONLY valid JSON matching the schema.`;
 

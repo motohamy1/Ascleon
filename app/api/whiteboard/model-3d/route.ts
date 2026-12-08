@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { getWhiteboardAccess } from "@/lib/whiteboard/feature-gate";
 
 export const dynamic = "force-dynamic";
@@ -60,6 +62,20 @@ export const HUBMAP_MODEL_URLS: Record<string, string> = {
     "https://cdn.humanatlas.io/digital-objects/ref-organ/blood-vasculature-female/v1.3/assets/3d-vh-f-blood-vasculature.glb",
   skin:
     "https://cdn.humanatlas.io/digital-objects/ref-organ/skin-female/v1.3/assets/3d-vh-f-skin.glb",
+  mouth:
+    "https://cdn.humanatlas.io/digital-objects/ref-organ/mouth-female/v1.0/assets/3d-vh-f-mouth.glb",
+  "intervertebral-disk":
+    "https://cdn.humanatlas.io/digital-objects/ref-organ/intervertebral-disk-female/v1.0/assets/3d-vh-f-intervertebral-disk.glb",
+  "mammary-gland":
+    "https://cdn.humanatlas.io/digital-objects/ref-organ/mammary-gland-female-left/v1.1/assets/3d-vh-f-mammary-gland-l.glb",
+  "fallopian-tube":
+    "https://cdn.humanatlas.io/digital-objects/ref-organ/fallopian-tube-female-left/v1.2/assets/3d-vh-f-fallopian-tube-l.glb",
+  "renal-pelvis":
+    "https://cdn.humanatlas.io/digital-objects/ref-organ/renal-pelvis-female-left/v1.0/assets/3d-vh-f-renal-pelvis-l.glb",
+  manubrium:
+    "https://cdn.humanatlas.io/digital-objects/ref-organ/manubrium-female/v1.0/assets/3d-vh-f-manubrium.glb",
+  omentum:
+    "https://cdn.humanatlas.io/digital-objects/ref-organ/omentum-female/v1.0/assets/3d-vh-f-omentum.glb",
 };
 
 const PACK_ALIASES: Record<string, string> = {
@@ -69,7 +85,21 @@ const PACK_ALIASES: Record<string, string> = {
   "eye-ear": "eye",
   "skeleton-spine": "spinal-cord",
   lung: "lungs",
+  "intervertebral-disc": "intervertebral-disk",
+  breast: "mammary-gland",
+  "fallopian-tubes": "fallopian-tube",
 };
+
+const ALLOWED_LOCAL_CUSTOM_PACKS = new Set([
+  "skull",
+  "skeleton",
+  "shoulder",
+  "elbow",
+  "hip",
+  "salivary-glands",
+  "muscles",
+  "nerves",
+]);
 
 export async function GET(req: NextRequest) {
   const access = await getWhiteboardAccess();
@@ -83,6 +113,34 @@ export async function GET(req: NextRequest) {
   const rawPack = (req.nextUrl.searchParams.get("pack") || "").trim().toLowerCase();
   const pack = PACK_ALIASES[rawPack] || rawPack;
   const targetUrl = HUBMAP_MODEL_URLS[pack];
+  const cacheControl =
+    access.mode === "public"
+      ? "public, max-age=604800, stale-while-revalidate=86400"
+      : "private, max-age=604800";
+
+  if (/^[a-z0-9-]+$/.test(pack) && (targetUrl || ALLOWED_LOCAL_CUSTOM_PACKS.has(pack))) {
+    const localPath = path.join(
+      process.cwd(),
+      "public",
+      "models",
+      "anatomy",
+      `${pack}.glb`
+    );
+    try {
+      const localBuf = await fs.readFile(localPath);
+      return new NextResponse(localBuf, {
+        status: 200,
+        headers: {
+          "Content-Type": "model/gltf-binary",
+          "Content-Length": String(localBuf.byteLength),
+          "X-Asset-Source": "local-compressed",
+          "Cache-Control": cacheControl,
+        },
+      });
+    } catch {
+      // No local pre-compressed file yet; fall through to NIH HuBMAP CDN proxy if mapped
+    }
+  }
 
   if (!targetUrl) {
     return NextResponse.json(

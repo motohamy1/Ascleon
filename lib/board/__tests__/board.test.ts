@@ -391,7 +391,7 @@ describe("Living Board safe math compiler & 4-tier lab resolver", () => {
       ],
       script: [{ id: "seg-e", nodeId: "ne1", text: "Test C5 elbow flexion." }],
     };
-    expect(resolveGuaranteedLabScene(elbowSec).tier).toBe("anatomy-rig");
+    expect(resolveGuaranteedLabScene(elbowSec).tier).toBe("none");
 
     const brokenSimSec: LessonSection = {
       id: "s-broken",
@@ -552,7 +552,7 @@ describe("Living Board zero-throw auto-healer & deterministic 2D sketcher", () =
     expect(flexed.angleDeg).toBeLessThan(extended.angleDeg);
   });
 
-  it("upgrades cached smart-diagram-3d salivary/neoplastic sections to specialized 3D blueprints and gives subtitles roomy width", () => {
+  it("upgrades cached smart-diagram-3d salivary/neoplastic sections to real RCSB PDB protein-3d models and gives subtitles roomy width", () => {
     const sjogrenSection: LessonSection = {
       id: "sec-sjogren",
       title: "Inflammatory & Autoimmune",
@@ -589,9 +589,9 @@ describe("Living Board zero-throw auto-healer & deterministic 2D sketcher", () =
     };
 
     const resolvedSjogren = resolveGuaranteedLabScene(sjogrenSection, "Salivary Gland Swellings");
-    expect(resolvedSjogren.tier).toBe("procedural-3d");
-    if (resolvedSjogren.tier === "procedural-3d") {
-      expect(resolvedSjogren.blueprint).toBe("glandular-acinus");
+    expect(resolvedSjogren.tier).toBe("protein-3d");
+    if (resolvedSjogren.tier === "protein-3d") {
+      expect(resolvedSjogren.pdbId).toBe("1HZH");
     }
 
     const tumorSection: LessonSection = {
@@ -615,9 +615,9 @@ describe("Living Board zero-throw auto-healer & deterministic 2D sketcher", () =
     };
 
     const resolvedTumor = resolveGuaranteedLabScene(tumorSection, "Salivary Gland Masses");
-    expect(resolvedTumor.tier).toBe("procedural-3d");
-    if (resolvedTumor.tier === "procedural-3d") {
-      expect(resolvedTumor.blueprint).toBe("tumor-architecture");
+    expect(resolvedTumor.tier).toBe("protein-3d");
+    if (resolvedTumor.tier === "protein-3d") {
+      expect(resolvedTumor.pdbId).toBe("1TUP");
     }
 
     const layout = layoutBoardOps({

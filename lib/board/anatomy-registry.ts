@@ -70,6 +70,15 @@ export const ANATOMY_PACK_CATALOG: readonly AnatomyPackSpec[] = [
     hasBuiltinHubmap: true,
   },
   {
+    id: "renal-pelvis",
+    label: "Renal Pelvis & Calyceal System",
+    glbFile: "renal-pelvis.glb",
+    keywords: /\b(renal pelvis|calyx|calyces|pelvicalyceal|staghorn calcul\w*)\b|حوض الكلية/i,
+    defaultMeshes: ["renal_pelvis", "calyx"],
+    attribution: "NIH HuBMAP Human Reference Atlas (CC BY 4.0)",
+    hasBuiltinHubmap: true,
+  },
+  {
     id: "kidney",
     label: "Kidney, Renal Cortex & Pelvis",
     glbFile: "kidney.glb",
@@ -164,11 +173,20 @@ export const ANATOMY_PACK_CATALOG: readonly AnatomyPackSpec[] = [
     hasBuiltinHubmap: true,
   },
   {
+    id: "intervertebral-disk",
+    label: "Intervertebral Disc Complex",
+    glbFile: "intervertebral-disk.glb",
+    keywords: /\b(intervertebral dis[ck]|nucleus pulposus|annulus fibrosus|herniated dis[ck]|dis[ck] prolapse)\b|غضروف بين الفقرات|انزلاق غضروفي/i,
+    defaultMeshes: ["intervertebral_disk"],
+    attribution: "NIH HuBMAP Human Reference Atlas (CC BY 4.0)",
+    hasBuiltinHubmap: true,
+  },
+  {
     id: "spinal-cord",
     label: "Spinal Cord & Nerve Roots",
     glbFile: "spinal-cord.glb",
     keywords:
-      /\b(spinal cord|vertebra\w*|cervical spine|thoracic spine|lumbar spine|intervertebral|radiculopath\w*|sciatica)\b|حبل شوكي|عمود فقري|فقرات|فقرة/i,
+      /\b(spinal cord|vertebra\w*|cervical spine|thoracic spine|lumbar spine|radiculopath\w*|sciatica)\b|حبل شوكي|عمود فقري|فقرات|فقرة/i,
     defaultMeshes: ["spinal_cord", "cervical", "lumbar"],
     attribution: "NIH HuBMAP Human Reference Atlas (CC BY 4.0)",
     hasBuiltinHubmap: true,
@@ -198,6 +216,24 @@ export const ANATOMY_PACK_CATALOG: readonly AnatomyPackSpec[] = [
     glbFile: "ovary.glb",
     keywords: /\b(ovary|ovarian|pcos|follicle\w*|corpus luteum|oocyte)\b|مبيض|المبيض/i,
     defaultMeshes: ["ovary"],
+    attribution: "NIH HuBMAP Human Reference Atlas (CC BY 4.0)",
+    hasBuiltinHubmap: true,
+  },
+  {
+    id: "fallopian-tube",
+    label: "Fallopian Tube & Fimbriae",
+    glbFile: "fallopian-tube.glb",
+    keywords: /\b(fallopian tube|oviduct|salping\w*|fimbriae|ectopic pregnancy)\b|قناة فالوب/i,
+    defaultMeshes: ["fallopian_tube"],
+    attribution: "NIH HuBMAP Human Reference Atlas (CC BY 4.0)",
+    hasBuiltinHubmap: true,
+  },
+  {
+    id: "mammary-gland",
+    label: "Mammary Gland & Ductal Lobules",
+    glbFile: "mammary-gland.glb",
+    keywords: /\b(mammary gland|breast tissue|lactiferous|mastitis|fibroadenoma|ductal carcinoma)\b|غدة ثديية|الثدي/i,
+    defaultMeshes: ["mammary_gland"],
     attribution: "NIH HuBMAP Human Reference Atlas (CC BY 4.0)",
     hasBuiltinHubmap: true,
   },
@@ -238,11 +274,20 @@ export const ANATOMY_PACK_CATALOG: readonly AnatomyPackSpec[] = [
     hasBuiltinHubmap: true,
   },
   {
+    id: "manubrium",
+    label: "Manubrium & Sternal Angle",
+    glbFile: "manubrium.glb",
+    keywords: /\b(manubrium|sternal angle|angle of louis|jugular notch)\b/i,
+    defaultMeshes: ["manubrium"],
+    attribution: "NIH HuBMAP Human Reference Atlas (CC BY 4.0)",
+    hasBuiltinHubmap: true,
+  },
+  {
     id: "sternum",
-    label: "Sternum & Manubrium",
+    label: "Sternum & Xiphoid Process",
     glbFile: "sternum.glb",
-    keywords: /\b(sternum|manubrium|xiphoid|sternal)\b|عظمة القص/i,
-    defaultMeshes: ["sternum", "manubrium"],
+    keywords: /\b(sternum|xiphoid|sternal)\b|عظمة القص/i,
+    defaultMeshes: ["sternum", "xiphoid"],
     attribution: "NIH HuBMAP Human Reference Atlas (CC BY 4.0)",
     hasBuiltinHubmap: true,
   },
@@ -272,6 +317,60 @@ export const ANATOMY_PACK_CATALOG: readonly AnatomyPackSpec[] = [
     defaultMeshes: ["skin"],
     attribution: "NIH HuBMAP Human Reference Atlas (CC BY 4.0)",
     hasBuiltinHubmap: true,
+  },
+  {
+    id: "mouth",
+    label: "Oral Cavity, Tongue & Palate",
+    glbFile: "mouth.glb",
+    keywords: /\b(oral cavity|mouth|tongue|palate|gingiva|periodont\w*|tooth|teeth|buccal|stomatitis)\b|فم|الفم|لسان|أسنان|لثة/i,
+    defaultMeshes: ["mouth", "tongue", "palate"],
+    attribution: "NIH HuBMAP Human Reference Atlas (CC BY 4.0)",
+    hasBuiltinHubmap: true,
+  },
+  {
+    id: "omentum",
+    label: "Greater Omentum & Peritoneum",
+    glbFile: "omentum.glb",
+    keywords: /\b(omentum|peritone\w*|mesenter\w*|ascites|peritonitis)\b|ثرب|غشاء بريتوني/i,
+    defaultMeshes: ["omentum"],
+    attribution: "NIH HuBMAP Human Reference Atlas (CC BY 4.0)",
+    hasBuiltinHubmap: true,
+  },
+  {
+    id: "skull",
+    label: "Human Skull, Cranium & Mandible",
+    glbFile: "skull.glb",
+    keywords: /\b(skull|crani\w*|mandibl\w*|maxilla\w*|zygomat\w*|cranial fossa|foramen magnum|tmj)\b|جمجمة|الجمجمة|فك/i,
+    defaultMeshes: ["cranium", "mandible", "maxilla"],
+    attribution: "Z-Anatomy / BodyParts3D (CC-BY-SA)",
+    hasBuiltinHubmap: false,
+  },
+  {
+    id: "skeleton",
+    label: "Human Skeletal System",
+    glbFile: "skeleton.glb",
+    keywords: /\b(skeleton|skeletal system|axial skeleton|appendicular skeleton|osteolog\w*)\b|هيكل عظمي|الهيكل العظمي/i,
+    defaultMeshes: ["axial_skeleton", "ribcage", "femur", "pelvis"],
+    attribution: "Z-Anatomy / BodyParts3D (CC-BY-SA)",
+    hasBuiltinHubmap: false,
+  },
+  {
+    id: "shoulder",
+    label: "Shoulder Joint & Rotator Cuff",
+    glbFile: "shoulder.glb",
+    keywords: /\b(shoulder|rotator cuff|supraspinatus|infraspinatus|glenoid|scapula|clavicle|acromion|impingement)\b|الكتف|كتف/i,
+    defaultMeshes: ["humerus", "scapula", "clavicle", "supraspinatus"],
+    attribution: "Z-Anatomy / BodyParts3D (CC-BY-SA)",
+    hasBuiltinHubmap: false,
+  },
+  {
+    id: "salivary-glands",
+    label: "Salivary Glands (Parotid & Submandibular)",
+    glbFile: "salivary-glands.glb",
+    keywords: /\b(salivar\w*|parotid\w*|submandib\w*|sublingual|sialaden\w*|sialolith\w*|sjogren|xerostomia)\b|غدة لعابية|نكفية/i,
+    defaultMeshes: ["parotid_gland", "submandibular_gland", "sublingual_gland"],
+    attribution: "Z-Anatomy / BodyParts3D (CC-BY-SA)",
+    hasBuiltinHubmap: false,
   },
 ];
 
@@ -330,6 +429,32 @@ const KNOWN_COMPOUNDS: readonly MoleculePattern[] = [
   { queryName: "ascorbic acid", displayName: "Vitamin C (Ascorbic Acid)", re: /\b(vitamin c|ascorbic acid)\b/i },
   { queryName: "cholecalciferol", displayName: "Vitamin D3", re: /\b(vitamin d3?|cholecalciferol)\b/i },
   { queryName: "nicotine", displayName: "Nicotine", re: /\b(nicotine)\b/i },
+  { queryName: "metoprolol", displayName: "Metoprolol (Beta-Blocker)", re: /\b(metoprolol)\b/i },
+  { queryName: "atenolol", displayName: "Atenolol", re: /\b(atenolol)\b/i },
+  { queryName: "amiodarone", displayName: "Amiodarone", re: /\b(amiodarone)\b/i },
+  { queryName: "nitroglycerin", displayName: "Nitroglycerin", re: /\b(nitroglycerin|glyceryl trinitrate)\b/i },
+  { queryName: "verapamil", displayName: "Verapamil", re: /\b(verapamil)\b/i },
+  { queryName: "spironolactone", displayName: "Spironolactone", re: /\b(spironolactone)\b/i },
+  { queryName: "hydrochlorothiazide", displayName: "Hydrochlorothiazide (HCTZ)", re: /\b(hydrochlorothiazide|hctz)\b/i },
+  { queryName: "clopidogrel", displayName: "Clopidogrel", re: /\b(clopidogrel)\b/i },
+  { queryName: "apixaban", displayName: "Apixaban (Factor Xa Inhibitor)", re: /\b(apixaban)\b/i },
+  { queryName: "prednisone", displayName: "Prednisone", re: /\b(prednisone|prednisolone)\b/i },
+  { queryName: "dexamethasone", displayName: "Dexamethasone", re: /\b(dexamethasone)\b/i },
+  { queryName: "methotrexate", displayName: "Methotrexate", re: /\b(methotrexate)\b/i },
+  { queryName: "azithromycin", displayName: "Azithromycin", re: /\b(azithromycin)\b/i },
+  { queryName: "doxycycline", displayName: "Doxycycline", re: /\b(doxycycline)\b/i },
+  { queryName: "ceftriaxone", displayName: "Ceftriaxone", re: /\b(ceftriaxone)\b/i },
+  { queryName: "acyclovir", displayName: "Acyclovir", re: /\b(acyclovir)\b/i },
+  { queryName: "fluconazole", displayName: "Fluconazole", re: /\b(fluconazole)\b/i },
+  { queryName: "ondansetron", displayName: "Ondansetron", re: /\b(ondansetron)\b/i },
+  { queryName: "haloperidol", displayName: "Haloperidol", re: /\b(haloperidol)\b/i },
+  { queryName: "fluoxetine", displayName: "Fluoxetine (SSRI)", re: /\b(fluoxetine)\b/i },
+  { queryName: "sertraline", displayName: "Sertraline", re: /\b(sertraline)\b/i },
+  { queryName: "carbamazepine", displayName: "Carbamazepine", re: /\b(carbamazepine)\b/i },
+  { queryName: "phenytoin", displayName: "Phenytoin", re: /\b(phenytoin)\b/i },
+  { queryName: "valproic acid", displayName: "Valproic Acid (Valproate)", re: /\b(valproic acid|valproate)\b/i },
+  { queryName: "levothyroxine", displayName: "Levothyroxine (T4)", re: /\b(levothyroxine|thyroxine)\b/i },
+  { queryName: "propofol", displayName: "Propofol", re: /\b(propofol)\b/i },
   { queryName: "water", displayName: "Water (H2O)", re: /\b(water molecule|h2o)\b|جزيء الماء/i },
   { queryName: "methane", displayName: "Methane (CH4)", re: /\b(methane|ch4)\b/i },
   { queryName: "benzene", displayName: "Benzene (C6H6)", re: /\b(benzene ring|benzene|c6h6)\b/i },
@@ -340,24 +465,66 @@ const CURATED_PROTEIN_PATTERNS: Array<{
   label: string;
   re: RegExp;
 }> = [
-  { pdbId: "1GZX", label: "Hemoglobin Tetramer & Heme (1GZX)", re: /\b(h[ae]moglobin|oxyhemoglobin tetramer|deoxyhemoglobin|1gzx)\b|هيموجلوبين/i },
-  { pdbId: "4INS", label: "Human Insulin Hexamer (4INS)", re: /\b(insulin|4ins)\b|أنسولين/i },
-  { pdbId: "1HZH", label: "IgG Antibody Structure (1HZH)", re: /\b(antibody|immunoglobulin|igg|fab|fc region|1hzh)\b|جسم مضاد/i },
-  { pdbId: "1BNA", label: "B-DNA Double Helix (1BNA)", re: /\b(dna double helix|double helix|base pair|1bna)\b/i },
-  { pdbId: "2RH1", label: "Beta-2 Adrenergic GPCR (2RH1)", re: /\b(beta.?2 adrenergic|gpcr structure|g-protein coupled receptor|2rh1)\b/i },
-  { pdbId: "3B8E", label: "Na+/K+-ATPase Pump (3B8E)", re: /\b(na.?\/k.? atpase|sodium potassium pump|3b8e)\b/i },
-  { pdbId: "6VXX", label: "SARS-CoV-2 Spike Glycoprotein (6VXX)", re: /\b(spike protein|sars-cov-2 spike|6vxx)\b/i },
+  // Hematology, Oxygen Transport & Coagulation
+  { pdbId: "1GZX", label: "Hemoglobin Tetramer & Heme (1GZX)", re: /\b(h[ae]moglobin|oxyhemoglobin|deoxyhemoglobin|1gzx)\b|هيموجلوبين/i },
   { pdbId: "1MBN", label: "Myoglobin Oxygen Binding (1MBN)", re: /\b(myoglobin|1mbn)\b/i },
+  { pdbId: "1PPB", label: "Human Alpha-Thrombin (1PPB)", re: /\b(thrombin|coagulation cascade|prothrombin|factor x|1ppb)\b|تجلط/i },
+  { pdbId: "3GHG", label: "Human Fibrinogen Complex (3GHG)", re: /\b(fibrinogen|fibrin|clot|thrombosis|3ghg)\b/i },
+  { pdbId: "1O86", label: "Angiotensin-Converting Enzyme ACE (1O86)", re: /\b(angiotensin.?converting enzyme|ace inhibitor target|1o86)\b/i },
+  { pdbId: "1AO6", label: "Human Serum Albumin (1AO6)", re: /\b(albumin|serum albumin|1ao6)\b/i },
+
+  // Immunology, Autoimmune & Inflammation
+  { pdbId: "1HZH", label: "IgG Antibody Structure (1HZH)", re: /\b(antibody|immunoglobulin|igg|fab|fc region|autoimmun\w*|sjogren\w*|1hzh)\b|جسم مضاد|مناعة ذاتية/i },
+  { pdbId: "1HSA", label: "MHC Class I HLA Complex (1HSA)", re: /\b(mhc class i|hla-a|hla-b|cytotoxic t.?cell|cd8|1hsa)\b/i },
+  { pdbId: "1DLH", label: "MHC Class II HLA-DR1 (1DLH)", re: /\b(mhc class ii|hla-dr|antigen presentation|cd4|1dlh)\b/i },
+  { pdbId: "1TNF", label: "TNF-alpha Cytokine Trimer (1TNF)", re: /\b(tnf-?alpha|tumor necrosis factor|cytokine\w*|1tnf)\b/i },
+  { pdbId: "1ALU", label: "Interleukin-6 (IL-6) Mediator (1ALU)", re: /\b(interleukin|il-6|inflammatory cascade|inflamm\w*|1alu)\b|التهاب/i },
+  { pdbId: "2A73", label: "Complement C3 Cascade Protein (2A73)", re: /\b(complement cascade|complement c3|opsonization|mac complex|2a73)\b/i },
+
+  // Oncology & Tumor Biology
+  { pdbId: "1TUP", label: "p53 Tumor Suppressor–DNA (1TUP)", re: /\b(p53|tumor suppressor|neoplas\w*|carcinoma\w*|adenoma\w*|sarcoma\w*|malignan\w*|tumor\w*|tumour\w*|metasta\w*|oncogen\w*|1tup)\b|ورم|سرطان/i },
+  { pdbId: "1M17", label: "EGFR Tyrosine Kinase Domain (1M17)", re: /\b(egfr|tyrosine kinase|1m17)\b/i },
+  { pdbId: "1N8Z", label: "HER2 Receptor Ectodomain (1N8Z)", re: /\b(her2|erbb2|trastuzumab|1n8z)\b/i },
+  { pdbId: "4OBE", label: "KRAS Oncogene GTPase (4OBE)", re: /\b(kras|ras gtpase|4obe)\b/i },
+  { pdbId: "1JM7", label: "BRCA1 RING Complex (1JM7)", re: /\b(brca1|brca2|1jm7)\b/i },
+  { pdbId: "1VPF", label: "VEGF Angiogenic Factor (1VPF)", re: /\b(vegf|angiogenesis|1vpf)\b/i },
+
+  // Microbiology & Virology
+  { pdbId: "6VXX", label: "SARS-CoV-2 Spike Glycoprotein (6VXX)", re: /\b(spike protein|sars-cov-2|coronavirus|6vxx)\b/i },
+  { pdbId: "1HSG", label: "HIV-1 Protease Complex (1HSG)", re: /\b(hiv protease|hiv-1|retrovir\w*|protease inhibitor|1hsg)\b/i },
+  { pdbId: "1RUZ", label: "Influenza Hemagglutinin (1RUZ)", re: /\b(hemagglutinin|influenza|neuraminidase|1ruz)\b/i },
+  { pdbId: "1BTL", label: "Beta-Lactamase Resistance Enzyme (1BTL)", re: /\b(beta-?lactamase|antibiotic resistance|esbl|1btl)\b/i },
+  { pdbId: "1QMF", label: "Penicillin-Binding Protein (1QMF)", re: /\b(penicillin.?binding protein|peptidoglycan|1qmf)\b/i },
+  { pdbId: "4V5D", label: "Bacterial 70S Ribosome (4V5D)", re: /\b(ribosome|30s subunit|50s subunit|translation complex|4v5d)\b/i },
+
+  // Neuroscience, Ion Channels & Receptors
+  { pdbId: "4EKW", label: "Voltage-Gated Sodium Channel Nav (4EKW)", re: /\b(voltage-gated sodium|sodium channel|action potential|depolariz\w*|axon\w*|4ekw)\b/i },
+  { pdbId: "1BL8", label: "Potassium Channel KcsA Pore (1BL8)", re: /\b(potassium channel|repolariz\w*|kcsa|1bl8)\b/i },
+  { pdbId: "2BG9", label: "Nicotinic ACh Receptor (2BG9)", re: /\b(nicotinic receptor|achr|neuromuscular junction|motor endplate|2bg9)\b/i },
+  { pdbId: "6HUP", label: "GABA-A Inhibitory Chloride Channel (6HUP)", re: /\b(gaba-?a|gaba receptor|benzodiazepine binding|6hup)\b/i },
+  { pdbId: "2RH1", label: "Beta-2 Adrenergic GPCR (2RH1)", re: /\b(beta.?2 adrenergic|gpcr structure|g-protein coupled receptor|adrenergic receptor|2rh1)\b/i },
+  { pdbId: "6CM4", label: "Dopamine D2 GPCR Receptor (6CM4)", re: /\b(dopamine receptor|d2 receptor|6cm4)\b/i },
+  { pdbId: "3B8E", label: "Na+/K+-ATPase Pump (3B8E)", re: /\b(na.?\/k.? atpase|sodium potassium pump|3b8e)\b/i },
+  { pdbId: "1B41", label: "Acetylcholinesterase Synaptic Cleft (1B41)", re: /\b(acetylcholinesterase|ache inhibitor|1b41)\b/i },
+
+  // Endocrinology, Pharmacology & Enzymes
+  { pdbId: "4INS", label: "Human Insulin Hexamer (4INS)", re: /\b(insulin|4ins)\b|أنسولين/i },
+  { pdbId: "4L6R", label: "Glucagon Receptor Complex (4L6R)", re: /\b(glucagon receptor|glucagon|4l6r)\b/i },
+  { pdbId: "1BSX", label: "Thyroid Hormone Receptor (1BSX)", re: /\b(thyroid hormone receptor|t3 receptor|1bsx)\b/i },
+  { pdbId: "1M2Z", label: "Glucocorticoid Receptor (1M2Z)", re: /\b(glucocorticoid receptor|steroid receptor|1m2z)\b/i },
+  { pdbId: "1HWK", label: "HMG-CoA Reductase (1HWK)", re: /\b(hmg-?coa reductase|statin target|1hwk)\b/i },
+  { pdbId: "5IKR", label: "COX-2 Cyclooxygenase Enzyme (5IKR)", re: /\b(cox-?2|cyclooxygenase|nsaid target|5ikr)\b/i },
+  { pdbId: "1TQN", label: "Cytochrome P450 CYP3A4 (1TQN)", re: /\b(cytochrome p450|cyp3a4|cyp450|1tqn)\b/i },
+  { pdbId: "1BNA", label: "B-DNA Double Helix (1BNA)", re: /\b(dna double helix|double helix|base pair|1bna)\b/i },
   { pdbId: "1BKV", label: "Collagen Triple Helix (1BKV)", re: /\b(collagen|triple helix|1bkv)\b|كولاجين/i },
   { pdbId: "1J1E", label: "Cardiac Troponin Complex (1J1E)", re: /\b(troponin complex|cardiac troponin|1j1e)\b/i },
-  { pdbId: "5IKR", label: "COX-2 Cyclooxygenase Enzyme (5IKR)", re: /\b(cox-2 enzyme|cyclooxygenase|5ikr)\b/i },
-  { pdbId: "1LYZ", label: "Lysozyme Catalytic Cleft (1LYZ)", re: /\b(lysozyme|1lyz)\b/i },
-  { pdbId: "1TUP", label: "p53 Tumor Suppressor–DNA (1TUP)", re: /\b(p53|tumor suppressor|1tup)\b/i },
   { pdbId: "1R42", label: "ACE2 Metallopeptidase (1R42)", re: /\b(ace2 receptor|ace2|1r42)\b/i },
-  { pdbId: "1ATN", label: "Actin Filament Complex (1ATN)", re: /\b(actin filament|g-actin|1atn)\b/i },
+  { pdbId: "1ATN", label: "Actin Filament Complex (1ATN)", re: /\b(actin filament|g-actin|sarcomere|1atn)\b/i },
   { pdbId: "1F88", label: "Rhodopsin Visual Receptor (1F88)", re: /\b(rhodopsin|1f88)\b/i },
-  { pdbId: "1HNY", label: "Human Pancreatic Amylase (1HNY)", re: /\b(amylase|1hny)\b/i },
+  { pdbId: "1LYZ", label: "Lysozyme Catalytic Cleft (1LYZ)", re: /\b(lysozyme|1lyz)\b/i },
+  { pdbId: "1HNY", label: "Human Amylase (Salivary / Pancreatic) (1HNY)", re: /\b(amylase|salivar\w*|parotid\w*|1hny)\b/i },
   { pdbId: "1TRN", label: "Human Trypsin Protease (1TRN)", re: /\b(trypsin|1trn)\b/i },
+  { pdbId: "4PEP", label: "Gastric Pepsin Protease (4PEP)", re: /\b(pepsin|4pep)\b/i },
 ];
 
 const GEOMETRY_3D_PATTERNS: Array<{
@@ -393,11 +560,18 @@ export function getAnatomyAssetBaseUrl(): string | null {
   return raw.replace(/\/+$/, "");
 }
 
-export function buildPackUrl(file: string, packId?: string): string | null {
+export function buildPackUrl(
+  file: string,
+  packId?: string,
+  hasBuiltinHubmap = true
+): string | null {
   const base = getAnatomyAssetBaseUrl();
   if (base) {
     const cleanFile = file.replace(/^\/+/, "");
     return `${base}/${cleanFile}`;
+  }
+  if (!hasBuiltinHubmap) {
+    return null;
   }
   const cleanId = packId || file.replace(/\.glb$/i, "");
   return `/api/whiteboard/model-3d?pack=${encodeURIComponent(cleanId)}`;
@@ -455,10 +629,10 @@ export function matchReal3DAsset(
     };
   }
 
-  // 4. Real Segmented GLB Organs (28 HuBMAP HRA organ packs via zero-CORS streaming proxy)
+  // 4. Real Segmented GLB Organs (35 HuBMAP HRA organ packs + optional Z-Anatomy CDN packs)
   for (const pack of ANATOMY_PACK_CATALOG) {
     if (pack.keywords.test(corpus)) {
-      const url = buildPackUrl(pack.glbFile, pack.id);
+      const url = buildPackUrl(pack.glbFile, pack.id, pack.hasBuiltinHubmap);
       if (url) {
         return {
           tier: "glb-anatomy",
@@ -480,7 +654,6 @@ export function matchReal3DAsset(
           })),
         };
       }
-      break;
     }
   }
 

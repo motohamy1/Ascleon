@@ -3,11 +3,13 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Atom,
   BookOpen,
   Box,
   Captions,
   CircleDot,
   Columns2,
+  Dna,
   Download,
   Eraser,
   Film,
@@ -25,6 +27,7 @@ import {
   Redo2,
   RefreshCw,
   RotateCcw,
+  Search,
   Send,
   SlidersHorizontal,
   Sparkles,
@@ -35,6 +38,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { ANATOMY_PACK_CATALOG } from "@/lib/board/anatomy-registry";
 import { layoutLessonBoard } from "@/lib/board/layout";
 import { layoutBoardOps } from "@/lib/board/ops-layout";
 import { resolveGuaranteedLabScene } from "@/lib/board/math-presets";
@@ -43,7 +47,11 @@ import { synthesizeChallengeFromSection } from "@/lib/board/validate";
 import { exportLessonVideo } from "@/lib/board/video-exporter";
 import { useLessonAudioEngine, warmLessonAudioContext } from "@/hooks/useLessonAudioEngine";
 import { WHITEBOARD_NARRATOR_VOICES } from "@/lib/whiteboard/voices";
-import { LessonBoardData } from "@/types/lesson-board";
+import {
+  LabSceneDescriptor,
+  LessonBoardData,
+  LessonSection,
+} from "@/types/lesson-board";
 import { LessonBoardCanvas } from "./LessonBoardCanvas";
 import {
   HandwrittenBoardSurface,
@@ -90,6 +98,17 @@ function formatMs(ms: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+function estimateSectionDurationMs(sec?: LessonSection): number {
+  if (!sec) return 15_000;
+  const words = (sec.script || [])
+    .map((s) => s.text || "")
+    .join(" ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean).length;
+  return words > 0 ? Math.max(12_000, Math.round((words / 2.2) * 1000)) : 15_000;
+}
+
 export function LessonBoardPlayer({
   lesson,
   isCinema,
@@ -123,6 +142,11 @@ export function LessonBoardPlayer({
 
   // Client-side Video Export progress
   const [videoExportPct, setVideoExportPct] = useState<number | null>(null);
+
+  // Manual Real 3D Model Picker overrides per section
+  const [manualLabScenes, setManualLabScenes] = useState<Record<number, LabSceneDescriptor>>({});
+  const [show3DPicker, setShow3DPicker] = useState(false);
+  const [pickerSearch, setPickerSearch] = useState("");
 
   // Ask-at-this-step Sticky Note Q&A
   const [showAskBox, setShowAskBox] = useState(false);
@@ -191,8 +215,11 @@ export function LessonBoardPlayer({
     1000,
     activeSecTrack?.audioDurationMs ||
       (activeSecTrack?.cues?.length
-        ? activeSecTrack.cues[activeSecTrack.cues.length - 1].endMs
-        : 10_000)
+        ? Math.max(
+            activeSecTrack.cues[activeSecTrack.cues.length - 1].endMs,
+            estimateSectionDurationMs(activeSection)
+          )
+        : estimateSectionDurationMs(activeSection))
   );
   const sectionFraction = isOverview
     ? 1
@@ -227,12 +254,46 @@ export function LessonBoardPlayer({
     });
   }, [lesson.id, lesson.title, lesson.language, lesson.links, activeSection, engine.activeSectionIndex]);
 
-  // Guaranteed 4-tier 3D / Interactive Lab descriptor (never blank!)
-  const activeLabScene = useMemo(() => {
+  // Real Scientific 3D / Interactive Lab descriptor + per-section user override
+  const resolvedLabScene = useMemo(() => {
     if (!activeSection) return null;
     return resolveGuaranteedLabScene(activeSection, lesson.title);
   }, [activeSection, lesson.title]);
+  const activeLabScene =
+    manualLabScenes[engine.activeSectionIndex] || resolvedLabScene;
   const has3DScene = Boolean(activeLabScene && activeLabScene.tier !== "none");
+
+  const filteredHubmapPacks = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    const hubmapPacks = ANATOMY_PACK_CATALOG.filter((p) => p.hasBuiltinHubmap);
+    if (!q) return hubmapPacks;
+    return hubmapPacks.filter(
+      (p) =>
+        p.label.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q) ||
+        p.keywords.test(pickerSearch)
+    );
+  }, [pickerSearch]);
+
+  const selectManualLabScene = (nextScene: LabSceneDescriptor | null) => {
+    setManualLabScenes((prev) => {
+      const next = { ...prev };
+      if (!nextScene) {
+        delete next[engine.activeSectionIndex];
+      } else {
+        next[engine.activeSectionIndex] = nextScene;
+      }
+      return next;
+    });
+    if (nextScene?.tier === "none") {
+      setStageSplit("2d");
+    } else if (nextScene && stageSplit === "2d") {
+      setStageSplit("split");
+    } else if (!nextScene) {
+      setStageSplit("split");
+    }
+    setShow3DPicker(false);
+  };
 
   const activeChallenge = useMemo(() => {
     if (!activeSection) return null;
@@ -246,7 +307,9 @@ export function LessonBoardPlayer({
     let total = 0;
     let elapsed = 0;
     for (let i = 0; i < lesson.sections.length; i++) {
-      const dur = sectionTracks[i]?.audioDurationMs || 10_000;
+      const sec = lesson.sections[i];
+      const dur =
+        sectionTracks[i]?.audioDurationMs || estimateSectionDurationMs(sec);
       total += dur;
       if (isOverview) {
         elapsed += dur;
@@ -586,6 +649,152 @@ export function LessonBoardPlayer({
             <span className="hidden md:inline rounded-full border border-[var(--study-teal-border)] bg-[var(--study-teal-bg)] px-2 py-0.5 font-mono text-[9px] font-bold text-[var(--study-teal-text)]">
               Audio {readyCount}/{lesson.sections.length}
             </span>
+          )}
+
+          {/* Live 3D Lab Model Picker (always accessible, zero fake shapes) */}
+          {mode !== "challenge" && !isOverview && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShow3DPicker((prev) => !prev)}
+                title="Choose or search a real 3D organ, protein (RCSB PDB), or drug molecule (PubChem)"
+                className={cn(
+                  "cursor-pointer flex items-center gap-1 rounded-full border-[1.5px] px-2 py-0.5 font-mono text-[9.5px] font-black transition-colors",
+                  show3DPicker || has3DScene
+                    ? "border-[var(--study-panel-border)] bg-[color:var(--orange)] text-[#0f0e10]"
+                    : "border-[var(--study-pill-border)] bg-[var(--study-surface-muted)] text-[var(--study-text)] hover:bg-[var(--study-glass-hover)]"
+                )}
+              >
+                <Box className="size-3" />
+                <span>{has3DScene ? "3D Lab" : "+ 3D Lab"}</span>
+              </button>
+
+              {show3DPicker && (
+                <div className="absolute right-0 top-8 z-50 w-72 rounded-2xl border-2 border-[var(--study-panel-border)] bg-[var(--study-surface-solid)] p-2.5 text-[var(--study-text)] shadow-[var(--study-shadow-lg)]">
+                  <div className="flex items-center justify-between gap-2 pb-1.5">
+                    <span className="font-mono text-[9.5px] font-black uppercase text-[var(--study-text-muted)]">
+                      Real 3D Library (35 Organs · PDB · PubChem)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShow3DPicker(false)}
+                      className="cursor-pointer rounded-full p-0.5 text-[var(--study-text-muted)] hover:text-[var(--study-text)]"
+                      aria-label="Close 3D model picker"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 rounded-xl border border-[var(--study-border-strong)] bg-[var(--study-surface-muted)] px-2 py-1 focus-within:border-[#ff4c00]">
+                    <Search className="size-3 text-[var(--study-text-muted)] shrink-0" />
+                    <input
+                      type="text"
+                      value={pickerSearch}
+                      onChange={(e) => setPickerSearch(e.target.value)}
+                      placeholder="Heart, 1GZX, Aspirin..."
+                      className="w-full bg-transparent text-xs font-medium text-[var(--study-text)] focus:outline-none"
+                    />
+                  </div>
+
+                  {pickerSearch.trim().length >= 2 && (
+                    <div className="mt-1.5 flex flex-col gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const q = pickerSearch.trim();
+                          selectManualLabScene({
+                            tier: "protein-3d",
+                            pdbId: /^[a-z0-9]{4}$/i.test(q) ? q.toUpperCase() : "",
+                            query: q,
+                            title: `${q} — 3D Protein (RCSB PDB)`,
+                            colorMode: "structure",
+                            cam: "iso",
+                          });
+                        }}
+                        className="cursor-pointer flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-left text-[11px] font-bold text-sky-300 hover:bg-sky-500/20"
+                      >
+                        <Dna className="size-3.5 shrink-0" />
+                        <span className="truncate">
+                          Search Protein (PDB): &ldquo;{pickerSearch.trim()}&rdquo;
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const q = pickerSearch.trim();
+                          selectManualLabScene({
+                            tier: "molecule-3d",
+                            compoundName: q,
+                            title: `${q} — 3D Molecule (PubChem)`,
+                            style: "ball-and-stick",
+                            cam: "iso",
+                          });
+                        }}
+                        className="cursor-pointer flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-left text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/20"
+                      >
+                        <Atom className="size-3.5 shrink-0" />
+                        <span className="truncate">
+                          Search Drug / Molecule: &ldquo;{pickerSearch.trim()}&rdquo;
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="mt-2 max-h-44 overflow-y-auto space-y-1 pr-0.5">
+                    {filteredHubmapPacks.map((pack) => (
+                      <button
+                        key={pack.id}
+                        type="button"
+                        onClick={() =>
+                          selectManualLabScene({
+                            tier: "glb-anatomy",
+                            packId: pack.id,
+                            glbUrl: `/api/whiteboard/model-3d?pack=${encodeURIComponent(pack.id)}`,
+                            title: pack.label,
+                            cam: "iso",
+                            highlightMeshes: pack.defaultMeshes,
+                            attribution: pack.attribution,
+                          })
+                        }
+                        className={cn(
+                          "w-full cursor-pointer rounded-lg px-2 py-1 text-left text-[11px] font-semibold transition-colors",
+                          activeLabScene?.tier === "glb-anatomy" &&
+                            activeLabScene.packId === pack.id
+                            ? "bg-[color:var(--orange)] text-[#0f0e10] font-black"
+                            : "hover:bg-[var(--study-surface-muted)] text-[var(--study-text)]"
+                        )}
+                      >
+                        {pack.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-[var(--study-border)] pt-2">
+                    <button
+                      type="button"
+                      onClick={() => selectManualLabScene(null)}
+                      className="cursor-pointer rounded-lg border border-[var(--study-border-strong)] px-2 py-1 text-[10px] font-bold text-[var(--study-text-muted)] hover:text-[var(--study-text)]"
+                    >
+                      Auto Detect
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        selectManualLabScene({
+                          tier: "none",
+                          title: activeSection?.title || "2D Whiteboard",
+                          reason: "Switched to focused 2D whiteboard view.",
+                        })
+                      }
+                      className="cursor-pointer rounded-lg border border-[var(--study-border-strong)] px-2 py-1 text-[10px] font-bold text-[var(--study-text-muted)] hover:text-[var(--study-text)]"
+                    >
+                      2D Only
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {/* Stage Split Toggle */}
@@ -1079,6 +1288,33 @@ export function LessonBoardPlayer({
                 onHistoryChange={setStageInkHistory}
               />
             )}
+          </div>
+        )}
+
+        {/* 1-Tap AudioContext Unlock Overlay when browser suspended autoplay after async prep */}
+        {engine.needsAudioUnlock && !isOverview && (
+          <div className="absolute inset-0 z-[25] flex items-center justify-center bg-black/15 backdrop-blur-[2px] p-4">
+            <button
+              type="button"
+              onClick={() => {
+                warmLessonAudioContext();
+                setMode("guided");
+                engine.togglePlay();
+              }}
+              className="cursor-pointer flex items-center gap-2.5 rounded-full border-2 border-[var(--study-panel-border)] bg-[color:var(--orange)] px-5 py-2.5 font-sans text-xs sm:text-sm font-black text-[#0f0e10] shadow-[var(--study-shadow-lg)] hover:scale-[1.03] transition-transform"
+            >
+              <Play className="size-4 stroke-[2.5] fill-current" />
+              <span>Tap to Start Lesson with Voice</span>
+              <Volume2 className="size-4 stroke-[2.5]" />
+            </button>
+          </div>
+        )}
+
+        {/* Voice Buffering Badge while current section audio generates or decodes */}
+        {engine.isBuffering && !engine.needsAudioUnlock && !isOverview && (
+          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-full border border-[var(--study-panel-border)] bg-[var(--study-surface)] backdrop-blur-md px-3.5 py-1 text-[11px] font-bold text-[var(--study-text)] shadow-[var(--study-shadow)]">
+            <Loader2 className="size-3.5 animate-spin text-[color:var(--orange)]" />
+            <span>Loading narrator voice…</span>
           </div>
         )}
 

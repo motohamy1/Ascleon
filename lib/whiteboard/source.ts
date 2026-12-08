@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import mongoose from "mongoose";
 import { getBookSegmentsByRange } from "@/lib/actions/book.actions";
+import { computeLexicalOverlap, isPlaceholderPageText } from "@/lib/ai/rag/chunker";
 import { retrieveFromBookRAG } from "@/lib/ai/rag/book-rag-retriever";
 import { WhiteboardPacing, WhiteboardScopePayload } from "@/types/whiteboard-video";
 
@@ -135,13 +136,25 @@ export async function resolveWhiteboardSource(params: {
         const segRes = await getBookSegmentsByRange(bookId, startPage, endPage);
         if (segRes.success && Array.isArray(segRes.data) && segRes.data.length > 0) {
           for (const seg of segRes.data) {
-            if (seg.content?.trim()) {
+            const segText = String(seg.content || "").trim();
+            if (segText && !isPlaceholderPageText(segText)) {
               chunks.push({
                 pageNumber: seg.pageNumber || startPage,
-                text: seg.content.trim(),
+                text: segText,
               });
             }
           }
+        }
+        // Protect single-page or misaligned DB segments by preferring live PDF text
+        if (
+          fallbackPageText.trim().length > 0 &&
+          !isPlaceholderPageText(fallbackPageText) &&
+          pageSpan === 1 &&
+          (chunks.length === 0 ||
+            computeLexicalOverlap(fallbackPageText, chunks[0].text) < 0.12)
+        ) {
+          chunks.length = 0;
+          chunks.push({ pageNumber: startPage, text: fallbackPageText.trim() });
         }
       }
     }

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { GoogleGenAI, Modality } from "@google/genai";
 import { auth } from "@clerk/nextjs/server";
 import { checkVoiceBudget } from "@/lib/usage.server";
+import { LIVE_VOICE_MODEL } from "@/lib/voice-config";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
 import { sanitizePlainText, sanitizeRichText } from "@/lib/security/sanitize";
 
@@ -59,7 +60,7 @@ export async function GET(req: NextRequest) {
           expireTime,
           newSessionExpireTime: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
           liveConnectConstraints: {
-            model: "gemini-3.8-live",
+            model: LIVE_VOICE_MODEL,
             config: {
               responseModalities: [Modality.AUDIO],
             },
@@ -69,7 +70,7 @@ export async function GET(req: NextRequest) {
 
       return NextResponse.json({
         token: token.name,
-        model: "gemini-3.8-live",
+        model: LIVE_VOICE_MODEL,
         expiresAt: expireTime,
       });
     } catch (tokenErr) {

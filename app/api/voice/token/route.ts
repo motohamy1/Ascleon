@@ -11,7 +11,7 @@ import {
 import { auth } from "@clerk/nextjs/server";
 import { z } from "zod";
 import { buildLanguageDirective, StudyLanguage } from "@/lib/language";
-import { DEFAULT_LIVE_VOICE } from "@/lib/voice-config";
+import { DEFAULT_LIVE_VOICE, LIVE_VOICE_MODEL } from "@/lib/voice-config";
 import { checkVoiceBudget } from "@/lib/usage.server";
 import { buildSafeErrorResponse, logServerError } from "@/lib/security/error-handler";
 import { sanitizePlainText, sanitizeRichText } from "@/lib/security/sanitize";
@@ -197,7 +197,7 @@ PEDAGOGICAL & ORAL INTERACTION DIRECTIVES:
       ],
     };
 
-    const liveModelName = "gemini-3.8-live";
+    const liveModelName = LIVE_VOICE_MODEL;
 
     try {
       const token = await ai.authTokens.create({

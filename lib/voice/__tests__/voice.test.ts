@@ -68,11 +68,13 @@ describe("POST /api/voice/token", () => {
 
     expect(res.status).toBe(200);
     expect(json.token).toBe("auth_tokens/ephem_123");
+    expect(json.model).toBe("models/gemini-4-live");
     expect(json.directApiKey).toBeUndefined();
 
     const callArg = mockCreateAuthToken.mock.calls[0][0] as {
-      config: { liveConnectConstraints: { config: Record<string, unknown> } };
+      config: { liveConnectConstraints: { model: string; config: Record<string, unknown> } };
     };
+    expect(callArg.config.liveConnectConstraints.model).toBe("gemini-4-live");
     const liveCfg = callArg.config.liveConnectConstraints.config;
     expect(liveCfg.contextWindowCompression).toEqual({ slidingWindow: {} });
     expect(liveCfg.outputAudioTranscription).toEqual({});

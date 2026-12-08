@@ -202,6 +202,8 @@ export const ANATOMY_RIG_MODELS = [
   "knee",
   "spine",
   "hip",
+  "skull",
+  "skeleton",
   "heart",
   "lung",
   "brain",
@@ -425,16 +427,16 @@ export interface BoardLimits {
 
 export const DEFAULT_BOARD_LIMITS: BoardLimits = {
   minSections: 3,
-  maxSections: 5,
+  maxSections: 6,
   minNodesPerSection: 2,
   maxNodesPerSection: 4,
   minSegmentsPerSection: 2,
-  maxSegmentsPerSection: 6,
+  maxSegmentsPerSection: 8,
   maxTitleWords: 10,
   maxObjectiveWords: 20,
   maxSectionTitleWords: 6,
   maxNodeTextWords: 9,
-  maxSegmentWords: 45,
+  maxSegmentWords: 70,
   maxLinks: 18,
 };
 
@@ -446,24 +448,40 @@ export function getBoardLimits(
   wordCount: number,
   pacing: WhiteboardPacing = "auto"
 ): BoardLimits {
-  let minSections = 3;
-  let maxSections = 5;
-
   if (scopeType === "selection" && wordCount < 150) {
-    minSections = 2;
-    maxSections = 3;
-  } else if (pacing === "concise") {
-    minSections = 3;
-    maxSections = 4;
-  } else if (pacing === "deep") {
-    minSections = 4;
-    maxSections = 5;
+    return {
+      ...DEFAULT_BOARD_LIMITS,
+      minSections: 2,
+      maxSections: 3,
+      minSegmentsPerSection: 3,
+      maxSegmentsPerSection: 5,
+    };
+  }
+  if (pacing === "concise") {
+    return {
+      ...DEFAULT_BOARD_LIMITS,
+      minSections: 3,
+      maxSections: 4,
+      minSegmentsPerSection: 3,
+      maxSegmentsPerSection: 6,
+    };
+  }
+  if (pacing === "deep") {
+    return {
+      ...DEFAULT_BOARD_LIMITS,
+      minSections: 5,
+      maxSections: 6,
+      minSegmentsPerSection: 5,
+      maxSegmentsPerSection: 8,
+    };
   }
 
   return {
     ...DEFAULT_BOARD_LIMITS,
-    minSections,
-    maxSections,
+    minSections: 4,
+    maxSections: 6,
+    minSegmentsPerSection: 4,
+    maxSegmentsPerSection: 7,
   };
 }
 

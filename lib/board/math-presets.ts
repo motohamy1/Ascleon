@@ -415,98 +415,6 @@ export const CANONICAL_SIM_PRESETS: Record<string, SimPresetScene> = {
   },
 };
 
-const ANATOMY_KEYWORDS: Array<{ model: AnatomyRigModelId; re: RegExp }> = [
-  { model: "elbow", re: /\b(elbow|biceps|brachial\w*|triceps|ulna\w*|radius|radial|olecranon|c5|humerus|humeral|forearm)\b/i },
-  { model: "shoulder", re: /\b(shoulder|rotator cuff|supraspinatus|deltoid|glenohumeral|acromion|clavicle|clavicular|scapula\w*)\b/i },
-  { model: "knee", re: /\b(knee|acl|pcl|menisc\w*|patella\w*|quadriceps|hamstring\w*|tibia\w*|femur|femoral|valgus|varus)\b/i },
-  { model: "spine", re: /\b(spine|vertebra\w*|cervical|lumbar|sciatic\w*|disc|radiculopath\w*|spinal|myotome|dermatome)\b/i },
-  { model: "hip", re: /\b(hip|acetabul\w*|femoral head|gluteus|gluteal|trendelenburg|iliopsoas)\b/i },
-  { model: "heart", re: /\b(heart|cardiac|myocard\w*|coronary|ventric\w*|atri(?:um|al)|valve\w*|aort\w*|ecg|ischemi\w*|infarct\w*|preload|afterload)\b/i },
-  { model: "lung", re: /\b(lung\w*|alveol\w*|pulmonary|bronch\w*|respirat\w*|pleura\w*|pneumothorax|hypoxi\w*|ventilation)\b/i },
-  { model: "brain", re: /\b(brain|cerebr\w*|cortic\w*|cortex|stroke|cranial nerve\w*|thalam\w*|basal ganglia|hippocamp\w*|seizure\w*)\b/i },
-  { model: "nephron", re: /\b(kidney\w*|renal|nephron\w*|glomerul\w*|tubul\w*|loop of henle|filtration|gfr|aldosterone)\b/i },
-  { model: "eye", re: /\b(eye|retina\w*|optic|cornea\w*|pupil\w*|glaucoma|lens|macula\w*|visual)\b/i },
-];
-
-const PROCEDURAL_KEYWORDS: Array<{
-  blueprint: Procedural3DBlueprintId;
-  re: RegExp;
-  intensityLabel: string;
-  severityLabel: string;
-  statusNote: string;
-}> = [
-  {
-    blueprint: "glandular-acinus",
-    re: /\b(salivar\w*|parotid\w*|submandib\w*|sublingual|lacrimal\w*|sjogren\w*|mikulicz|xerostomia|sicca|exocrine|acin\w*|ductal|sialaden\w*|sialolith\w*|gland\w*)\b/i,
-    intensityLabel: "Secretory Drive",
-    severityLabel: "Ductal / Autoimmune Injury",
-    statusNote: "Drag sliders to compare healthy acinar secretion vs. lymphocytic infiltrate & ductal obstruction",
-  },
-  {
-    blueprint: "tumor-architecture",
-    re: /\b(neoplas\w*|tumor\w*|tumour\w*|carcinoma\w*|adenoma\w*|sarcoma\w*|metasta\w*|malignan\w*|benign|oncogen\w*|biopsy|nodule\w*|mass\b|pleomorphic|warthin|mucoepidermoid|adenoid cystic)\b/i,
-    intensityLabel: "Angiogenic Supply",
-    severityLabel: "Capsular Invasion",
-    statusNote: "Slide Capsular Invasion to compare encapsulated benign growth (<45%) vs. infiltrative carcinoma",
-  },
-  {
-    blueprint: "immune-cascade",
-    re: /\b(inflamm\w*|autoimmun\w*|cytokine\w*|lymphocyt\w*|neutrophil\w*|macrophage\w*|complement|igg4|immune\w*|suppurative|abscess|rheumatoid|leukocyt\w*)\b/i,
-    intensityLabel: "Chemotactic Flow",
-    severityLabel: "Vascular Permeability",
-    statusNote: "Adjust permeability to visualize leukocyte margination, diapedesis, and cytokine signaling",
-  },
-  {
-    blueprint: "vessel-flow",
-    re: /\b(arter\w*|vein\w*|venous|vessel\w*|thromb\w*|plaque\w*|stenos\w*|embol\w*|blood flow|pressure|perfusion|atheroscler\w*)\b/i,
-    intensityLabel: "Flow Velocity",
-    severityLabel: "Luminal Stenosis",
-    statusNote: "Slide stenosis to inspect laminar flow acceleration across narrowed vascular lumen",
-  },
-  {
-    blueprint: "receptor-membrane",
-    re: /\b(receptor\w*|channel\w*|membrane\w*|ligand\w*|agonist\w*|antagonist\w*|pump|atpase|g-protein|transporter\w*)\b/i,
-    intensityLabel: "Channel Conductance",
-    severityLabel: "Blockade / Desensitization",
-    statusNote: "Adjust conductance to see transmembrane ion flux across the lipid bilayer",
-  },
-  {
-    blueprint: "action-potential-axon",
-    re: /\b(axon\w*|neuron\w*|synap\w*|action potential|depolariz\w*|myelin\w*|neurotransmitter\w*|sodium|potassium)\b/i,
-    intensityLabel: "Conduction Velocity",
-    severityLabel: "Demyelination",
-    statusNote: "Slide velocity to track saltatory depolarization across myelin sheaths and Nodes of Ranvier",
-  },
-  {
-    blueprint: "compartment-exchange",
-    re: /\b(diffus\w*|osmos\w*|osmotic|exchange|gradient\w*|capillar\w*|clearance|filtration|compartment\w*|half-life)\b/i,
-    intensityLabel: "Gradient Drive",
-    severityLabel: "Barrier Resistance",
-    statusNote: "Adjust gradient drive to observe solute equilibration across compartments",
-  },
-  {
-    blueprint: "molecular-lattice",
-    re: /\b(enzyme\w*|substrate\w*|molecul\w*|protein\w*|dna|rna|bond\w*|antibod\w*|antigen\w*|inhibitor\w*)\b/i,
-    intensityLabel: "Binding Affinity",
-    severityLabel: "Competitive Inhibition",
-    statusNote: "Explore 3D molecular interaction & complex formation",
-  },
-  {
-    blueprint: "3d-surface-field",
-    re: /\b(loss|gradient|surface|optimiz\w*|distribution\w*|function|matrix|eigen\w*|neural net\w*|regression)\b/i,
-    intensityLabel: "Field Curvature",
-    severityLabel: "Perturbation",
-    statusNote: "Orbit the 3D response surface across parameter space",
-  },
-  {
-    blueprint: "vector-force-rig",
-    re: /\b(force\w*|torque|lever|vector\w*|gravity|moment|biomechanic\w*|angle|tension)\b/i,
-    intensityLabel: "Applied Force",
-    severityLabel: "Resistance Load",
-    statusNote: "Explore mechanical force balance and compartment vectors",
-  },
-];
-
 const SIM_KEYWORDS: Array<{ presetId: keyof typeof CANONICAL_SIM_PRESETS; re: RegExp }> = [
   { presetId: "frank_starling", re: /\b(frank.?starling|stroke volume|cardiac output curve|preload curve|contractility curve|inotropy curve)\b/i },
   { presetId: "michaelis_menten", re: /\b(michaelis|menten|vmax|km|enzyme kinetics|saturation curve)\b/i },
@@ -545,8 +453,9 @@ const VALID_PHYSICS_PRESETS = new Set([
 ]);
 
 /**
- * Guarantees that ANY section (even from a legacy V1 lesson or an invalid LLM labScene)
- * resolves to a valid, visually rich, non-blank 3D or Interactive Simulation scene.
+ * Resolves a section to a REAL 3D scientific/anatomical/STEM scene or simulation curve.
+ * Never fabricates primitive sphere/cube/cylinder fallbacks (`anatomy-rig`, `procedural-3d`,
+ * or `smart-diagram-3d`); returns `{ tier: "none" }` when no authentic 3D model or curve applies.
  */
 export function resolveGuaranteedLabScene(
   section: Pick<LessonSection, "id" | "title" | "kind" | "nodes" | "labScene">,
@@ -558,18 +467,18 @@ export function resolveGuaranteedLabScene(
   ].join(" ");
   const fullCorpus = `${lessonTitle} ${sectionCorpus}`;
 
-  // 1. Validate caller-provided high-tier labScene if present
-  // Note: If saved candidate is generic "smart-diagram-3d", allow domain upgrade below.
-  // Also auto-upgrade visceral "anatomy-rig" models without clinical joint exam pose/testOverlay to real HuBMAP GLBs!
+  // 1. Validate caller-provided authentic high-tier labScene if present.
+  // Legacy primitive tiers ("anatomy-rig", "procedural-3d", "smart-diagram-3d") are never returned;
+  // they fall through to real asset matching or clean 2D-only ("none").
   const candidate = section.labScene;
   if (candidate) {
     if (candidate.tier === "glb-anatomy") {
       if (candidate.glbUrl) return candidate;
       const spec = ANATOMY_PACK_CATALOG.find((p) => p.id === candidate.packId);
       const url = spec
-        ? buildPackUrl(spec.glbFile, spec.id)
+        ? buildPackUrl(spec.glbFile, spec.id, spec.hasBuiltinHubmap)
         : candidate.packId
-        ? buildPackUrl(`${candidate.packId}.glb`, candidate.packId)
+        ? buildPackUrl(`${candidate.packId}.glb`, candidate.packId, false)
         : null;
       if (url) {
         return {
@@ -609,34 +518,6 @@ export function resolveGuaranteedLabScene(
     ) {
       return candidate;
     }
-    if (candidate.tier === "anatomy-rig" && isKnownAnatomyModel(candidate.model)) {
-      const hasClinicalJointOverlay =
-        Boolean(candidate.testOverlay) ||
-        Boolean(candidate.pose && Object.keys(candidate.pose).length > 0) ||
-        candidate.model === "elbow" ||
-        candidate.model === "shoulder";
-      if (hasClinicalJointOverlay) {
-        return candidate;
-      }
-      const upgraded = matchReal3DAsset(
-        `${candidate.model} ${sectionCorpus}`,
-        section.title,
-        section.nodes
-      );
-      if (upgraded) {
-        return upgraded;
-      }
-      return candidate;
-    }
-    if (
-      candidate.tier === "procedural-3d" &&
-      isKnownProceduralBlueprint(candidate.blueprint)
-    ) {
-      if (candidate.fxy && !isValidMathExpr(candidate.fxy, { x: 0.5, y: 0.5 })) {
-        return { ...candidate, fxy: "(x^2 + y^2) * 0.4" };
-      }
-      return candidate;
-    }
     if (candidate.tier === "interactive-sim") {
       const sampleVars: Record<string, number> = { x: 10 };
       for (const p of candidate.params || []) {
@@ -664,7 +545,7 @@ export function resolveGuaranteedLabScene(
     }
   }
 
-  // 3. Real 3D Asset Registry (PubChem molecules, RCSB PDB proteins, 118 elements, 28 HuBMAP GLBs, 3D geometry & physics)
+  // 3. Real 3D Asset Registry (PubChem molecules, 47+ RCSB PDB proteins, 118 elements, 35+ HuBMAP/CDN GLBs, STEM 3D labs)
   const sectionRealAsset = matchReal3DAsset(
     sectionCorpus,
     section.title,
@@ -682,82 +563,10 @@ export function resolveGuaranteedLabScene(
     return fullRealAsset;
   }
 
-  // 4. Articulated joint examination rigs (elbow / shoulder / goniometer exams)
-  for (const item of ANATOMY_KEYWORDS) {
-    if (item.re.test(sectionCorpus) || item.re.test(fullCorpus)) {
-      const nodeLabels = section.nodes.slice(0, 4).map((n, idx) => ({
-        id: n.id,
-        label: n.text,
-        tone: n.tone,
-        pos: [
-          idx % 2 === 0 ? -0.68 : 0.68,
-          0.55 - idx * 0.36,
-          idx % 2 === 0 ? 0.28 : -0.22,
-        ] as [number, number, number],
-      }));
-      return {
-        tier: "anatomy-rig",
-        title: `${section.title} — 3D Anatomy`,
-        model: item.model,
-        cam: "iso",
-        labels: nodeLabels,
-      };
-    }
-  }
-
-  // Check Tier 2 procedural 3D blueprints (prefer section-specific keywords first, then full corpus)
-  const matchedProc =
-    PROCEDURAL_KEYWORDS.find((proc) => proc.re.test(sectionCorpus)) ||
-    PROCEDURAL_KEYWORDS.find((proc) => proc.re.test(fullCorpus));
-
-  if (matchedProc) {
-    const labelAnchors: [number, number, number][] = [
-      [-0.78, 0.56, 0.36],
-      [0.78, 0.42, 0.28],
-      [-0.74, -0.34, 0.22],
-      [0.76, -0.28, -0.26],
-    ];
-    const nodeLabels = section.nodes.slice(0, 4).map((n, idx) => ({
-      id: n.id,
-      label: n.text,
-      tone: n.tone,
-      pos: labelAnchors[idx % labelAnchors.length],
-    }));
-    const hasPathology = section.nodes.some((n) => n.tone === "pathology");
-    return {
-      tier: "procedural-3d",
-      title: `${section.title} — 3D Pathophysiology`,
-      blueprint: matchedProc.blueprint,
-      cam: "iso",
-      statusNote: matchedProc.statusNote,
-      params: [
-        {
-          name: "intensity",
-          label: matchedProc.intensityLabel,
-          min: 0.2,
-          max: 2.0,
-          step: 0.1,
-          value: 1.0,
-          unit: "×",
-        },
-        {
-          name: "severity",
-          label: matchedProc.severityLabel,
-          min: 0,
-          max: 1,
-          step: 0.05,
-          value: hasPathology ? 0.65 : 0.25,
-          unit: "",
-        },
-      ],
-      labels: nodeLabels,
-    };
-  }
-
-  // 3. No unrelated generic 3D diagram forced on abstract/non-spatial topics
+  // 4. Never invent cube/sphere/cylinder placeholders when no real 3D model matches
   return {
     tier: "none",
     title: section.title,
-    reason: "Focused 2D whiteboard view — no unrelated 3D model forced.",
+    reason: "Focused 2D whiteboard view — no primitive 3D placeholder shown.",
   };
 }

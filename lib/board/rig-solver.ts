@@ -273,6 +273,48 @@ export function solveAnatomyRigPose(
     };
   }
 
+  if (model === "skull") {
+    const jawOpen = poseOverrides.jawOpen ?? 18;
+    return {
+      model,
+      angleDeg: Math.round(jawOpen),
+      angleLabel: "Mandibular Depression",
+      bones: [],
+      bands: [],
+      landmarks: [
+        { id: "cranium", label: "Cranium & Parietal Vault", pos: [0, 0.52, -0.05], tone: "neutral" },
+        { id: "orbit", label: "Orbital Rim & Brow", pos: [-0.22, 0.16, 0.44], tone: "normal" },
+        { id: "maxilla", label: "Maxilla & Zygomatic Arch", pos: [0.3, 0.02, 0.36], tone: "neutral" },
+        { id: "tmj", label: "Temporomandibular Joint (TMJ)", pos: [0.34, -0.04, 0.04], tone: "pathology" },
+        { id: "mandible", label: "Mandible Body & Angle", pos: [0, -0.44, 0.38], tone: "normal" },
+      ],
+      defaultControls: [
+        { name: "jawOpen", label: "TMJ Jaw Opening", min: 0, max: 45, step: 3, value: jawOpen, unit: "°" },
+      ],
+    };
+  }
+
+  if (model === "skeleton") {
+    const flexion = poseOverrides.flexion ?? 12;
+    return {
+      model,
+      angleDeg: Math.round(flexion),
+      angleLabel: "Spinal Inclination",
+      bones: [],
+      bands: [],
+      landmarks: [
+        { id: "axial_cranium", label: "Cranium & Cervical Spine", pos: [0, 0.92, 0.08], tone: "neutral" },
+        { id: "thoracic_cage", label: "Thoracic Ribcage & Sternum", pos: [0, 0.46, 0.24], tone: "normal" },
+        { id: "pelvis_girdle", label: "Pelvic Girdle & Sacrum", pos: [0, -0.06, 0.12], tone: "neutral" },
+        { id: "upper_limb", label: "Humerus & Radius", pos: [0.5, 0.36, 0.06], tone: "normal" },
+        { id: "lower_limb", label: "Femur & Tibia", pos: [-0.22, -0.58, 0.08], tone: "neutral" },
+      ],
+      defaultControls: [
+        { name: "flexion", label: "Axial Trunk Flexion", min: -10, max: 35, step: 5, value: flexion, unit: "°" },
+      ],
+    };
+  }
+
   // Spine or visceral organ rigs (heart, lung, brain, nephron, eye)
   const load = poseOverrides.load ?? 50;
   return {

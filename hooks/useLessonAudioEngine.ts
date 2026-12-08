@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LessonVoiceSectionTrack } from "@/types/lesson-board";
+import { getAudioPlaybackReadiness } from "@/lib/board/audio-readiness";
+
+export { getAudioPlaybackReadiness } from "@/lib/board/audio-readiness";
 
 let prewarmedAudioCtx: AudioContext | null = null;
 
@@ -42,6 +45,7 @@ export interface LessonAudioEngineState {
   sectionElapsedMs: number;
   isPlaying: boolean;
   isBuffering: boolean;
+  needsAudioUnlock: boolean;
   isVirtualClock: boolean;
   decodedReadyCount: number;
   togglePlay: () => void;
@@ -95,9 +99,12 @@ export function useLessonAudioEngine({
   const [isVirtualClock, setIsVirtualClock] = useState(false);
   const [wantAutoPlay, setWantAutoPlay] = useState(true);
   const [decodedReadyCount, setDecodedReadyCount] = useState(0);
+  const [failedUrlCount, setFailedUrlCount] = useState(0);
+  const [ctxStateSeq, setCtxStateSeq] = useState(0);
 
   const ctxRef = useRef<AudioContext | null>(null);
   const buffersRef = useRef<Map<string, AudioBuffer>>(new Map());
+  const failedUrlsRef = useRef<Set<string>>(new Set());
   const fetchingRef = useRef<Set<string>>(new Set());
   const activeSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const sectionStartCtxTimeRef = useRef<number>(0);
@@ -118,6 +125,7 @@ export function useLessonAudioEngine({
 
   const ensureContext = useCallback(() => {
     if (typeof window === "undefined") return null;
+    let createdNew = false;
     if (!ctxRef.current || ctxRef.current.state === "closed") {
       if (prewarmedAudioCtx && prewarmedAudioCtx.state !== "closed") {
         ctxRef.current = prewarmedAudioCtx;
@@ -131,9 +139,19 @@ export function useLessonAudioEngine({
           ctxRef.current = new AudioCtx();
         }
       }
+      createdNew = Boolean(ctxRef.current);
+    }
+    if (createdNew && ctxRef.current) {
+      const ctx = ctxRef.current;
+      ctx.onstatechange = () => {
+        setCtxStateSeq((n) => n + 1);
+      };
     }
     if (ctxRef.current && ctxRef.current.state === "suspended") {
-      ctxRef.current.resume().catch(() => {});
+      ctxRef.current
+        .resume()
+        .then(() => setCtxStateSeq((n) => n + 1))
+        .catch(() => {});
     }
     return ctxRef.current;
   }, []);
@@ -178,15 +196,22 @@ export function useLessonAudioEngine({
         fetchingRef.current.add(url);
         try {
           const resp = await fetch(url);
-          if (!resp.ok || cancelled) continue;
+          if (cancelled) return;
+          if (!resp.ok) {
+            failedUrlsRef.current.add(url);
+            setFailedUrlCount(failedUrlsRef.current.size);
+            continue;
+          }
           const arrayBuf = await resp.arrayBuffer();
-          if (cancelled) continue;
+          if (cancelled) return;
           const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
-          if (cancelled) continue;
+          if (cancelled) return;
           buffersRef.current.set(url, decoded);
           setDecodedReadyCount(buffersRef.current.size);
         } catch {
-          // Non-fatal: virtual clock handles playback smoothly
+          if (cancelled) return;
+          failedUrlsRef.current.add(url);
+          setFailedUrlCount(failedUrlsRef.current.size);
         } finally {
           fetchingRef.current.delete(url);
         }
@@ -216,16 +241,24 @@ export function useLessonAudioEngine({
 
       stopCurrentSource();
 
-      // Path A: Decoded real WAV audio available, healthy, and AudioContext is unlocked & running
       const expectedMs = getSectionDurationMs(sec);
-      const hasHealthyBuffer = Boolean(
-        sec.status === "ready" &&
-          buf &&
-          ctx &&
-          ctx.state === "running" &&
-          !(buf.duration < 0.6 && expectedMs >= 2500)
+      const isBufferTooShort = Boolean(
+        buf && buf.duration < 0.6 && expectedMs >= 2500
       );
-      if (hasHealthyBuffer && buf && ctx) {
+      if (isBufferTooShort && url && !failedUrlsRef.current.has(url)) {
+        failedUrlsRef.current.add(url);
+        setFailedUrlCount(failedUrlsRef.current.size);
+      }
+
+      const readiness = getAudioPlaybackReadiness(sec, {
+        hasDecodedBuffer: Boolean(buf),
+        isUrlFailed: Boolean(url && failedUrlsRef.current.has(url)),
+        isBufferTooShort,
+        audioContextState: ctx?.state ?? "none",
+      });
+
+      // Path A: Decoded real WAV audio available, healthy, and AudioContext is running
+      if (readiness === "play-audio" && buf && ctx) {
         if (typeof window !== "undefined") {
           window.dispatchEvent(
             new CustomEvent("ascleon:audio-exclusive", {
@@ -277,7 +310,23 @@ export function useLessonAudioEngine({
         return true;
       }
 
-      // Path B: Resilient Virtual Reading Clock when audio is pending, decoding, failed, or too short
+      // Case 1 & 2 ("buffer") & Case 3 ("unlock-audio"):
+      // Never hijack audio with silent Virtual Clock while audio is still generating/decoding
+      // or when browser autoplay policy suspended the AudioContext.
+      if (readiness === "buffer" || readiness === "unlock-audio") {
+        activeIndexRef.current = index;
+        offsetAtStartSecRef.current = startOffsetSec;
+        isVirtualClockRef.current = false;
+        isPlayingRef.current = false;
+        setActiveSectionIndex(index);
+        setSectionElapsedMs(Math.round(startOffsetSec * 1000));
+        setIsVirtualClock(false);
+        setIsPlaying(false);
+        return false;
+      }
+
+      // Path B ("virtual-clock"): Genuine fallback only when audio failed, URL failed/corrupt,
+      // or an offline preset omits audioUrl.
       activeIndexRef.current = index;
       virtualElapsedMsRef.current = Math.round(startOffsetSec * 1000);
       virtualLastTickMsRef.current = performance.now();
@@ -292,7 +341,7 @@ export function useLessonAudioEngine({
     [ensureContext, stopCurrentSource]
   );
 
-  // Auto-start active section when its decoded AudioBuffer arrives (or upgrade from virtual clock)
+  // Auto-start active section when its decoded AudioBuffer / AudioContext becomes ready
   useEffect(() => {
     if (!wantAutoPlay || isOverview) return;
     const sec = sections[activeSectionIndex];
@@ -300,24 +349,26 @@ export function useLessonAudioEngine({
     const url = sec.audioUrl;
     const buf = url ? buffersRef.current.get(url) : undefined;
     const expectedMs = getSectionDurationMs(sec);
-    const ctx = ctxRef.current;
-    const hasHealthyBuffer = Boolean(
-      sec.status === "ready" &&
-        url &&
-        buf &&
-        ctx &&
-        ctx.state === "running" &&
-        !(buf.duration < 0.6 && expectedMs >= 2500)
+    const ctx = ensureContext();
+    const isBufferTooShort = Boolean(
+      buf && buf.duration < 0.6 && expectedMs >= 2500
     );
+    const readiness = getAudioPlaybackReadiness(sec, {
+      hasDecodedBuffer: Boolean(buf),
+      isUrlFailed: Boolean(url && failedUrlsRef.current.has(url)),
+      isBufferTooShort,
+      audioContextState: ctx?.state ?? "none",
+    });
+
     if (
-      hasHealthyBuffer &&
+      readiness === "play-audio" &&
       (!isPlayingRef.current || isVirtualClockRef.current)
     ) {
       const resumeSec = isVirtualClockRef.current
         ? virtualElapsedMsRef.current / 1000
         : offsetAtStartSecRef.current;
       startSectionPlayback(activeSectionIndex, resumeSec);
-    } else if (!isPlayingRef.current) {
+    } else if (!isPlayingRef.current && readiness === "virtual-clock") {
       startSectionPlayback(activeSectionIndex, offsetAtStartSecRef.current);
     }
   }, [
@@ -326,6 +377,9 @@ export function useLessonAudioEngine({
     activeSectionIndex,
     sections,
     decodedReadyCount,
+    failedUrlCount,
+    ctxStateSeq,
+    ensureContext,
     startSectionPlayback,
   ]);
 
@@ -467,6 +521,7 @@ export function useLessonAudioEngine({
       ctx
         .resume()
         .then(() => {
+          setCtxStateSeq((n) => n + 1);
           const resumeSec = virtualElapsedMsRef.current / 1000;
           startSectionPlayback(activeIndexRef.current, resumeSec);
         })
@@ -485,41 +540,24 @@ export function useLessonAudioEngine({
         })
       );
     }
-    const resumeAndStart = () => {
-      const started = startSectionPlayback(
-        activeIndexRef.current,
-        offsetAtStartSecRef.current
-      );
-      if (!started) {
-        activeIndexRef.current = activeSectionIndex;
-        virtualElapsedMsRef.current = Math.round(offsetAtStartSecRef.current * 1000);
-        virtualLastTickMsRef.current = performance.now();
-        isVirtualClockRef.current = true;
-        isPlayingRef.current = true;
-        setIsVirtualClock(true);
-        setIsPlaying(true);
-      }
-    };
     if (ctx && ctx.state === "suspended") {
-      resumeAndStart();
       ctx
         .resume()
         .then(() => {
-          if (isPlayingRef.current && isVirtualClockRef.current) {
-            startSectionPlayback(
-              activeIndexRef.current,
-              virtualElapsedMsRef.current / 1000
-            );
-          }
+          setCtxStateSeq((n) => n + 1);
+          startSectionPlayback(
+            activeIndexRef.current,
+            offsetAtStartSecRef.current
+          );
         })
         .catch(() => {});
       return;
     }
-    resumeAndStart();
-  }, [ensureContext, pause, startSectionPlayback, activeSectionIndex]);
+    startSectionPlayback(activeIndexRef.current, offsetAtStartSecRef.current);
+  }, [ensureContext, pause, startSectionPlayback]);
 
   const restart = useCallback(() => {
-    ensureContext();
+    const ctx = ensureContext();
     stopCurrentSource();
     isPlayingRef.current = false;
     isVirtualClockRef.current = false;
@@ -531,12 +569,22 @@ export function useLessonAudioEngine({
     setActiveSectionIndex(0);
     setSectionElapsedMs(0);
     setWantAutoPlay(true);
+    if (ctx && ctx.state === "suspended") {
+      ctx
+        .resume()
+        .then(() => {
+          setCtxStateSeq((n) => n + 1);
+          startSectionPlayback(0, 0);
+        })
+        .catch(() => {});
+      return;
+    }
     startSectionPlayback(0, 0);
   }, [ensureContext, stopCurrentSource, startSectionPlayback]);
 
   const selectSection = useCallback(
     (index: number) => {
-      ensureContext();
+      const ctx = ensureContext();
       stopCurrentSource();
       isPlayingRef.current = false;
       isVirtualClockRef.current = false;
@@ -548,27 +596,52 @@ export function useLessonAudioEngine({
       setActiveSectionIndex(index);
       setSectionElapsedMs(0);
       setWantAutoPlay(true);
+      if (ctx && ctx.state === "suspended") {
+        ctx
+          .resume()
+          .then(() => {
+            setCtxStateSeq((n) => n + 1);
+            startSectionPlayback(index, 0);
+          })
+          .catch(() => {});
+        return;
+      }
       startSectionPlayback(index, 0);
     },
     [ensureContext, stopCurrentSource, startSectionPlayback]
   );
 
   const activeSec = sections[activeSectionIndex];
-  const activeReady =
-    activeSec?.status === "ready" &&
-    Boolean(activeSec.audioUrl && buffersRef.current.has(activeSec.audioUrl));
+  const activeUrl = activeSec?.audioUrl;
+  const activeBuf = activeUrl ? buffersRef.current.get(activeUrl) : undefined;
+  const activeExpectedMs = getSectionDurationMs(activeSec);
+  const activeReadiness = getAudioPlaybackReadiness(activeSec, {
+    hasDecodedBuffer: Boolean(activeBuf),
+    isUrlFailed: Boolean(activeUrl && failedUrlsRef.current.has(activeUrl)),
+    isBufferTooShort: Boolean(
+      activeBuf && activeBuf.duration < 0.6 && activeExpectedMs >= 2500
+    ),
+    audioContextState: ctxRef.current?.state ?? "none",
+  });
+
   const isBuffering =
     !isPlaying &&
     wantAutoPlay &&
     !isOverview &&
-    !activeReady &&
-    activeSec?.status === "generating";
+    activeReadiness === "buffer";
+
+  const needsAudioUnlock =
+    !isPlaying &&
+    wantAutoPlay &&
+    !isOverview &&
+    activeReadiness === "unlock-audio";
 
   return {
     activeSectionIndex,
     sectionElapsedMs,
     isPlaying,
     isBuffering,
+    needsAudioUnlock,
     isVirtualClock,
     decodedReadyCount,
     togglePlay,

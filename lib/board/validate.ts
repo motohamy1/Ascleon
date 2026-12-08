@@ -912,7 +912,7 @@ export function healRawLessonOutline(
             text: cleanSpokenProse(
               typeof seg.text === "string" && seg.text.trim()
                 ? seg.text
-                : `Let us examine ${nodes[segIdx % nodes.length]?.text || secTitle}.`
+                : `Look closely at ${nodes[segIdx % nodes.length]?.text || secTitle} and why it matters right here.`
             ),
           };
         });
@@ -922,7 +922,10 @@ export function healRawLessonOutline(
           script.push({
             id: `seg_${sIdx + 1}_${idx + 1}`,
             nodeId: n.id,
-            text: `${n.text}${n.detail ? `, specifically ${n.detail}` : ""}.`,
+            text:
+              idx === 0
+                ? `Let's start with ${n.text}${n.detail ? ` — notice how ${n.detail}` : ""}, because everything else builds on this.`
+                : `Now look at ${n.text}${n.detail ? ` — ${n.detail}` : ""} and how it connects to the mechanism.`,
           });
         });
       }

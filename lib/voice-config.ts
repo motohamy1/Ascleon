@@ -44,4 +44,5 @@ export const AVAILABLE_LIVE_VOICES: LiveVoice[] = [
   },
 ];
 
+export const LIVE_VOICE_MODEL = "gemini-4-live";
 export const DEFAULT_LIVE_VOICE = "Puck";

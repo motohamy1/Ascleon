@@ -97,6 +97,117 @@ function resolveAnatomicalStyle(
   return { color: fallback, clearcoat: 0.22, roughness: 0.45 };
 }
 
+const GLB_CACHE_NAME = "ascleon-3d-glb-v1";
+const MAX_MEMORY_GLB_ENTRIES = 8;
+const memoryGlbCache = new Map<string, ArrayBuffer>();
+
+function getMemoryCachedGlb(url: string): ArrayBuffer | null {
+  const hit = memoryGlbCache.get(url);
+  if (!hit) return null;
+  memoryGlbCache.delete(url);
+  memoryGlbCache.set(url, hit);
+  return hit.slice(0);
+}
+
+function setMemoryCachedGlb(url: string, buffer: ArrayBuffer) {
+  if (memoryGlbCache.has(url)) {
+    memoryGlbCache.delete(url);
+  } else if (memoryGlbCache.size >= MAX_MEMORY_GLB_ENTRIES) {
+    const oldestKey = memoryGlbCache.keys().next().value;
+    if (oldestKey) memoryGlbCache.delete(oldestKey);
+  }
+  memoryGlbCache.set(url, buffer.slice(0));
+}
+
+async function readBrowserGlbCache(url: string): Promise<ArrayBuffer | null> {
+  if (typeof window === "undefined" || !("caches" in window)) return null;
+  try {
+    const cache = await window.caches.open(GLB_CACHE_NAME);
+    const match = await cache.match(url);
+    if (!match) return null;
+    const buf = await match.arrayBuffer();
+    return buf.byteLength > 0 ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeBrowserGlbCache(url: string, buffer: ArrayBuffer): Promise<void> {
+  if (typeof window === "undefined" || !("caches" in window)) return;
+  try {
+    const cache = await window.caches.open(GLB_CACHE_NAME);
+    await cache.put(
+      url,
+      new Response(buffer.slice(0), {
+        headers: { "Content-Type": "model/gltf-binary" },
+      })
+    );
+  } catch {
+    // Ignore quota or private-mode Cache API errors
+  }
+}
+
+async function fetchGlbArrayBuffer(
+  url: string,
+  onProgress?: (pct: number) => void
+): Promise<ArrayBuffer> {
+  const memHit = getMemoryCachedGlb(url);
+  if (memHit) {
+    onProgress?.(100);
+    return memHit;
+  }
+
+  const diskHit = await readBrowserGlbCache(url);
+  if (diskHit) {
+    setMemoryCachedGlb(url, diskHit);
+    onProgress?.(100);
+    return diskHit;
+  }
+
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch 3D organ (${res.status})`);
+  }
+
+  const total = Number(res.headers.get("content-length") || 0);
+  if (!res.body) {
+    const buf = await res.arrayBuffer();
+    setMemoryCachedGlb(url, buf);
+    await writeBrowserGlbCache(url, buf);
+    onProgress?.(100);
+    return buf;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      received += value.byteLength;
+      if (onProgress && total > 0) {
+        onProgress(Math.min(98, Math.round((received / total) * 100)));
+      }
+    }
+  }
+
+  const merged = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  const buffer = merged.buffer;
+  setMemoryCachedGlb(url, buffer);
+  await writeBrowserGlbCache(url, buffer);
+  onProgress?.(100);
+  return buffer;
+}
+
 export function loadRealOrganGlb(params: {
   url: string;
   packId: string;
@@ -129,12 +240,15 @@ export function loadRealOrganGlb(params: {
   );
 
   return new Promise((resolve, reject) => {
-    loader.load(
-      url,
-      (gltf) => {
-        dracoLoader.dispose();
-        const root = gltf.scene;
-        root.updateMatrixWorld(true);
+    fetchGlbArrayBuffer(url, onProgress)
+      .then((buffer) => {
+        loader.parse(
+          buffer,
+          "",
+          (gltf) => {
+            dracoLoader.dispose();
+            const root = gltf.scene;
+            root.updateMatrixWorld(true);
 
         const rawBox = new THREE.Box3().setFromObject(root);
         const rawCenter = new THREE.Vector3();
@@ -386,17 +500,17 @@ export function loadRealOrganGlb(params: {
           },
         };
 
-        resolve(controller);
-      },
-      (evt) => {
-        if (onProgress && evt.lengthComputable && evt.total > 0) {
-          onProgress(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
-        }
-      },
-      (err) => {
+            resolve(controller);
+          },
+          (err) => {
+            dracoLoader.dispose();
+            reject(err instanceof Error ? err : new Error("Failed to parse GLB organ"));
+          }
+        );
+      })
+      .catch((err) => {
         dracoLoader.dispose();
         reject(err instanceof Error ? err : new Error("Failed to load GLB organ"));
-      }
-    );
+      });
   });
 }

@@ -174,6 +174,208 @@ export function buildArticulatedAnatomyRig(params: {
       ]);
       root.add(new THREE.Line(lineGeom, new THREE.LineBasicMaterial({ color: 0x38bdf8 })));
     }
+  } else if (params.model === "skull") {
+    const craniumMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf1e6d2,
+      roughness: 0.56,
+      clearcoat: 0.18,
+    });
+    const maxillaMat = new THREE.MeshPhysicalMaterial({
+      color: 0xebdcb9,
+      roughness: 0.62,
+      clearcoat: 0.14,
+    });
+    const darkSocketMat = new THREE.MeshStandardMaterial({
+      color: 0x16141a,
+      roughness: 0.92,
+    });
+    const toothMat = new THREE.MeshPhysicalMaterial({
+      color: 0xfefce8,
+      roughness: 0.25,
+      clearcoat: 0.5,
+    });
+    const jawRad = (pose.angleDeg * Math.PI) / 180;
+
+    // Cranial vault & occiput
+    const vault = new THREE.Mesh(new THREE.SphereGeometry(0.42, 28, 22), craniumMat);
+    vault.scale.set(0.88, 0.88, 1.08);
+    vault.position.set(0, 0.28, -0.06);
+    root.add(vault);
+    register(vault, "cranium", "Cranium & Parietal Vault", "neutral", [0, 0.52, -0.05]);
+
+    // Upper face / maxilla
+    const midFace = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.2, 0.34, 20), maxillaMat);
+    midFace.scale.set(1.06, 1, 0.95);
+    midFace.position.set(0, 0.0, 0.22);
+    root.add(midFace);
+    register(midFace, "maxilla", "Maxilla & Zygomatic Arch", "neutral", [0.3, 0.02, 0.36]);
+
+    // Orbits & bilateral zygomatic arches
+    for (const side of [-1, 1]) {
+      const orbit = new THREE.Mesh(new THREE.SphereGeometry(0.088, 16, 16), darkSocketMat);
+      orbit.scale.set(1.05, 0.9, 0.55);
+      orbit.position.set(side * 0.14, 0.14, 0.35);
+      root.add(orbit);
+      if (side === -1) {
+        register(orbit, "orbit", "Orbital Cavity", "normal", [-0.22, 0.16, 0.44]);
+      }
+
+      const browRim = new THREE.Mesh(new THREE.TorusGeometry(0.098, 0.022, 10, 22), craniumMat);
+      browRim.position.set(side * 0.14, 0.14, 0.35);
+      root.add(browRim);
+
+      const zygoma = createBandTube(
+        [[side * 0.22, 0.08, 0.28], [side * 0.34, 0.06, 0.12], [side * 0.32, 0.08, -0.06]],
+        0.028,
+        craniumMat
+      );
+      root.add(zygoma);
+
+      const tmjCap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.045, 14, 14),
+        new THREE.MeshPhysicalMaterial({ color: 0xff6b2c, emissive: 0xff4c00, emissiveIntensity: 0.25, roughness: 0.35 })
+      );
+      tmjCap.position.set(side * 0.27, -0.02, 0.02);
+      root.add(tmjCap);
+      if (side === 1) {
+        register(tmjCap, "tmj", "Temporomandibular Joint (TMJ)", "pathology", [0.34, -0.04, 0.04]);
+      }
+    }
+
+    // Nasal septum cavity
+    const nasal = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.14, 12), darkSocketMat);
+    nasal.scale.set(0.8, 1, 0.45);
+    nasal.position.set(0, 0.02, 0.4);
+    root.add(nasal);
+
+    // Upper dental arch
+    const upperTeeth = createBandTube(
+      [[-0.14, -0.15, 0.27], [-0.08, -0.15, 0.38], [0, -0.15, 0.41], [0.08, -0.15, 0.38], [0.14, -0.15, 0.27]],
+      0.028,
+      toothMat
+    );
+    root.add(upperTeeth);
+
+    // Articulated mandible pivoting around bilateral TMJ condyles
+    const jawPivot = new THREE.Group();
+    jawPivot.position.set(0, -0.02, 0.02);
+    jawPivot.rotation.x = jawRad;
+    const jawArch = createBandTube(
+      [
+        [-0.27, 0.0, 0.0],
+        [-0.25, -0.22, 0.04],
+        [-0.14, -0.32, 0.24],
+        [0, -0.34, 0.35],
+        [0.14, -0.32, 0.24],
+        [0.25, -0.22, 0.04],
+        [0.27, 0.0, 0.0],
+      ],
+      0.044,
+      maxillaMat
+    );
+    jawPivot.add(jawArch);
+    const lowerTeeth = createBandTube(
+      [[-0.13, -0.22, 0.23], [-0.07, -0.22, 0.33], [0, -0.22, 0.36], [0.07, -0.22, 0.33], [0.13, -0.22, 0.23]],
+      0.024,
+      toothMat
+    );
+    jawPivot.add(lowerTeeth);
+    root.add(jawPivot);
+    register(jawArch, "mandible", "Mandible Body & Ramus", "normal", [0, -0.44, 0.38]);
+  } else if (params.model === "skeleton") {
+    const skelMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf1e6d2,
+      roughness: 0.58,
+      clearcoat: 0.16,
+    });
+    const jointCartMat = new THREE.MeshPhysicalMaterial({
+      color: 0x38bdf8,
+      roughness: 0.36,
+      transparent: true,
+      opacity: 0.72,
+    });
+    const flexRad = (pose.angleDeg * Math.PI) / 180;
+
+    // Upper body axial trunk pivots around pelvis at (0, -0.06, 0)
+    const upperTrunk = new THREE.Group();
+    upperTrunk.position.set(0, -0.06, 0);
+    upperTrunk.rotation.x = flexRad * 0.45;
+    root.add(upperTrunk);
+
+    const skullCap = new THREE.Mesh(new THREE.SphereGeometry(0.16, 20, 18), skelMat);
+    skullCap.scale.set(0.86, 1.02, 1.05);
+    skullCap.position.set(0, 0.95, 0.03);
+    upperTrunk.add(skullCap);
+    register(skullCap, "axial_cranium", "Cranium & Cervical Spine", "neutral", [0, 0.92, 0.08]);
+
+    // Vertebral column
+    const spineCol = createSegmentCylinder([0, 0.04, -0.04], [0, 0.8, -0.03], 0.044, skelMat);
+    upperTrunk.add(spineCol);
+
+    // Sternum + Thoracic Ribcage (6 pairs)
+    const sternumMesh = createSegmentCylinder([0, 0.36, 0.18], [0, 0.64, 0.16], 0.036, skelMat);
+    upperTrunk.add(sternumMesh);
+    for (let r = 0; r < 6; r++) {
+      const y = 0.32 + r * 0.065;
+      const w = 0.22 + Math.sin(((r + 1) / 7) * Math.PI) * 0.08;
+      for (const side of [-1, 1]) {
+        const rib = createBandTube(
+          [
+            [side * 0.03, y + 0.02, -0.04],
+            [side * w, y, 0.05],
+            [side * (r > 1 ? 0.04 : w * 0.55), y - 0.03, 0.17],
+          ],
+          0.015,
+          skelMat
+        );
+        upperTrunk.add(rib);
+      }
+    }
+    register(sternumMesh, "thoracic_cage", "Thoracic Ribcage & Sternum", "normal", [0, 0.46, 0.24]);
+
+    // Shoulder girdle & arms
+    for (const side of [-1, 1]) {
+      const clav = createBandTube(
+        [[0, 0.68, 0.14], [side * 0.16, 0.72, 0.1], [side * 0.31, 0.68, 0.02]],
+        0.02,
+        skelMat
+      );
+      upperTrunk.add(clav);
+      const humerus = createOsteologicalBone([side * 0.31, 0.68, 0.02], [side * 0.38, 0.3, 0.03], 0.034, skelMat);
+      const radius = createOsteologicalBone([side * 0.38, 0.3, 0.03], [side * 0.42, -0.02, 0.08], 0.026, skelMat);
+      upperTrunk.add(humerus, radius);
+      if (side === 1) {
+        register(humerus, "upper_limb", "Humerus & Radius", "normal", [0.5, 0.36, 0.06]);
+      }
+    }
+
+    // Pelvic girdle & Lower limbs
+    const pelvisRing = createBandTube(
+      [
+        [-0.22, -0.02, 0.06],
+        [-0.26, 0.06, -0.02],
+        [0, 0.02, -0.06],
+        [0.26, 0.06, -0.02],
+        [0.22, -0.02, 0.06],
+        [0, -0.14, 0.1],
+        [-0.22, -0.02, 0.06],
+      ],
+      0.042,
+      skelMat
+    );
+    root.add(pelvisRing);
+    register(pelvisRing, "pelvis_girdle", "Pelvic Girdle & Sacrum", "neutral", [0, -0.06, 0.12]);
+
+    for (const side of [-1, 1]) {
+      const hipBall = new THREE.Mesh(new THREE.SphereGeometry(0.042, 12, 12), jointCartMat);
+      hipBall.position.set(side * 0.18, -0.1, 0.04);
+      const femur = createOsteologicalBone([side * 0.18, -0.1, 0.04], [side * 0.15, -0.52, 0.04], 0.04, skelMat);
+      const tibia = createOsteologicalBone([side * 0.15, -0.52, 0.04], [side * 0.15, -0.92, 0.02], 0.032, skelMat);
+      root.add(hipBall, femur, tibia);
+      if (side === -1) {
+        register(femur, "lower_limb", "Femur & Tibia", "neutral", [-0.22, -0.58, 0.08]);
+      }
+    }
   } else {
     // Organic visceral fallback only if custom rig called without GLB pack
     const sculptedOrgan = new THREE.Mesh(

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { matchReal3DAsset } from "../anatomy-registry";
+import { resolveGuaranteedLabScene } from "../math-presets";
 import { sanitizeBoardOps } from "../validate";
 import { layoutBoardOps } from "../ops-layout";
 import type { LessonSection } from "@/types/lesson-board";
@@ -29,6 +30,78 @@ describe("Real 3D asset registry & rich 2D ops validation", () => {
       expect(heart.packId).toBe("heart");
       expect(heart.glbUrl).toBe("/api/whiteboard/model-3d?pack=heart");
     }
+
+    const mouth = matchReal3DAsset("Oral cavity, palate, and tongue papillae", "Oral Anatomy");
+    expect(mouth?.tier).toBe("glb-anatomy");
+    if (mouth?.tier === "glb-anatomy") {
+      expect(mouth.packId).toBe("mouth");
+      expect(mouth.glbUrl).toBe("/api/whiteboard/model-3d?pack=mouth");
+    }
+
+    const disc = matchReal3DAsset("Intervertebral disc herniation of nucleus pulposus", "Spine");
+    expect(disc?.tier).toBe("glb-anatomy");
+    if (disc?.tier === "glb-anatomy") {
+      expect(disc.packId).toBe("intervertebral-disk");
+      expect(disc.glbUrl).toBe("/api/whiteboard/model-3d?pack=intervertebral-disk");
+    }
+  });
+
+  it("never falls back to primitive rigs for skull/skeleton without GLB CDN, and upgrades to glb-anatomy when CDN env is set", () => {
+    delete process.env.NEXT_PUBLIC_3D_ASSETS_BASE_URL;
+    const skullSection: LessonSection = {
+      id: "sec-skull",
+      title: "Cranium & TMJ Mandible",
+      kind: "concept",
+      nodes: [
+        { id: "sk1", text: "Temporomandibular joint and mandible hinge", kind: "structure", tone: "normal", source: { page: 1, quote: "Mandible articulates at TMJ" } },
+      ],
+      script: [{ id: "s-sk1", nodeId: "sk1", text: "Examine the cranium and mandible." }],
+    };
+    expect(resolveGuaranteedLabScene(skullSection).tier).toBe("none");
+
+    const skeletonSection: LessonSection = {
+      id: "sec-skel",
+      title: "Axial Skeleton Overview",
+      kind: "concept",
+      nodes: [
+        { id: "ax1", text: "Axial and appendicular skeletal system", kind: "structure", tone: "normal", source: { page: 2, quote: "Axial skeleton" } },
+      ],
+      script: [{ id: "s-ax1", nodeId: "ax1", text: "Review the full skeleton." }],
+    };
+    expect(resolveGuaranteedLabScene(skeletonSection).tier).toBe("none");
+
+    process.env.NEXT_PUBLIC_3D_ASSETS_BASE_URL = "https://cdn.example.com/anatomy";
+    const cdnSkull = resolveGuaranteedLabScene(skullSection);
+    expect(cdnSkull.tier).toBe("glb-anatomy");
+    if (cdnSkull.tier === "glb-anatomy") {
+      expect(cdnSkull.packId).toBe("skull");
+      expect(cdnSkull.glbUrl).toBe("https://cdn.example.com/anatomy/skull.glb");
+    }
+
+    const cdnSkel = resolveGuaranteedLabScene(skeletonSection);
+    expect(cdnSkel.tier).toBe("glb-anatomy");
+    if (cdnSkel.tier === "glb-anatomy") {
+      expect(cdnSkel.packId).toBe("skeleton");
+      expect(cdnSkel.glbUrl).toBe("https://cdn.example.com/anatomy/skeleton.glb");
+    }
+  });
+
+  it("covers broad medical specialties with real RCSB PDB proteins and PubChem drugs", () => {
+    const navChannel = matchReal3DAsset("Voltage-gated sodium channel depolarization in axons", "Neurophysiology");
+    expect(navChannel?.tier).toBe("protein-3d");
+    if (navChannel?.tier === "protein-3d") expect(navChannel.pdbId).toBe("4EKW");
+
+    const coagulation = matchReal3DAsset("Thrombin cleaves fibrinogen in the coagulation cascade", "Hematology");
+    expect(coagulation?.tier).toBe("protein-3d");
+    if (coagulation?.tier === "protein-3d") expect(coagulation.pdbId).toBe("1PPB");
+
+    const virology = matchReal3DAsset("HIV-1 protease inhibitor mechanism", "Virology");
+    expect(virology?.tier).toBe("protein-3d");
+    if (virology?.tier === "protein-3d") expect(virology.pdbId).toBe("1HSG");
+
+    const betaBlocker = matchReal3DAsset("Metoprolol selectively blocks beta-1 receptors", "Cardiology Pharmacology");
+    expect(betaBlocker?.tier).toBe("molecule-3d");
+    if (betaBlocker?.tier === "molecule-3d") expect(betaBlocker.compoundName).toBe("metoprolol");
   });
 
   it("allows custom NEXT_PUBLIC_3D_ASSETS_BASE_URL to override built-in GLB organ proxy URLs", () => {

@@ -99,10 +99,10 @@ export function isValidWhiteboardVoice(voiceId?: string | null): voiceId is stri
  */
 export function getLessonTeachingStyle(language: "en" | "ar" | "mixed"): string {
   if (language === "ar") {
-    return "warm, calm Egyptian Arabic medical tutor, conversational pace with brief pauses between steps";
+    return "warm, relatable Egyptian mentor sitting beside the student, speaking smoothly and naturally without rushing or sounding robotic";
   }
   if (language === "mixed") {
-    return "warm Egyptian medical tutor speaking natural Egyptian Arabic with crisp English clinical terms, measured pace";
+    return "warm, supportive Egyptian mentor explaining naturally in Egyptian Arabic with crisp English clinical terms, calm unhurried conversation";
   }
-  return "warm, calm, clear medical tutor, conversational pacing with brief pauses between concepts";
+  return "warm, engaging human mentor sitting beside the student, conversational natural prosody with thoughtful pauses and zero robotic stiffness";
 }

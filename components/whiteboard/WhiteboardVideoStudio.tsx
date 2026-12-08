@@ -32,7 +32,16 @@ import { LessonBoardPlayer } from "@/components/board/LessonBoardPlayer";
 import { WhiteboardPlayer } from "./WhiteboardPlayer";
 import { cn } from "@/lib/utils";
 import { warmLessonAudioContext } from "@/hooks/useLessonAudioEngine";
-import { sanitizeTopicCandidates } from "@/lib/ai/rag/topic-resolution";
+import {
+  AudioPrepProgress,
+  computeAudioPrepProgress,
+  computeLaunchThreshold,
+  isSectionAudioSettled,
+} from "@/lib/board/audio-readiness";
+import {
+  extractPrimaryPageHeading,
+  sanitizeTopicCandidates,
+} from "@/lib/ai/rag/topic-resolution";
 import {
   calculateDynamicCreditCost,
   getScopePageSpan,
@@ -43,6 +52,7 @@ import { ServiceStatusBanner } from "@/components/ui/ServiceStatusBanner";
 interface WhiteboardVideoStudioProps {
   book: IBook;
   currentPageNumber: number;
+  totalPages?: number;
   activePageLiveText: string;
   selectedText?: string;
   studyLanguage: StudyLanguage;
@@ -76,8 +86,8 @@ function estimateDurationPreview(
 ): string {
   if (USE_LESSON_BOARD_V2) {
     const limits = getBoardLimits(scopeType, wordCount, pacing);
-    const minSec = limits.minSections * 18;
-    const maxSec = limits.maxSections * 26;
+    const minSec = limits.minSections * 35;
+    const maxSec = limits.maxSections * 55;
     const fmt = (s: number) =>
       s < 60 ? `${s}s` : `${(s / 60).toFixed(1).replace(/\.0$/, "")}m`;
     return `${limits.minSections}–${limits.maxSections} sections · ~${fmt(minSec)}–${fmt(maxSec)}`;
@@ -130,6 +140,7 @@ interface BlueprintTopicItem {
 export function WhiteboardVideoStudio({
   book,
   currentPageNumber,
+  totalPages,
   activePageLiveText,
   selectedText,
   studyLanguage,
@@ -164,26 +175,51 @@ export function WhiteboardVideoStudio({
     );
   }, [blueprintTopics, currentPageNumber]);
 
-  const totalBookPages = Number(
-    book.totalPages || book.totalSegments || currentPageNumber || 1
+  const totalBookPages = Math.max(
+    Number(totalPages) || 0,
+    Number(book.totalPages) || 0,
+    Number(book.totalSegments) || 0,
+    Number(currentPageNumber) || 1
   );
 
   const [scopeType, setScopeType] = useState<WhiteboardScopeType>(() =>
     selectedText ? "selection" : studyScope?.type || "page"
   );
   const [selectedTopicId, setSelectedTopicId] = useState<string>("");
-  const [rangeStart, setRangeStart] = useState<number>(
-    studyScope?.startPage || currentPageNumber
+  const [rangeStart, setRangeStart] = useState<number>(() =>
+    studyScope?.type === "range" && studyScope.startPage
+      ? Math.max(1, Math.min(totalBookPages, studyScope.startPage))
+      : currentPageNumber
   );
-  const [rangeEnd, setRangeEnd] = useState<number>(
-    studyScope?.endPage || Math.min(totalBookPages, currentPageNumber + 2)
+  const [rangeEnd, setRangeEnd] = useState<number>(() =>
+    studyScope?.type === "range" && studyScope.endPage
+      ? Math.max(1, Math.min(totalBookPages, studyScope.endPage))
+      : Math.min(totalBookPages, currentPageNumber + 2)
   );
-  const [rangeStartInput, setRangeStartInput] = useState<string>(
-    String(studyScope?.startPage || currentPageNumber)
+  const [rangeStartInput, setRangeStartInput] = useState<string>(() =>
+    String(
+      studyScope?.type === "range" && studyScope.startPage
+        ? Math.max(1, Math.min(totalBookPages, studyScope.startPage))
+        : currentPageNumber
+    )
   );
-  const [rangeEndInput, setRangeEndInput] = useState<string>(
-    String(studyScope?.endPage || Math.min(totalBookPages, currentPageNumber + 2))
+  const [rangeEndInput, setRangeEndInput] = useState<string>(() =>
+    String(
+      studyScope?.type === "range" && studyScope.endPage
+        ? Math.max(1, Math.min(totalBookPages, studyScope.endPage))
+        : Math.min(totalBookPages, currentPageNumber + 2)
+    )
   );
+
+  useEffect(() => {
+    if (scopeType === "range") return;
+    const nextStart = currentPageNumber;
+    const nextEnd = Math.min(totalBookPages, currentPageNumber + 2);
+    setRangeStart(nextStart);
+    setRangeEnd(nextEnd);
+    setRangeStartInput(String(nextStart));
+    setRangeEndInput(String(nextEnd));
+  }, [currentPageNumber, totalBookPages, scopeType]);
 
   const commitRangeDraft = useCallback(
     (startText = rangeStartInput, endText = rangeEndInput) => {
@@ -223,6 +259,8 @@ export function WhiteboardVideoStudio({
   const [isConfiguring, setIsConfiguring] = useState(true);
   const [isPlanning, setIsPlanning] = useState(false);
   const [isGeneratingMore, setIsGeneratingMore] = useState(false);
+  const [audioPrepProgress, setAudioPrepProgress] =
+    useState<AudioPrepProgress | null>(null);
   const [isSwitchingVoice, setIsSwitchingVoice] = useState(false);
   const [isCinema, setIsCinema] = useState(false);
   const [serviceError, setServiceError] = useState<ParsedServiceError | null>(null);
@@ -261,18 +299,13 @@ export function WhiteboardVideoStudio({
       if (found) return found;
     }
     if (matchedTopic) return matchedTopic;
-    const firstLine = (activePageLiveText || "")
-      .split("\n")[0]
-      ?.replace(/^#+\s*/, "")
-      .trim();
+    const primaryHeading = extractPrimaryPageHeading(activePageLiveText || "");
     const cleanBookTopic =
       book.topic && book.topic.trim().toLowerCase() !== "general" ? book.topic : "";
     return {
       id: `page-topic-${currentPageNumber}`,
       title:
-        firstLine && firstLine.length > 4 && firstLine.length < 72
-          ? firstLine
-          : cleanBookTopic || book.title || `Page ${currentPageNumber}`,
+        primaryHeading || cleanBookTopic || book.title || `Page ${currentPageNumber}`,
       startPage: currentPageNumber,
       endPage: Math.min(totalBookPages, currentPageNumber + 2),
       summary: `Covers Pages ${currentPageNumber}–${Math.min(
@@ -431,7 +464,34 @@ export function WhiteboardVideoStudio({
       voiceId: string,
       signal: AbortSignal
     ) => {
-      let currentLesson = initialLesson;
+      const markSectionFailedLocally = (
+        l: LessonBoardData,
+        sectionIndex: number
+      ): LessonBoardData => {
+        const track = l.voiceTracks?.[voiceId];
+        if (!track) return l;
+        const nextSections = [...track.sections];
+        const existing = nextSections[sectionIndex] || {
+          status: "planned" as const,
+          cues: [],
+        };
+        nextSections[sectionIndex] = {
+          ...existing,
+          status: "failed",
+          error: existing.error || "Audio synthesis temporarily unavailable",
+        };
+        return {
+          ...l,
+          voiceTracks: {
+            ...l.voiceTracks,
+            [voiceId]: {
+              ...track,
+              sections: nextSections,
+            },
+          },
+        };
+      };
+
       const getPending = (l: LessonBoardData) => {
         const track = l.voiceTracks?.[voiceId];
         return l.sections
@@ -443,7 +503,24 @@ export function WhiteboardVideoStudio({
           );
       };
 
+      const updateProgressAndMaybeUnlock = (l: LessonBoardData): boolean => {
+        const sectionsTrack = l.voiceTracks?.[voiceId]?.sections;
+        const prog = computeAudioPrepProgress(sectionsTrack, l.sections.length);
+        setAudioPrepProgress(prog);
+        const threshold = computeLaunchThreshold(prog.total);
+        const sec0Settled = isSectionAudioSettled(sectionsTrack?.[0]);
+        const settledCount = prog.ready + prog.failed;
+        if (prog.total === 0 || (sec0Settled && settledCount >= threshold)) {
+          setIsConfiguring(false);
+          return true;
+        }
+        return false;
+      };
+
+      let currentLesson = initialLesson;
       let pending = getPending(currentLesson);
+      updateProgressAndMaybeUnlock(currentLesson);
+
       if (pending.length === 0) {
         setIsConfiguring(false);
         setIsGeneratingMore(false);
@@ -451,12 +528,10 @@ export function WhiteboardVideoStudio({
       }
 
       setIsGeneratingMore(true);
-      setIsConfiguring(false);
       let hitBillingLimit = false;
 
-      // Section 0 runs first to lock the single pinned TTS model for the whole lesson.
-      // Never block opening the Living Board if TTS fails — useLessonAudioEngine provides
-      // a deterministic virtual reading-cadence clock fallback.
+      // Section 0 runs sequentially first to lock the single pinned TTS model for the whole lesson.
+      // Keep the preparation screen visible until Section 0 + nearly all sections settle.
       if (pending.includes(0)) {
         try {
           const res0 = await synthesizeLessonSection(
@@ -465,8 +540,11 @@ export function WhiteboardVideoStudio({
             voiceId,
             signal
           );
+          if (signal.aborted) return;
           currentLesson = res0.lesson;
+          updateProgressAndMaybeUnlock(currentLesson);
         } catch (err) {
+          if (signal.aborted) return;
           if (err instanceof ParsedApiError && err.parsed.kind === "credits") {
             hitBillingLimit = true;
             setServiceError(err.parsed);
@@ -476,68 +554,97 @@ export function WhiteboardVideoStudio({
                 onClick: () => window.location.assign("/subscriptions?reason=limit"),
               },
             });
-          } else if (!signal.aborted) {
+          } else {
             console.warn(
-              "[LessonBoard] Section 0 audio failed; opening board with virtual pacing clock:",
+              "[LessonBoard] Section 0 audio failed; continuing remaining sections:",
               err
             );
-            toast.info("Voiceover unavailable right now — playing with adaptive board pacing.");
+            currentLesson = markSectionFailedLocally(currentLesson, 0);
+            setLesson(currentLesson);
+            updateProgressAndMaybeUnlock(currentLesson);
           }
         }
       }
 
       if (signal.aborted) return;
 
-      // Open the Living Board immediately once Section 0 finishes or falls back
-      setIsConfiguring(false);
-
-      // Process remaining sections sequentially/bounded and handle model re-pinning cleanly
+      // Synthesize remaining pending sections with bounded concurrency=2 until launchThreshold
+      // (and continue any last section in the background once unlocked).
       let guard = 0;
       while (!signal.aborted && !hitBillingLimit && guard < 3) {
         guard++;
         pending = getPending(currentLesson).filter((idx) => idx !== 0 || guard > 1);
         if (pending.length === 0) break;
 
+        let cursor = 0;
         let sawRepin = false;
-        for (const idx of pending) {
-          if (signal.aborted || hitBillingLimit) break;
-          try {
-            const res = await synthesizeLessonSection(
-              currentLesson.id,
-              idx,
-              voiceId,
-              signal
-            );
-            currentLesson = res.lesson;
-            if (res.rePinned) {
-              sawRepin = true;
-              break;
-            }
-          } catch (err) {
-            if (err instanceof ParsedApiError && err.parsed.kind === "credits") {
-              hitBillingLimit = true;
-              setServiceError(err.parsed);
-              toast.error(err.parsed.message, {
-                action: {
-                  label: "Upgrade Plan",
-                  onClick: () => window.location.assign("/subscriptions?reason=limit"),
-                },
-              });
-              break;
-            }
-            if (!signal.aborted) {
-              console.warn(
-                `[LessonBoard] Section ${idx} audio error:`,
-                err
+        const concurrency = Math.min(2, pending.length);
+
+        const worker = async () => {
+          while (
+            cursor < pending.length &&
+            !signal.aborted &&
+            !hitBillingLimit &&
+            !sawRepin
+          ) {
+            const idx = pending[cursor++];
+            try {
+              const res = await synthesizeLessonSection(
+                currentLesson.id,
+                idx,
+                voiceId,
+                signal
               );
+              if (signal.aborted) return;
+              if (res.rePinned) {
+                sawRepin = true;
+                currentLesson = res.lesson;
+                setLesson(currentLesson);
+                updateProgressAndMaybeUnlock(currentLesson);
+                break;
+              }
+              if (!sawRepin) {
+                currentLesson = res.lesson;
+                updateProgressAndMaybeUnlock(currentLesson);
+              }
+            } catch (err) {
+              if (signal.aborted) return;
+              if (err instanceof ParsedApiError && err.parsed.kind === "credits") {
+                hitBillingLimit = true;
+                setServiceError(err.parsed);
+                toast.error(err.parsed.message, {
+                  action: {
+                    label: "Upgrade Plan",
+                    onClick: () =>
+                      window.location.assign("/subscriptions?reason=limit"),
+                  },
+                });
+                break;
+              }
+              console.warn(`[LessonBoard] Section ${idx} audio error:`, err);
+              if (!sawRepin) {
+                currentLesson = markSectionFailedLocally(currentLesson, idx);
+                setLesson(currentLesson);
+                updateProgressAndMaybeUnlock(currentLesson);
+              }
             }
           }
-        }
+        };
+
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
         if (!sawRepin) break;
       }
 
       if (!signal.aborted) {
+        const finalProg = computeAudioPrepProgress(
+          currentLesson.voiceTracks?.[voiceId]?.sections,
+          currentLesson.sections.length
+        );
+        setAudioPrepProgress(finalProg);
+        if (!hitBillingLimit || finalProg.ready > 0) {
+          setIsConfiguring(false);
+        }
         setIsGeneratingMore(false);
       }
     },
@@ -551,6 +658,8 @@ export function WhiteboardVideoStudio({
       generationAbortRef.current = controller;
 
       setServiceError(null);
+      setIsConfiguring(true);
+      setAudioPrepProgress(null);
       setIsPlanning(true);
       try {
         localStorage.setItem(VOICE_PREF_KEY, selectedVoice);
@@ -1156,7 +1265,17 @@ export function WhiteboardVideoStudio({
 
             <button
               type="button"
-              onClick={() => setScopeType("range")}
+              onClick={() => {
+                if (scopeType !== "range") {
+                  const nextStart = currentPageNumber;
+                  const nextEnd = Math.min(totalBookPages, currentPageNumber + 2);
+                  setRangeStart(nextStart);
+                  setRangeEnd(nextEnd);
+                  setRangeStartInput(String(nextStart));
+                  setRangeEndInput(String(nextEnd));
+                }
+                setScopeType("range");
+              }}
               className={cn(
                 "cursor-pointer text-left rounded-[14px] border-[1.5px] p-2.5 transition-all",
                 scopeType === "range"
@@ -1333,22 +1452,57 @@ export function WhiteboardVideoStudio({
         )}
 
         {/* Planning / Recording Progress */}
-        {(isPlanning || isGeneratingMore) && (
-          <div className="flex items-center gap-2.5 rounded-[14px] border-[1.5px] border-[var(--study-panel-border)] bg-[var(--study-surface-muted)] px-3 py-2.5 text-xs font-bold text-[var(--study-text)]">
-            <Loader2 className="size-4 animate-spin text-[color:var(--orange)] shrink-0" />
-            <span>
-              {isPlanning
-                ? "Writing grounded lesson outline & connecting clinical pathway…"
-                : USE_LESSON_BOARD_V2
-                ? `Recording section 1 of ${lesson?.sections.length || "…"} (playback starts as soon as Section 1 is ready)…`
-                : `Drawing & narrating Scene 1 of ${video?.beats.length || "…"}…`}
-            </span>
-          </div>
-        )}
+        {(isPlanning || isGeneratingMore) && (() => {
+          const totalSecs = audioPrepProgress?.total || lesson?.sections.length || 0;
+          const readySecs = audioPrepProgress?.ready || 0;
+          const settledSecs = readySecs + (audioPrepProgress?.failed || 0);
+          const threshold = computeLaunchThreshold(totalSecs);
+          const pct = totalSecs > 0 ? Math.min(100, Math.round((settledSecs / totalSecs) * 100)) : 0;
+          const sec0Ready = isSectionAudioSettled(
+            lesson?.voiceTracks?.[selectedVoice]?.sections?.[0]
+          );
+
+          return (
+            <div className="flex flex-col gap-2 rounded-[14px] border-[1.5px] border-[var(--study-panel-border)] bg-[var(--study-surface-muted)] px-3 py-2.5 text-xs font-bold text-[var(--study-text)]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Loader2 className="size-4 animate-spin text-[color:var(--orange)] shrink-0" />
+                  <span className="truncate">
+                    {isPlanning
+                      ? "Writing grounded lesson outline & connecting clinical pathway…"
+                      : USE_LESSON_BOARD_V2
+                      ? `Recording narrator voice: ${readySecs} of ${totalSecs} sections ready (auto-opens at ${threshold})…`
+                      : `Drawing & narrating Scene 1 of ${video?.beats.length || "…"}…`}
+                  </span>
+                </div>
+                {!isPlanning && USE_LESSON_BOARD_V2 && sec0Ready && lesson && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      warmLessonAudioContext();
+                      setIsConfiguring(false);
+                    }}
+                    className="shrink-0 cursor-pointer rounded-full border border-[var(--study-panel-border)] bg-[var(--study-surface-solid)] px-2.5 py-0.5 font-mono text-[10px] font-black uppercase text-[var(--study-text)] hover:bg-[color:var(--orange)] hover:text-[#0f0e10] transition-colors"
+                  >
+                    Open Early
+                  </button>
+                )}
+              </div>
+              {!isPlanning && USE_LESSON_BOARD_V2 && totalSecs > 0 && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--study-border)]">
+                  <div
+                    className="h-full rounded-full bg-[color:var(--orange)] transition-all duration-300"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Action Buttons */}
         <div className="flex items-center gap-2 pt-2 border-t border-[var(--study-border)]">
-          {(canResumeLesson || canResumeLegacy) && (
+          {(canResumeLesson || canResumeLegacy) && !isPlanning && !isGeneratingMore && (
             <button
               type="button"
               onClick={() => setIsConfiguring(false)}
@@ -1375,7 +1529,11 @@ export function WhiteboardVideoStudio({
             ) : isGeneratingMore ? (
               <>
                 <Loader2 className="size-4 animate-spin" />
-                <span>Preparing Section 1…</span>
+                <span>
+                  {USE_LESSON_BOARD_V2 && audioPrepProgress
+                    ? `Generating Voice (${audioPrepProgress.ready}/${audioPrepProgress.total})…`
+                    : "Generating Voice…"}
+                </span>
               </>
             ) : (
               <>

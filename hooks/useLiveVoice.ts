@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import { StudyLanguage, joinStreamingTranscript } from "@/lib/language";
-import { DEFAULT_LIVE_VOICE } from "@/lib/voice-config";
+import { DEFAULT_LIVE_VOICE, LIVE_VOICE_MODEL } from "@/lib/voice-config";
 
 export interface LiveVoiceMessage {
   id: string;
@@ -373,7 +373,7 @@ export function useLiveVoice({
       const fresh: CachedToken = {
         key: tokenCacheKey,
         token: data.token,
-        model: data.model || "models/gemini-3.8-live",
+        model: data.model || `models/${LIVE_VOICE_MODEL}`,
         systemInstruction: data.systemInstruction || "",
         noisyPlace: Boolean(data.noisyPlace),
         fetchedAt: Date.now(),
