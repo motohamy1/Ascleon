@@ -1,12 +1,23 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
-import { StudyLanguage, joinStreamingTranscript } from "@/lib/language";
+import {
+  StudyLanguage,
+  isHallucinatedNoiseTranscript,
+  joinStreamingTranscript,
+} from "@/lib/language";
 import { DEFAULT_LIVE_VOICE, LIVE_VOICE_MODEL } from "@/lib/voice-config";
+import {
+  CompactTopicEntry,
+  VOICE_LIVE_TOOL_DECLARATIONS,
+  VOICE_VAD_CONFIG,
+  VoiceStudyScopeInput,
+  VoiceTeachingMode,
+} from "@/lib/voice/mentor-engine";
 
 export interface LiveVoiceMessage {
   id: string;
-  role: "mentor";
+  role: "user" | "mentor";
   text: string;
   time: string;
   interrupted?: boolean;
@@ -14,21 +25,30 @@ export interface LiveVoiceMessage {
 
 export interface VisualTriggerEvent {
   conceptName: string;
-  action: "highlight_concept" | "open_morph" | string;
+  action: "navigate_page" | "highlight_concept" | "open_morph" | string;
+  pageNumber?: number;
   explanation?: string;
 }
 
 export interface UseLiveVoiceOptions {
+  bookId?: string;
   bookTitle: string;
+  bookTopic?: string;
   pageNumber: number;
   pageText: string;
   selectedText?: string;
   authoritativeReferences?: unknown[];
+  studyScope?: VoiceStudyScopeInput;
+  topicMap?: CompactTopicEntry[];
   language?: StudyLanguage;
+  teachingMode?: VoiceTeachingMode;
   voiceName?: string;
   noisyPlace?: boolean;
   isMuted?: boolean;
   isOutputMuted?: boolean;
+  snippedDiagramUrl?: string | null;
+  onCapturePageVisual?: () => string | null;
+  onNavigateToPage?: (page: number) => void;
   onVisualTrigger?: (event: VisualTriggerEvent) => void;
 }
 
@@ -91,17 +111,55 @@ function getConstrainedNetworkLimitBytes(): number {
   return 65_536;
 }
 
+function parseDataUrlImage(dataUrl: string): { mimeType: string; data: string } | null {
+  const trimmed = (dataUrl || "").trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (match) {
+    return { mimeType: match[1], data: match[2] };
+  }
+  return null;
+}
+
+function getToolStatusLabel(toolName: string, language: StudyLanguage, args?: Record<string, unknown>): string {
+  const isAr = language === "ar" || language === "mixed";
+  switch (toolName) {
+    case "search_book_rag":
+      return isAr ? "بيبحث في صفحات الكتاب…" : "Searching across the book…";
+    case "read_full_topic": {
+      const topic = typeof args?.topicTitle === "string" && args.topicTitle ? ` (${args.topicTitle})` : "";
+      return isAr ? `بيقرأ الموضوع بالكامل${topic}…` : `Reading full topic${topic}…`;
+    }
+    case "fetch_higher_authority_layer":
+      return isAr ? "بيستدعي المراجع الأعلى والـ Guidelines…" : "Checking higher-authority references…";
+    case "consult_deep_mentor":
+      return isAr ? "بيحلل السؤال بعمق…" : "Running deep academic analysis…";
+    case "inspect_page_visual":
+      return isAr ? "بيفحص الرسمة أو الشكل في الصفحة…" : "Inspecting page figure/diagram…";
+    default:
+      return isAr ? "بيراجع السياق الدراسي…" : "Reviewing study context…";
+  }
+}
+
 export function useLiveVoice({
+  bookId = "",
   bookTitle,
+  bookTopic = "",
   pageNumber,
   pageText,
   selectedText,
   authoritativeReferences = [],
+  studyScope,
+  topicMap = [],
   language = "en",
+  teachingMode = "tutor",
   voiceName = DEFAULT_LIVE_VOICE,
   noisyPlace = false,
   isMuted: controlledMuted,
   isOutputMuted = false,
+  snippedDiagramUrl = null,
+  onCapturePageVisual,
+  onNavigateToPage,
   onVisualTrigger,
 }: UseLiveVoiceOptions) {
   const [status, setStatus] = useState<LiveVoiceStatus>("idle");
@@ -111,6 +169,7 @@ export function useLiveVoice({
   const [currentCaption, setCurrentCaption] = useState("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activeVisualTrigger, setActiveVisualTrigger] = useState<VisualTriggerEvent | null>(null);
+  const [activeToolStatus, setActiveToolStatus] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const inputAudioCtxRef = useRef<AudioContext | null>(null);
@@ -133,17 +192,41 @@ export function useLiveVoice({
   const lastReportedPageRef = useRef<number>(pageNumber);
   const cachedTokenRef = useRef<CachedToken | null>(null);
   const resumptionHandleRef = useRef<string | null>(null);
+  const inputCaptionAccRef = useRef("");
   const outputCaptionAccRef = useRef("");
   const sawOutputTranscriptionRef = useRef(false);
   const isPlayerPlayingRef = useRef(false);
   const turnFinishedOnServerRef = useRef(false);
   const drainWatchdogRef = useRef<number | null>(null);
+  const pageSyncTimerRef = useRef<number | null>(null);
+  const lastSentSnipRef = useRef<string | null>(null);
+  const latestBookIdRef = useRef<string>(bookId);
+  const latestBookTopicRef = useRef<string>(bookTopic);
+  const latestStudyScopeRef = useRef<VoiceStudyScopeInput | undefined>(studyScope);
+  const latestTopicMapRef = useRef<CompactTopicEntry[]>(topicMap);
+  const latestLanguageRef = useRef<StudyLanguage>(language);
+  const latestTeachingModeRef = useRef<VoiceTeachingMode>(teachingMode);
+  const snippedDiagramUrlRef = useRef<string | null>(snippedDiagramUrl);
+  const onCapturePageVisualRef = useRef<(() => string | null) | undefined>(onCapturePageVisual);
+  const onNavigateToPageRef = useRef<((page: number) => void) | undefined>(onNavigateToPage);
+  const onVisualTriggerRef = useRef<((event: VisualTriggerEvent) => void) | undefined>(onVisualTrigger);
   const latestPageTextRef = useRef<string>(selectedText || pageText || "");
   const latestPageNumRef = useRef<number>(pageNumber);
   const latestBookTitleRef = useRef<string>(bookTitle);
   const prevLanguageRef = useRef<StudyLanguage>(language);
   const prevVoiceNameRef = useRef<string>(voiceName);
+  const prevTeachingModeRef = useRef<VoiceTeachingMode>(teachingMode);
 
+  latestBookIdRef.current = bookId;
+  latestBookTopicRef.current = bookTopic;
+  latestStudyScopeRef.current = studyScope;
+  latestTopicMapRef.current = topicMap;
+  latestLanguageRef.current = language;
+  latestTeachingModeRef.current = teachingMode;
+  snippedDiagramUrlRef.current = snippedDiagramUrl;
+  onCapturePageVisualRef.current = onCapturePageVisual;
+  onNavigateToPageRef.current = onNavigateToPage;
+  onVisualTriggerRef.current = onVisualTrigger;
   latestPageTextRef.current = (selectedText || pageText || "").trim();
   latestPageNumRef.current = pageNumber;
   latestBookTitleRef.current = bookTitle;
@@ -299,6 +382,22 @@ export function useLiveVoice({
     stopVisualizerLoop();
   }, [cleanupInputAudio, stopVisualizerLoop]);
 
+  const commitUserCaption = useCallback(() => {
+    const text = inputCaptionAccRef.current.trim();
+    inputCaptionAccRef.current = "";
+    if (text && !isHallucinatedNoiseTranscript(text)) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: "user",
+          text,
+          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        },
+      ]);
+    }
+  }, []);
+
   const commitMentorCaption = useCallback((interrupted = false) => {
     const text = outputCaptionAccRef.current.trim();
     outputCaptionAccRef.current = "";
@@ -328,7 +427,7 @@ export function useLiveVoice({
     }
   }, []);
 
-  const tokenCacheKey = `${bookTitle}|${pageNumber}|${language}|${voiceName}|${noisyPlace}|${(selectedText || "").slice(0, 80)}`;
+  const tokenCacheKey = `${bookId}|${bookTitle}|${pageNumber}|${language}|${teachingMode}|${voiceName}|${noisyPlace}|${(selectedText || "").slice(0, 80)}`;
 
   const fetchToken = useCallback(
     async (forceFresh = false): Promise<CachedToken> => {
@@ -348,12 +447,17 @@ export function useLiveVoice({
         headers: { "Content-Type": "application/json" },
         signal: AbortSignal.timeout(12_000),
         body: JSON.stringify({
+          bookId,
           bookTitle,
+          bookTopic,
           pageNumber,
           pageText,
           selectedText,
           authoritativeReferences,
+          studyScope,
+          topicMap: topicMap.slice(0, 50),
           language,
+          teachingMode,
           voiceName,
           noisyPlace,
           resumptionHandle: resumptionHandleRef.current,
@@ -383,12 +487,17 @@ export function useLiveVoice({
     },
     [
       tokenCacheKey,
+      bookId,
       bookTitle,
+      bookTopic,
       pageNumber,
       pageText,
       selectedText,
       authoritativeReferences,
+      studyScope,
+      topicMap,
       language,
+      teachingMode,
       voiceName,
       noisyPlace,
     ]
@@ -470,10 +579,42 @@ export function useLiveVoice({
     }
   }, [isOutputMuted, syncMetrics, updateStatus]);
 
+  const sendVisualSnapshot = useCallback((imageDataUrl: string, promptCue?: string): boolean => {
+    const parsed = parseDataUrlImage(imageDataUrl);
+    if (!parsed || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN || !isSetupCompleteRef.current) {
+      return false;
+    }
+    wsRef.current.send(
+      JSON.stringify({
+        realtimeInput: {
+          video: {
+            mimeType: parsed.mimeType,
+            data: parsed.data,
+          },
+        },
+      })
+    );
+    if (promptCue && promptCue.trim()) {
+      wsRef.current.send(
+        JSON.stringify({
+          realtimeInput: {
+            text: promptCue.trim(),
+          },
+        })
+      );
+    }
+    return true;
+  }, []);
+
   const disconnect = useCallback(() => {
     manualDisconnectRef.current = true;
     isHoldToTalkActiveRef.current = false;
     setIsHoldToTalkActive(false);
+    setActiveToolStatus(null);
+    if (pageSyncTimerRef.current !== null) {
+      window.clearTimeout(pageSyncTimerRef.current);
+      pageSyncTimerRef.current = null;
+    }
     if (wsRef.current) {
       try {
         wsRef.current.close(1000, "User ended session");
@@ -481,9 +622,10 @@ export function useLiveVoice({
       wsRef.current = null;
     }
     cleanupAllAudio();
+    commitUserCaption();
     commitMentorCaption(false);
     updateStatus("idle");
-  }, [cleanupAllAudio, commitMentorCaption, updateStatus]);
+  }, [cleanupAllAudio, commitUserCaption, commitMentorCaption, updateStatus]);
 
   const connectInternal = useCallback(
     async (isReconnect: boolean): Promise<boolean> => {
@@ -609,8 +751,8 @@ export function useLiveVoice({
                     disabled: false,
                     startOfSpeechSensitivity: "START_SENSITIVITY_LOW",
                     endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
-                    prefixPaddingMs: 300,
-                    silenceDurationMs: 700,
+                    prefixPaddingMs: VOICE_VAD_CONFIG.prefixPaddingMs,
+                    silenceDurationMs: VOICE_VAD_CONFIG.silenceDurationMs,
                   };
 
               const setupFrame = {
@@ -635,38 +777,14 @@ export function useLiveVoice({
                   sessionResumption: resumptionHandleRef.current
                     ? { handle: resumptionHandleRef.current }
                     : {},
+                  inputAudioTranscription: {},
                   outputAudioTranscription: {},
                   systemInstruction: {
                     parts: [{ text: tokenInfo.systemInstruction }],
                   },
                   tools: [
                     {
-                      functionDeclarations: [
-                        {
-                          name: "get_current_study_page",
-                          description:
-                            "Reads the student's current active page number, book title, and live extracted text. Call this whenever the student says continue / كمل or asks about the current page.",
-                          parameters: {
-                            type: "OBJECT",
-                            properties: {},
-                          },
-                        },
-                        {
-                          name: "show_concept_on_page",
-                          description:
-                            "Displays a visual concept card or highlights a concept on the student's study reader in the background without interrupting speech.",
-                          behavior: "NON_BLOCKING",
-                          parameters: {
-                            type: "OBJECT",
-                            properties: {
-                              conceptName: { type: "STRING" },
-                              action: { type: "STRING", enum: ["highlight_concept", "open_morph"] },
-                              explanation: { type: "STRING" },
-                            },
-                            required: ["conceptName", "action"],
-                          },
-                        },
-                      ],
+                      functionDeclarations: VOICE_LIVE_TOOL_DECLARATIONS,
                     },
                   ],
                 },
@@ -723,6 +841,16 @@ export function useLiveVoice({
                 if (data.serverContent) {
                   const sc = data.serverContent;
 
+                  if (sc.inputTranscription?.text) {
+                    const chunk = sc.inputTranscription.text;
+                    if (!isHallucinatedNoiseTranscript(chunk)) {
+                      inputCaptionAccRef.current = joinStreamingTranscript(
+                        inputCaptionAccRef.current,
+                        chunk
+                      );
+                    }
+                  }
+
                   if (sc.interrupted) {
                     metricsRef.current.bargeInCount++;
                     syncMetrics();
@@ -732,12 +860,14 @@ export function useLiveVoice({
                     isPlayerPlayingRef.current = false;
                     turnFinishedOnServerRef.current = false;
                     outputLevelRef.current = 0;
+                    commitUserCaption();
                     commitMentorCaption(true);
                     updateStatus("listening");
                     return;
                   }
 
                   if (sc.modelTurn?.parts) {
+                    commitUserCaption();
                     turnFinishedOnServerRef.current = false;
                     if (statusRef.current !== "speaking") {
                       updateStatus("speaking");
@@ -779,6 +909,7 @@ export function useLiveVoice({
                   }
 
                   if (sc.turnComplete || sc.generationComplete) {
+                    commitUserCaption();
                     turnFinishedOnServerRef.current = true;
                     if (playerNodeRef.current) {
                       playerNodeRef.current.port.postMessage({ command: "drain" });
@@ -804,48 +935,164 @@ export function useLiveVoice({
                 }
 
                 if (data.toolCall?.functionCalls) {
-                  const responses: Array<{
+                  const calls = data.toolCall.functionCalls as Array<{
                     id: string;
                     name: string;
-                    response: { output: Record<string, string> };
-                  }> = [];
-                  for (const call of data.toolCall.functionCalls) {
-                    if (call.name === "get_current_study_page") {
-                      responses.push({
-                        id: call.id,
-                        name: call.name,
-                        response: {
-                          output: {
-                            bookTitle: latestBookTitleRef.current,
-                            pageNumber: String(latestPageNumRef.current),
-                            pageText: latestPageTextRef.current.slice(0, 3500),
+                    args?: Record<string, unknown>;
+                  }>;
+
+                  void (async () => {
+                    const responses: Array<{
+                      id: string;
+                      name: string;
+                      response: { output: Record<string, unknown> };
+                    }> = [];
+
+                    for (const call of calls) {
+                      const callArgs = call.args || {};
+                      if (call.name === "get_current_study_page") {
+                        responses.push({
+                          id: call.id,
+                          name: call.name,
+                          response: {
+                            output: {
+                              bookTitle: latestBookTitleRef.current,
+                              pageNumber: String(latestPageNumRef.current),
+                              studyScope: JSON.stringify(latestStudyScopeRef.current || {}),
+                              pageText: latestPageTextRef.current.slice(0, 5000),
+                            },
                           },
-                        },
-                      });
-                    } else if (call.name === "show_concept_on_page") {
-                      const trigger: VisualTriggerEvent = {
-                        conceptName: call.args?.conceptName || "Concept",
-                        action: call.args?.action || "highlight_concept",
-                        explanation: call.args?.explanation,
-                      };
-                      setActiveVisualTrigger(trigger);
-                      onVisualTrigger?.(trigger);
-                      responses.push({
-                        id: call.id,
-                        name: call.name,
-                        response: {
-                          output: {
-                            status: "displayed_on_screen",
-                            action: trigger.action,
-                            concept: trigger.conceptName,
+                        });
+                      } else if (call.name === "navigate_and_teach_visual") {
+                        const rawPage = Number(callArgs.pageNumber);
+                        const validPage =
+                          Number.isFinite(rawPage) && rawPage >= 1 ? Math.round(rawPage) : undefined;
+                        if (validPage) {
+                          onNavigateToPageRef.current?.(validPage);
+                        }
+                        const trigger: VisualTriggerEvent = {
+                          conceptName:
+                            typeof callArgs.conceptName === "string" && callArgs.conceptName
+                              ? callArgs.conceptName
+                              : validPage
+                                ? `Page ${validPage}`
+                                : "Concept",
+                          action:
+                            typeof callArgs.action === "string" ? callArgs.action : "highlight_concept",
+                          pageNumber: validPage,
+                          explanation:
+                            typeof callArgs.explanation === "string"
+                              ? callArgs.explanation
+                              : undefined,
+                        };
+                        setActiveVisualTrigger(trigger);
+                        onVisualTriggerRef.current?.(trigger);
+                        responses.push({
+                          id: call.id,
+                          name: call.name,
+                          response: {
+                            output: {
+                              status: "displayed_on_screen",
+                              action: trigger.action,
+                              pageNumber: String(validPage ?? latestPageNumRef.current),
+                              concept: trigger.conceptName,
+                            },
                           },
-                        },
-                      });
+                        });
+                      } else if (call.name === "inspect_page_visual") {
+                        setActiveToolStatus(
+                          getToolStatusLabel(call.name, latestLanguageRef.current, callArgs)
+                        );
+                        try {
+                          const img =
+                            snippedDiagramUrlRef.current ||
+                            onCapturePageVisualRef.current?.() ||
+                            null;
+                          if (img && sendVisualSnapshot(img)) {
+                            responses.push({
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                output: {
+                                  status: "visual_sent",
+                                  pageNumber: String(latestPageNumRef.current),
+                                  note: "The live image of the active page/diagram has been attached. Inspect it directly and teach what you see.",
+                                },
+                              },
+                            });
+                          } else {
+                            responses.push({
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                output: {
+                                  status: "no_visual_available",
+                                  pageNumber: String(latestPageNumRef.current),
+                                },
+                              },
+                            });
+                          }
+                        } finally {
+                          setActiveToolStatus(null);
+                        }
+                      } else if (
+                        call.name === "search_book_rag" ||
+                        call.name === "read_full_topic" ||
+                        call.name === "fetch_higher_authority_layer" ||
+                        call.name === "consult_deep_mentor"
+                      ) {
+                        setActiveToolStatus(
+                          getToolStatusLabel(call.name, latestLanguageRef.current, callArgs)
+                        );
+                        try {
+                          const toolRes = await fetch("/api/voice/tools", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            signal: AbortSignal.timeout(16_000),
+                            body: JSON.stringify({
+                              tool: call.name,
+                              bookId: latestBookIdRef.current,
+                              bookTitle: latestBookTitleRef.current,
+                              bookTopic: latestBookTopicRef.current,
+                              activePage: latestPageNumRef.current,
+                              livePageText: latestPageTextRef.current.slice(0, 12000),
+                              language: latestLanguageRef.current,
+                              args: callArgs,
+                            }),
+                          });
+                          const toolJson = await toolRes.json().catch(() => ({}));
+                          responses.push({
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              output: toolRes.ok
+                                ? toolJson
+                                : { error: toolJson.error || `Tool failed (${toolRes.status})` },
+                            },
+                          });
+                        } catch (toolErr) {
+                          responses.push({
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              output: {
+                                error:
+                                  toolErr instanceof Error
+                                    ? toolErr.message
+                                    : "Failed to retrieve study tool data.",
+                              },
+                            },
+                          });
+                        } finally {
+                          setActiveToolStatus(null);
+                        }
+                      }
                     }
-                  }
-                  if (responses.length > 0 && ws.readyState === WebSocket.OPEN) {
-                    ws.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
-                  }
+
+                    if (responses.length > 0 && ws.readyState === WebSocket.OPEN) {
+                      ws.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
+                    }
+                  })();
                 }
               } catch (err) {
                 console.error("[useLiveVoice] Frame parse error:", err);
@@ -947,10 +1194,11 @@ export function useLiveVoice({
       startVisualizerLoop,
       stopVisualizerLoop,
       flushPendingMessages,
+      commitUserCaption,
       commitMentorCaption,
+      sendVisualSnapshot,
       updateStatus,
       syncMetrics,
-      onVisualTrigger,
     ]
   );
 
@@ -1000,6 +1248,15 @@ export function useLiveVoice({
   const sendTextMessage = useCallback((text: string) => {
     const cleanText = text.trim();
     if (!cleanText) return;
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: "user",
+        text: cleanText,
+        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      },
+    ]);
     if (wsRef.current?.readyState === WebSocket.OPEN && isSetupCompleteRef.current) {
       wsRef.current.send(JSON.stringify({ realtimeInput: { text: cleanText } }));
     } else {
@@ -1008,17 +1265,53 @@ export function useLiveVoice({
   }, []);
 
   const updatePageContext = useCallback((newPageText: string, newPageNumber: number) => {
-    latestPageTextRef.current = (newPageText || "").trim();
+    const cleanText = (newPageText || "").trim();
+    latestPageTextRef.current = cleanText;
     latestPageNumRef.current = newPageNumber;
+
+    if (newPageNumber === lastReportedPageRef.current) return;
     lastReportedPageRef.current = newPageNumber;
+
+    if (pageSyncTimerRef.current !== null) {
+      window.clearTimeout(pageSyncTimerRef.current);
+      pageSyncTimerRef.current = null;
+    }
+
+    if (wsRef.current?.readyState === WebSocket.OPEN && isSetupCompleteRef.current) {
+      pageSyncTimerRef.current = window.setTimeout(() => {
+        pageSyncTimerRef.current = null;
+        if (wsRef.current?.readyState === WebSocket.OPEN && isSetupCompleteRef.current) {
+          const preview = cleanText.slice(0, 1800);
+          wsRef.current.send(
+            JSON.stringify({
+              clientContent: {
+                turns: [
+                  {
+                    role: "user",
+                    parts: [
+                      {
+                        text: `[SILENT CONTEXT UPDATE — Student navigated to Page ${newPageNumber} of "${latestBookTitleRef.current}"]\n${preview || "(Page image/no extracted text)"}`,
+                      },
+                    ],
+                  },
+                ],
+                turnComplete: false,
+              },
+            })
+          );
+        }
+      }, 600);
+    }
   }, []);
 
   useEffect(() => {
     const langChanged = prevLanguageRef.current !== language;
     const voiceChanged = prevVoiceNameRef.current !== voiceName;
+    const modeChanged = prevTeachingModeRef.current !== teachingMode;
     prevLanguageRef.current = language;
     prevVoiceNameRef.current = voiceName;
-    if (!langChanged && !voiceChanged) return;
+    prevTeachingModeRef.current = teachingMode;
+    if (!langChanged && !voiceChanged && !modeChanged) return;
 
     cachedTokenRef.current = null;
     if (
@@ -1028,7 +1321,29 @@ export function useLiveVoice({
     ) {
       connectInternal(true);
     }
-  }, [language, voiceName, connectInternal]);
+  }, [language, voiceName, teachingMode, connectInternal]);
+
+  // Auto-push newly snipped diagram to active live voice session
+  useEffect(() => {
+    if (!snippedDiagramUrl) {
+      lastSentSnipRef.current = null;
+      return;
+    }
+    if (
+      snippedDiagramUrl !== lastSentSnipRef.current &&
+      wsRef.current?.readyState === WebSocket.OPEN &&
+      isSetupCompleteRef.current
+    ) {
+      if (
+        sendVisualSnapshot(
+          snippedDiagramUrl,
+          `[The student just snipped this diagram/figure from Page ${latestPageNumRef.current} for you to inspect and explain when they ask.]`
+        )
+      ) {
+        lastSentSnipRef.current = snippedDiagramUrl;
+      }
+    }
+  }, [snippedDiagramUrl, sendVisualSnapshot]);
 
   const reconnectSession = useCallback(() => {
     reconnectAttemptsRef.current = 0;
@@ -1053,12 +1368,18 @@ export function useLiveVoice({
       window.clearTimeout(drainWatchdogRef.current);
       drainWatchdogRef.current = null;
     }
+    if (pageSyncTimerRef.current !== null) {
+      window.clearTimeout(pageSyncTimerRef.current);
+      pageSyncTimerRef.current = null;
+    }
     disconnect();
     resumptionHandleRef.current = null;
     cachedTokenRef.current = null;
+    inputCaptionAccRef.current = "";
     setMessages([]);
     setCurrentCaption("");
     setErrorMessage(null);
+    setActiveToolStatus(null);
   }, [disconnect]);
 
   // Mobile backgrounding & network recovery listeners
@@ -1125,6 +1446,8 @@ export function useLiveVoice({
     currentCaption,
     errorMessage,
     activeVisualTrigger,
+    activeToolStatus,
+    sendVisualSnapshot,
     clearVisualTrigger: () => setActiveVisualTrigger(null),
   };
 }

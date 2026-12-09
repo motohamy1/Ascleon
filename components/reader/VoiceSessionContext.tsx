@@ -10,6 +10,11 @@ import {
   LiveVoiceStatus,
   VisualTriggerEvent,
 } from "@/hooks/useLiveVoice";
+import {
+  CompactTopicEntry,
+  VoiceStudyScopeInput,
+  VoiceTeachingMode,
+} from "@/lib/voice/mentor-engine";
 
 interface VoiceSessionContextValue {
   status: LiveVoiceStatus;
@@ -19,6 +24,8 @@ interface VoiceSessionContextValue {
   toggleMute: () => void;
   noisyPlace: boolean;
   setNoisyPlace: (val: boolean) => void;
+  teachingMode: VoiceTeachingMode;
+  setTeachingMode: (mode: VoiceTeachingMode) => void;
   isHoldToTalkActive: boolean;
   startHoldToTalk: () => void;
   stopHoldToTalk: () => void;
@@ -29,10 +36,14 @@ interface VoiceSessionContextValue {
   prefetchToken: () => void;
   bindVisualizerElement: (el: HTMLElement | null) => void;
   sendTextMessage: (text: string) => void;
+  sendVisualSnapshot: (imageDataUrl: string, promptCue?: string) => boolean;
+  shareCurrentPageVisual: () => boolean;
+  canSendPageVisual: boolean;
   messages: LiveVoiceMessage[];
   currentCaption: string;
   errorMessage: string | null;
   activeVisualTrigger: VisualTriggerEvent | null;
+  activeToolStatus: string | null;
   clearVisualTrigger: () => void;
   voiceName: string;
   setVoiceName: (voice: string) => void;
@@ -43,33 +54,47 @@ const VoiceSessionContext = createContext<VoiceSessionContextValue | null>(null)
 
 interface VoiceSessionProviderProps {
   children: React.ReactNode;
+  bookId?: string;
   bookTitle: string;
+  bookTopic?: string;
   currentPageNumber: number;
   currentSectionText: string;
   selectedText?: string;
   authoritativeReferences?: unknown[];
+  studyScope?: VoiceStudyScopeInput;
+  topicMap?: CompactTopicEntry[];
   studyLanguage: StudyLanguage;
   voiceName?: string;
   onVoiceNameChange?: (voice: string) => void;
   isMicMuted?: boolean;
   onMicMutedChange?: (muted: boolean) => void;
   isAgentSoundMuted?: boolean;
+  snippedDiagramUrl?: string | null;
+  onCapturePageVisual?: () => string | null;
+  onNavigateToPage?: (page: number) => void;
   onTriggerMorph?: () => void;
 }
 
 export function VoiceSessionProvider({
   children,
+  bookId = "",
   bookTitle,
+  bookTopic = "",
   currentPageNumber,
   currentSectionText,
   selectedText,
   authoritativeReferences = [],
+  studyScope,
+  topicMap = [],
   studyLanguage,
   voiceName: controlledVoiceName,
   onVoiceNameChange,
   isMicMuted,
   onMicMutedChange,
   isAgentSoundMuted = false,
+  snippedDiagramUrl = null,
+  onCapturePageVisual,
+  onNavigateToPage,
   onTriggerMorph,
 }: VoiceSessionProviderProps) {
   const [internalVoiceName, setInternalVoiceName] = useState(DEFAULT_LIVE_VOICE);
@@ -98,6 +123,24 @@ export function VoiceSessionProvider({
     } catch {}
   }, []);
 
+  const [teachingMode, setTeachingModeState] = useState<VoiceTeachingMode>(() => {
+    if (typeof window === "undefined") return "tutor";
+    try {
+      const saved = localStorage.getItem("ascleon_voice_teaching_mode");
+      if (saved === "tutor" || saved === "lecture" || saved === "viva") return saved;
+      return "tutor";
+    } catch {
+      return "tutor";
+    }
+  });
+
+  const setTeachingMode = useCallback((mode: VoiceTeachingMode) => {
+    setTeachingModeState(mode);
+    try {
+      localStorage.setItem("ascleon_voice_teaching_mode", mode);
+    } catch {}
+  }, []);
+
   const handleVisualTrigger = useCallback(
     (event: VisualTriggerEvent) => {
       if (event.action === "open_morph" && onTriggerMorph) {
@@ -108,18 +151,38 @@ export function VoiceSessionProvider({
   );
 
   const voice = useLiveVoice({
+    bookId,
     bookTitle,
+    bookTopic,
     pageNumber: currentPageNumber,
     pageText: currentSectionText,
     selectedText,
     authoritativeReferences,
+    studyScope,
+    topicMap,
     language: studyLanguage,
+    teachingMode,
     voiceName,
     noisyPlace,
     isMuted: isMicMuted,
     isOutputMuted: isAgentSoundMuted,
+    snippedDiagramUrl,
+    onCapturePageVisual,
+    onNavigateToPage,
     onVisualTrigger: handleVisualTrigger,
   });
+
+  const { sendVisualSnapshot } = voice;
+  const shareCurrentPageVisual = useCallback(() => {
+    const img = snippedDiagramUrl || onCapturePageVisual?.() || null;
+    if (!img) return false;
+    return sendVisualSnapshot(
+      img,
+      `[Student shared the visual of Page ${currentPageNumber}. Please look at the figures, diagrams, or tables on this page and teach/explain them clearly.]`
+    );
+  }, [snippedDiagramUrl, onCapturePageVisual, sendVisualSnapshot, currentPageNumber]);
+
+  const canSendPageVisual = Boolean(snippedDiagramUrl || onCapturePageVisual);
 
   const {
     isConnected: voiceConnected,
@@ -154,6 +217,8 @@ export function VoiceSessionProvider({
         toggleMute: handleToggleMute,
         noisyPlace,
         setNoisyPlace,
+        teachingMode,
+        setTeachingMode,
         isHoldToTalkActive: voice.isHoldToTalkActive,
         startHoldToTalk: voice.startHoldToTalk,
         stopHoldToTalk: voice.stopHoldToTalk,
@@ -164,10 +229,14 @@ export function VoiceSessionProvider({
         prefetchToken: voice.prefetchToken,
         bindVisualizerElement: voice.bindVisualizerElement,
         sendTextMessage: voice.sendTextMessage,
+        sendVisualSnapshot: voice.sendVisualSnapshot,
+        shareCurrentPageVisual,
+        canSendPageVisual,
         messages: voice.messages,
         currentCaption: voice.currentCaption,
         errorMessage: voice.errorMessage,
         activeVisualTrigger: voice.activeVisualTrigger,
+        activeToolStatus: voice.activeToolStatus,
         clearVisualTrigger: voice.clearVisualTrigger,
         voiceName,
         setVoiceName,

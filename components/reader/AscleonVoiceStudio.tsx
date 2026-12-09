@@ -15,10 +15,14 @@ import {
   Send,
   MessageSquare,
   RotateCcw,
+  Eye,
+  GraduationCap,
+  BookOpen,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { StudyLanguage } from "@/lib/language";
 import { AVAILABLE_LIVE_VOICES } from "@/lib/voice-config";
+import { VOICE_TEACHING_MODES } from "@/lib/voice/mentor-engine";
 import { StudyLanguageSwitch } from "@/components/reader/StudyLanguageSwitch";
 import { useVoiceSession } from "@/components/reader/VoiceSessionContext";
 import { BiDiText, resolveTextDirection } from "@/components/ui/BiDiText";
@@ -46,6 +50,8 @@ export function AscleonVoiceStudio({
     toggleMute,
     noisyPlace,
     setNoisyPlace,
+    teachingMode,
+    setTeachingMode,
     isHoldToTalkActive,
     startHoldToTalk,
     stopHoldToTalk,
@@ -56,10 +62,13 @@ export function AscleonVoiceStudio({
     prefetchToken,
     bindVisualizerElement,
     sendTextMessage,
+    shareCurrentPageVisual,
+    canSendPageVisual,
     messages,
     currentCaption,
     errorMessage,
     activeVisualTrigger,
+    activeToolStatus,
     clearVisualTrigger,
     voiceName,
     setVoiceName,
@@ -69,9 +78,20 @@ export function AscleonVoiceStudio({
   const [showSettings, setShowSettings] = useState(false);
   const [showTranscriptSheet, setShowTranscriptSheet] = useState(false);
   const [showCaptions, setShowCaptions] = useState(true);
+  const [visualSharedNotice, setVisualSharedNotice] = useState(false);
   const [typedInput, setTypedInput] = useState("");
   const orbContainerRef = useRef<HTMLDivElement>(null);
   const transcriptScrollRef = useRef<HTMLDivElement>(null);
+
+  const activeModeMeta =
+    VOICE_TEACHING_MODES.find((m) => m.id === teachingMode) || VOICE_TEACHING_MODES[0];
+
+  const handleSharePageVisual = () => {
+    if (shareCurrentPageVisual()) {
+      setVisualSharedNotice(true);
+      window.setTimeout(() => setVisualSharedNotice(false), 2000);
+    }
+  };
 
   useEffect(() => {
     bindVisualizerElement(orbContainerRef.current);
@@ -173,8 +193,8 @@ export function AscleonVoiceStudio({
       ? "يستمع"
       : "Listening";
 
-  const latestCaption =
-    currentCaption || (messages.length > 0 ? messages[messages.length - 1].text : "");
+  const latestMentorMessage = [...messages].reverse().find((m) => m.role === "mentor");
+  const latestCaption = currentCaption || (latestMentorMessage ? latestMentorMessage.text : "");
 
   // Settings Popover / Sheet (shared across Idle & Live)
   const renderSettingsPanel = () => {
@@ -194,6 +214,31 @@ export function AscleonVoiceStudio({
         </div>
 
         <div className="space-y-3.5 text-xs">
+          {/* Teaching Mode */}
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-bold text-[var(--study-text-muted)]">
+              {language === "ar" ? "أسلوب التدريس" : "Teaching Mode"}
+            </label>
+            <div className="grid grid-cols-3 gap-1">
+              {VOICE_TEACHING_MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setTeachingMode(m.id)}
+                  className={cn(
+                    "cursor-pointer rounded-xl border px-2 py-1.5 text-[10.5px] font-bold transition-colors",
+                    teachingMode === m.id
+                      ? "border-[var(--study-panel-border)] bg-[color:var(--orange)] text-[#0f0e10]"
+                      : "border-[var(--study-border)] bg-[var(--study-surface-muted)] text-[var(--study-text-soft)] hover:bg-[var(--study-glass-hover)]"
+                  )}
+                  title={language === "ar" ? m.shortAr : m.shortEn}
+                >
+                  {language === "ar" ? m.labelAr : m.labelEn.split(" ")[0]}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Language */}
           {onStudyLanguageChange && (
             <div className="space-y-1.5">
@@ -293,10 +338,10 @@ export function AscleonVoiceStudio({
       <div className="relative flex h-full flex-col justify-between overflow-hidden bg-transparent text-[var(--study-text)]">
         {/* Quiet Top Bar */}
         <div className="flex items-center justify-between px-4 pt-3.5 pb-2">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <span
               className={cn(
-                "size-2 rounded-full transition-colors duration-200",
+                "size-2 shrink-0 rounded-full transition-colors duration-200",
                 status === "speaking"
                   ? "bg-[color:var(--mint)]"
                   : status === "connecting" || status === "reconnecting"
@@ -309,9 +354,42 @@ export function AscleonVoiceStudio({
             <span className="text-xs font-semibold tracking-wide text-[var(--study-text-soft)]">
               {statusLabel}
             </span>
+            <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-[var(--study-pill-border)] bg-[var(--study-surface)] px-2 py-0.5 text-[10px] font-bold text-[var(--study-text-muted)]">
+              <GraduationCap className="size-3" />
+              <span>{language === "ar" ? activeModeMeta.labelAr : activeModeMeta.labelEn}</span>
+            </span>
           </div>
 
           <div className="flex items-center gap-1.5">
+            {canSendPageVisual && (
+              <button
+                type="button"
+                onClick={handleSharePageVisual}
+                disabled={!isConnected}
+                className={cn(
+                  "flex h-8 cursor-pointer items-center gap-1.5 rounded-full border-[1.5px] px-2.5 text-[11px] font-bold transition-colors disabled:opacity-40",
+                  visualSharedNotice
+                    ? "border-[var(--study-panel-border)] bg-[color:var(--mint)] text-[#0f0e10]"
+                    : "border-[var(--study-pill-border)] bg-[var(--study-surface)] text-[var(--study-text-soft)] hover:bg-[var(--study-glass-hover)]"
+                )}
+                title={
+                  language === "ar"
+                    ? "شارك صورة الصفحة الحالية مع المدرس"
+                    : "Share current page/diagram visual with the tutor"
+                }
+              >
+                <Eye className="size-3.5" />
+                <span className="hidden sm:inline">
+                  {visualSharedNotice
+                    ? language === "ar"
+                      ? "تمت المشاركة"
+                      : "Shared"
+                    : language === "ar"
+                      ? "شارك الصفحة"
+                      : "Share Visual"}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowSettings((s) => !s)}
@@ -341,6 +419,17 @@ export function AscleonVoiceStudio({
         </div>
 
         {renderSettingsPanel()}
+
+        {/* Live Agent Tool Activity Pill */}
+        {activeToolStatus && (
+          <div
+            dir="auto"
+            className="mx-auto mt-1 flex max-w-[90%] items-center gap-2 rounded-full border border-[var(--study-active-border)] bg-[var(--study-active-bg)] px-3 py-1 text-[11px] font-semibold text-[var(--study-active-text)] shadow-sm"
+          >
+            <BookOpen className="size-3.5 shrink-0 animate-pulse" />
+            <span className="truncate">{activeToolStatus}</span>
+          </div>
+        )}
 
         {/* Optional Visual Grounding Pill */}
         {activeVisualTrigger && (
@@ -567,10 +656,15 @@ export function AscleonVoiceStudio({
                 <div
                   key={m.id}
                   dir={resolveTextDirection(m.text)}
-                  className="ascleon-bidi rounded-xl border border-[var(--study-border)] bg-[var(--study-surface-muted)] p-3 text-xs leading-relaxed text-[var(--study-text)] text-start"
+                  className={cn(
+                    "ascleon-bidi rounded-xl border p-3 text-xs leading-relaxed text-[var(--study-text)] text-start",
+                    m.role === "user"
+                      ? "ml-6 border-[var(--study-active-border)]/60 bg-[var(--study-active-bg)]"
+                      : "mr-4 border-[var(--study-border)] bg-[var(--study-surface-muted)]"
+                  )}
                 >
                   <div dir="ltr" className="mb-1 flex items-center justify-between text-[10px] font-bold text-[var(--study-text-muted)]">
-                    <span>ASCLEON MENTOR</span>
+                    <span>{m.role === "user" ? "YOU" : "ASCLEON TUTOR"}</span>
                     <div className="flex items-center gap-1.5">
                       {m.interrupted && (
                         <span className="rounded bg-[var(--study-amber-bg)] px-1.5 py-0.5 text-[9px] font-bold text-[var(--study-amber-text)]">
@@ -714,30 +808,50 @@ export function AscleonVoiceStudio({
               ? "ابدأ جلسة صوتية حية"
               : "Tap to start a live voice session"}
           </h3>
-          <p className="mt-1.5 max-w-[34ch] text-xs leading-relaxed text-[var(--study-text-muted)]">
+          <p className="mt-1.5 max-w-[36ch] text-xs leading-relaxed text-[var(--study-text-muted)]">
             {language === "ar"
-              ? "اتكلم بشكل طبيعي وقاطع الشرح في أي وقت للسؤال."
-              : "Speak naturally about this page and interrupt anytime to ask a question."}
+              ? "مدرسك الذكي شايف الكتاب كله والمراجع الأعلى — اسأل عن أي موضوع أو رسمة."
+              : "Your AI Tutor sees the entire book & higher-authority references — ask about any topic or figure."}
           </p>
 
+          {/* Teaching Mode Selector */}
+          <div className="mt-4 inline-flex flex-wrap items-center justify-center gap-1 rounded-full border border-[var(--study-pill-border)] bg-[var(--study-surface)] p-1 shadow-[var(--study-glass-shadow)]">
+            {VOICE_TEACHING_MODES.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setTeachingMode(m.id)}
+                className={cn(
+                  "cursor-pointer rounded-full px-3 py-1 text-[11px] font-bold transition-colors",
+                  teachingMode === m.id
+                    ? "bg-[color:var(--orange)] text-[#0f0e10]"
+                    : "text-[var(--study-text-soft)] hover:bg-[var(--study-glass-hover)]"
+                )}
+                title={language === "ar" ? m.shortAr : m.shortEn}
+              >
+                {language === "ar" ? m.labelAr : m.labelEn}
+              </button>
+            ))}
+          </div>
+
           {/* Starter Chips */}
-          <div className="mt-6 flex flex-wrap justify-center gap-2">
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
             {[
+              language === "ar"
+                ? "اشرح لي الموضوع ده بالكامل"
+                : language === "mixed"
+                ? "اشرح لي الموضوع ده بالكامل وببساطة"
+                : "Explain this whole topic deeply",
               language === "ar"
                 ? "اشرح لي الصفحة دي ببساطة"
                 : language === "mixed"
                 ? "اشرح لي الـ mechanism هنا"
                 : "Explain this page clearly",
               language === "ar"
-                ? "اسألني سؤال شفوي سريع"
+                ? "امتحني شفوي في النقطة دي"
                 : language === "mixed"
-                ? "Quiz me على النقطة دي"
-                : "Quiz me orally on this",
-              language === "ar"
-                ? "أهم نقاط الامتحان هنا"
-                : language === "mixed"
-                ? "إيه الـ high-yield pearls هنا؟"
-                : "High-yield exam pearls",
+                ? "Quiz me شفوي على النقطة دي"
+                : "Run an oral viva on this",
             ].map((chip) => (
               <button
                 key={chip}
@@ -763,10 +877,15 @@ export function AscleonVoiceStudio({
                 <div
                   key={m.id}
                   dir={resolveTextDirection(m.text)}
-                  className="ascleon-bidi rounded-xl border border-[var(--study-pill-border)]/50 bg-[var(--study-surface)] p-3 text-xs leading-relaxed text-[var(--study-text)] text-start"
+                  className={cn(
+                    "ascleon-bidi rounded-xl border p-3 text-xs leading-relaxed text-[var(--study-text)] text-start",
+                    m.role === "user"
+                      ? "ml-6 border-[var(--study-active-border)]/60 bg-[var(--study-active-bg)]"
+                      : "mr-4 border-[var(--study-pill-border)]/50 bg-[var(--study-surface)]"
+                  )}
                 >
                   <div dir="ltr" className="mb-1 flex items-center justify-between text-[10px] font-bold text-[var(--study-text-muted)]">
-                    <span>ASCLEON MENTOR</span>
+                    <span>{m.role === "user" ? "YOU" : "ASCLEON TUTOR"}</span>
                     <span>{m.time}</span>
                   </div>
                   <BiDiText as="p" className="whitespace-pre-wrap" text={m.text} />
@@ -790,7 +909,9 @@ export function AscleonVoiceStudio({
               <button
                 type="button"
                 onClick={() => {
-                  const summary = messages.map((m) => m.text).join("\n\n");
+                  const summary = messages
+                    .map((m) => `${m.role === "user" ? "Student" : "Mentor"}: ${m.text}`)
+                    .join("\n\n");
                   onContinueInChat(summary);
                 }}
                 className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-[1.5px] border-[var(--study-pill-border)] bg-[var(--study-surface)] px-3.5 py-2.5 text-xs font-bold text-[var(--study-text)] hover:bg-[var(--study-glass-hover)]"

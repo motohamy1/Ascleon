@@ -2670,7 +2670,9 @@ export default function LivingReader({
           {/* RIGHT PANEL: ALL CONTROLS, LIVE VOICE & INTERACTIVE WORKSPACE    */}
           {/* ============================================================== */}
           <VoiceSessionProvider
+            bookId={String(book._id)}
             bookTitle={book.title}
+            bookTopic={liveBlueprint?.domain || book.topic || ""}
             currentPageNumber={book.fileURL ? activePdfPage : (currentSegment?.pageNumber || currentIdx + 1)}
             currentSectionText={
               book.fileURL
@@ -2682,12 +2684,25 @@ export default function LivingReader({
             }
             selectedText={selectedText || undefined}
             authoritativeReferences={activeReferences}
+            studyScope={studyScope}
+            topicMap={sanitizeTopicCandidates(liveBlueprint?.topicMap?.topics).map((t) => ({
+              title: t.title,
+              startPage: t.startPage,
+              endPage: t.endPage,
+            }))}
             studyLanguage={studyLanguage}
             voiceName={liveVoiceName}
             onVoiceNameChange={setLiveVoiceName}
             isMicMuted={isMicMuted}
             onMicMutedChange={setIsMicMuted}
             isAgentSoundMuted={isAgentSoundMuted}
+            snippedDiagramUrl={snippedDiagram?.url || null}
+            onCapturePageVisual={
+              book.fileURL
+                ? () => pdfViewerRef.current?.capturePageSnapshot(activePdfPage) || null
+                : undefined
+            }
+            onNavigateToPage={goToSourcePage}
             onTriggerMorph={() => {
               setActiveIntent("morph");
               handleRunMorph();
