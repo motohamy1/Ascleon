@@ -1264,14 +1264,38 @@ button[data-variant='unstyled'] *,
   transform: translateY(-1px) !important;
 }
 
+.auth-portal-clerk .cl-rootBox,
 .auth-portal-clerk .cl-cardBox,
 .auth-portal-clerk .cl-card,
-.auth-portal-clerk .cl-main {
+.auth-portal-clerk .cl-main,
+.auth-portal-clerk .cl-footer {
   width: 100% !important;
   max-width: 100% !important;
+  margin-inline: auto !important;
   background: transparent !important;
   box-shadow: none !important;
   border: none !important;
+}
+
+.auth-portal-clerk .cl-card {
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+.auth-portal-clerk .cl-socialButtonsRoot,
+.auth-portal-clerk .cl-form,
+.auth-portal-clerk .cl-formButtonPrimary {
+  width: 100% !important;
+  max-width: 320px !important;
+  margin-inline: auto !important;
+}
+
+/* Remove Clerk "Secured by Clerk" footer branding (keeps "Sign up" link intact) */
+.auth-portal-clerk .cl-footerItem,
+.auth-portal-clerk .cl-footer a[href*="clerk.com"],
+.auth-portal-clerk .cl-footer [class*='logo'],
+.auth-portal-clerk .cl-footer [class*='brand'] {
+  display: none !important;
 }
 /* END ACID/Y2K DESIGN SYSTEM */
 

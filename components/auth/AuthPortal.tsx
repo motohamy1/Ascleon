@@ -81,9 +81,9 @@ export function AuthPortal({ mode }: AuthPortalProps) {
   return (
     <main className="acid-bg min-h-screen w-full flex items-center justify-center p-3 sm:p-5 lg:p-8">
       <div className="w-full max-w-[1160px] rounded-[24px] sm:rounded-[32px] bg-[color:var(--ink)] p-2.5 sm:p-3.5 shadow-frame auth-enter">
-        <div className="grid gap-3 lg:grid-cols-12">
+        <div className="grid gap-3 md:grid-cols-12">
           {/* Left Brand & Feature Showcase */}
-          <section className="hidden lg:flex lg:col-span-6 relative overflow-hidden rounded-[22px] bg-[color:var(--cream)] p-8 xl:p-10 flex-col justify-between min-h-[620px]">
+          <section className="hidden md:flex md:col-span-6 relative overflow-hidden rounded-[22px] bg-[color:var(--cream)] p-6 lg:p-8 xl:p-10 flex-col justify-between min-h-[620px]">
             {/* Top Brand Row */}
             <div className="relative z-10 flex items-center justify-between gap-4">
               <div className="flex items-center gap-3">
@@ -162,9 +162,9 @@ export function AuthPortal({ mode }: AuthPortalProps) {
           </section>
 
           {/* Right Auth Form Panel */}
-          <section className="lg:col-span-6 rounded-[22px] bg-[color:var(--panel)] p-5 sm:p-8 xl:p-10 flex flex-col justify-center">
+          <section className="md:col-span-6 rounded-[22px] bg-[color:var(--panel)] p-5 sm:p-8 xl:p-10 flex flex-col justify-center">
             {/* Mobile Compact Brand Header */}
-            <div className="flex lg:hidden items-center justify-between gap-3 mb-5 pb-4 border-b border-[color:var(--ink)]/10">
+            <div className="flex md:hidden items-center justify-between gap-3 mb-5 pb-4 border-b border-[color:var(--ink)]/10">
               <div className="flex items-center gap-2.5">
                 <AscleonLogo size={32} />
                 <span className="font-serif text-lg font-bold tracking-tight text-[color:var(--ink)]">
@@ -180,7 +180,7 @@ export function AuthPortal({ mode }: AuthPortalProps) {
             <div
               role="tablist"
               aria-label="Authentication mode"
-              className="relative grid grid-cols-2 rounded-full border-2 border-[color:var(--ink)] bg-[color:var(--paper)] p-1 mb-6"
+              className="relative grid grid-cols-2 w-full max-w-[320px] mx-auto rounded-full border-2 border-[color:var(--ink)] bg-[color:var(--paper)] p-1 mb-6"
             >
               <span
                 aria-hidden="true"
