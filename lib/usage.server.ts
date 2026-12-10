@@ -2,8 +2,11 @@ import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { connectToDatabase } from "@/database/mongoose";
 import UserUsage from "@/database/models/user-usage.model";
+import LectureSession from "@/database/models/lecture-session.model";
 import getCurrentBillingPeriodStart, {
+  calculateDynamicCreditCost,
   PLAN_LIMITS,
+  PLANS,
   PlanType,
   UNLIMITED_PLAN_LIMITS,
 } from "@/lib/subscription-constants";
@@ -329,4 +332,115 @@ export async function requireAuthAndCredits(cost: number): Promise<
   }
 
   return { ok: true, userId };
+}
+
+export interface LecturerAccessResult {
+  allowed: boolean;
+  isFreeTrial: boolean;
+  isReplay: boolean;
+  creditsCharged: number;
+  plan: PlanType;
+  statusCode?: 402 | 403;
+  errorCode?: "FREE_TRIAL_EXHAUSTED" | "INSUFFICIENT_CREDITS";
+  error?: string;
+}
+
+export async function checkAndClaimLecturerAccess(params: {
+  clerkId: string;
+  bookId: string;
+  scopeHash: string;
+  language: string;
+  pageSpan: number;
+  isCached: boolean;
+}): Promise<LecturerAccessResult> {
+  const { clerkId, bookId, scopeHash, language, pageSpan, isCached } = params;
+  await connectToDatabase();
+
+  const planDetails = await getUserPlanDetails();
+  const plan = planDetails.plan;
+  const isUnlimited = Boolean(planDetails.isUnlimited);
+  const limits = isUnlimited ? UNLIMITED_PLAN_LIMITS : PLAN_LIMITS[plan];
+
+  if (!isUnlimited && plan === PLANS.FREE) {
+    const existingTrial = await LectureSession.findOne({
+      clerkId,
+      isFreeTrial: true,
+    }).lean();
+
+    if (existingTrial) {
+      const sameTopic =
+        String(existingTrial.bookId) === String(bookId) &&
+        existingTrial.scopeHash === scopeHash &&
+        existingTrial.language === language;
+
+      if (sameTopic) {
+        return {
+          allowed: true,
+          isFreeTrial: true,
+          isReplay: true,
+          creditsCharged: 0,
+          plan,
+        };
+      }
+
+      return {
+        allowed: false,
+        isFreeTrial: true,
+        isReplay: false,
+        creditsCharged: 0,
+        plan,
+        statusCode: 403,
+        errorCode: "FREE_TRIAL_EXHAUSTED",
+        error:
+          "Your Free plan includes 1 full AI Lecturer topic trial. Upgrade to unlock unlimited topics.",
+      };
+    }
+
+    return {
+      allowed: true,
+      isFreeTrial: true,
+      isReplay: false,
+      creditsCharged: 0,
+      plan,
+    };
+  }
+
+  const breakdown = calculateDynamicCreditCost({
+    feature: "lecturer_session",
+    pageSpan,
+    isCached,
+    planMaxCredits: limits.maxCreditsPerMonth,
+  });
+
+  if (breakdown.total === 0) {
+    return {
+      allowed: true,
+      isFreeTrial: false,
+      isReplay: isCached,
+      creditsCharged: 0,
+      plan,
+    };
+  }
+
+  const usage = await consumeCredits(clerkId, breakdown.total);
+  if (!usage.allowed) {
+    return {
+      allowed: false,
+      isFreeTrial: false,
+      isReplay: false,
+      creditsCharged: 0,
+      plan,
+      statusCode: 402,
+      errorCode: "INSUFFICIENT_CREDITS",
+      error: usage.error,
+    };
+  }
+
+  return {
+    allowed: true,
+    isFreeTrial: false,
+    isReplay: isCached,
+    creditsCharged: breakdown.total,
+    plan,
+  };
 }

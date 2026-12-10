@@ -39,6 +39,10 @@ import {
   ScannedPinItem,
 } from "@/components/reader/SourceSelectionToolbar";
 import OriginalPdfViewer, { type OriginalPdfViewerHandle } from "./OriginalPdfViewer";
+import { StudyWorkspaceProvider } from "./StudyWorkspaceContext";
+import { ChapterJumpBanner } from "./ChapterJumpBanner";
+import { LecturerCanvasShell } from "@/components/lecturer/LecturerCanvasShell";
+import type { LectureScope } from "@/types/lecturer";
 import RichStudyMessage from "./RichStudyMessage";
 import { AscleonLogo } from "@/components/ui/AscleonLogo";
 import Link from "next/link";
@@ -354,6 +358,20 @@ export default function LivingReader({
   });
 
   // Right Panel: All Controls & Study Studio (Default: AI Chat)
+  const [activeRightPanelTab, setActiveRightPanelTab] = useState<"studio" | "lecturer">(() =>
+    initialProgress?.studioState?.activeRightPanelTab === "lecturer" ? "lecturer" : "studio"
+  );
+  const [lecturerAccess, setLecturerAccess] = useState<{
+    allowed: boolean;
+    mode: "public" | "admin-preview" | "locked";
+  }>({ allowed: false, mode: "locked" });
+  const [activeLectureSessionId, setActiveLectureSessionId] = useState<string | null>(
+    initialProgress?.studioState?.activeLectureSessionId ?? null
+  );
+  const [lecturerActiveScope, setLecturerActiveScope] = useState<LectureScope | null>(null);
+  const [requestedLecturerScope, setRequestedLecturerScope] = useState<LectureScope | null>(null);
+  const [dismissedChapterBanner, setDismissedChapterBanner] = useState(false);
+
   const [activeIntent, setActiveIntent] = useState<StudyIntent>(() => {
     const saved = initialProgress?.studioState?.activeIntent as StudyIntent | undefined;
     return saved && saved !== "whiteboard" ? saved : "chat";
@@ -376,6 +394,18 @@ export default function LivingReader({
         });
       })
       .catch(() => {});
+
+    fetch("/api/lecturer/access", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data || typeof data.allowed !== "boolean") return;
+        setLecturerAccess({
+          allowed: data.allowed,
+          mode: data.mode || (data.allowed ? "public" : "locked"),
+        });
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
     };
@@ -751,6 +781,8 @@ export default function LivingReader({
           readerViewMode,
           fitMode,
           zoomLevel,
+          activeRightPanelTab,
+          activeLectureSessionId: activeLectureSessionId || undefined,
         },
         ...override,
       };
@@ -780,6 +812,8 @@ export default function LivingReader({
       readerViewMode,
       fitMode,
       zoomLevel,
+      activeRightPanelTab,
+      activeLectureSessionId,
       initialProgress?.lastStudiedPage,
       resumedSessionInfo?.lastStudiedPage,
     ]
@@ -805,6 +839,8 @@ export default function LivingReader({
     studyScope,
     morphActiveTopic,
     activeQBankIdx,
+    activeRightPanelTab,
+    activeLectureSessionId,
     performSave,
   ]);
 
@@ -1367,9 +1403,22 @@ export default function LivingReader({
       };
 
       saveVaultItems([newPin, ...pinnedVaultItems]);
+      void fetch("/api/annotations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bookId: String(book._id),
+          bookSlug: book.slug,
+          anchorType: "pdf_page",
+          pageNumber: currentPageNumber,
+          quote: target.slice(0, 600),
+          content: target,
+          author: "user",
+        }),
+      }).catch(() => {});
       setSelectionPos(null);
     },
-    [selectedText, currentIdx, currentPageNumber, pinnedVaultItems, saveVaultItems]
+    [selectedText, currentIdx, currentPageNumber, pinnedVaultItems, saveVaultItems, book._id, book.slug]
   );
 
   // Background page scan
@@ -1857,6 +1906,19 @@ export default function LivingReader({
   };
 
   return (
+    <StudyWorkspaceProvider
+      bookId={String(book._id)}
+      bookSlug={book.slug}
+      bookTitle={book.title}
+      totalPages={resolvedTotalPages}
+      currentPage={book.fileURL ? activePdfPage : (currentSegment?.pageNumber || currentIdx + 1)}
+      onNavigateToPage={goToSourcePage}
+      pdfViewerRef={pdfViewerRef}
+      activeRightPanelTab={activeRightPanelTab}
+      setActiveRightPanelTab={setActiveRightPanelTab}
+      activeLectureSessionId={activeLectureSessionId}
+      setActiveLectureSessionId={setActiveLectureSessionId}
+    >
     <div
       data-study-theme={theme}
       className="study-dotted-canvas fixed inset-0 z-30 flex h-[100dvh] w-full max-w-full flex-col overflow-hidden pt-0 select-none overscroll-none transition-colors duration-200"
@@ -2194,6 +2256,32 @@ export default function LivingReader({
                 </div>
               </div>
             )}
+
+            {/* Chapter Jump Banner when browsing outside active lecture scope */}
+            {lecturerAccess.allowed &&
+              activeRightPanelTab === "lecturer" &&
+              lecturerActiveScope &&
+              !dismissedChapterBanner &&
+              (currentPageNumber < lecturerActiveScope.startPage ||
+                currentPageNumber > lecturerActiveScope.endPage) && (
+                <ChapterJumpBanner
+                  currentPage={currentPageNumber}
+                  activeScope={lecturerActiveScope}
+                  onSwitchToCurrentPage={() => {
+                    setRequestedLecturerScope({
+                      type: "range",
+                      topicTitle: `${book.title} (pp. ${currentPageNumber}-${Math.min(
+                        resolvedTotalPages,
+                        currentPageNumber + 11
+                      )})`,
+                      startPage: currentPageNumber,
+                      endPage: Math.min(resolvedTotalPages, currentPageNumber + 11),
+                    });
+                    setDismissedChapterBanner(false);
+                  }}
+                  onDismiss={() => setDismissedChapterBanner(true)}
+                />
+              )}
 
             {/* Left Panel Body: Authentic PDF Viewer */}
             {book.fileURL ? (
@@ -2718,8 +2806,58 @@ export default function LivingReader({
             {/* MINIMAL STUDIO HEADER (Floating Glass Capsule matching Left PDF Toolbar) */}
             <div className="shrink-0 px-4 sm:px-6 pt-2.5 pb-1.5 z-20">
               <div className="flex h-10 items-center justify-between gap-2 rounded-full border-[1.5px] border-[var(--study-pill-border)] bg-[var(--study-surface)] backdrop-blur-xl px-2 sm:px-2.5 shadow-[var(--study-shadow)]">
-                {/* Left: Active Mode Pill + Tappable Scope/Language Pill */}
+                {/* Left: Active Mode Pill + Tappable Scope/Language Pill + Studio/Lecturer Tab Switcher */}
                 <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                  <div className="flex items-center rounded-full border border-[var(--study-border)] bg-[var(--study-surface-muted)] p-0.5 text-[10.5px] font-bold shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveRightPanelTab("studio")}
+                      className={cn(
+                        "cursor-pointer rounded-full px-2.5 py-0.5 transition-colors",
+                        activeRightPanelTab === "studio"
+                          ? "bg-[color:var(--orange)] text-[color:var(--ink)]"
+                          : "text-[var(--study-text-muted)] hover:text-[var(--study-text)]"
+                      )}
+                    >
+                      Studio
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!lecturerAccess.allowed}
+                      onClick={() => {
+                        if (!lecturerAccess.allowed) return;
+                        setDismissedChapterBanner(false);
+                        setActiveRightPanelTab("lecturer");
+                      }}
+                      title={
+                        lecturerAccess.allowed
+                          ? "AI Lecturer Canvas"
+                          : "AI Lecturer Canvas — Coming Soon"
+                      }
+                      aria-label={
+                        lecturerAccess.allowed
+                          ? "AI Lecturer"
+                          : "AI Lecturer (Coming Soon)"
+                      }
+                      className={cn(
+                        "flex items-center gap-1 rounded-full px-2.5 py-0.5 transition-colors",
+                        lecturerAccess.allowed
+                          ? "cursor-pointer"
+                          : "opacity-65 cursor-not-allowed",
+                        activeRightPanelTab === "lecturer" && lecturerAccess.allowed
+                          ? "bg-[color:var(--orange)] text-[color:var(--ink)]"
+                          : "text-[var(--study-text-muted)] hover:text-[var(--study-text)]"
+                      )}
+                    >
+                      <span>AI Lecturer</span>
+                      {!lecturerAccess.allowed && (
+                        <span className="rounded-full border border-[var(--study-border)] bg-[var(--study-surface)] px-1 py-0 text-[8px] font-black uppercase tracking-wider text-[var(--study-text-muted)]">
+                          Soon
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                  {activeRightPanelTab === "studio" && (
                   <button
                     type="button"
                     onClick={() => setIsStudioMenuOpen(true)}
@@ -2749,6 +2887,7 @@ export default function LivingReader({
                         : "Summary"}
                     </span>
                   </button>
+                  )}
 
                   <div className="relative min-w-0">
                     <button
@@ -2972,6 +3111,45 @@ export default function LivingReader({
               </div>
             </div>
 
+            {/* RIGHT PANEL BODY: UNMOUNT INACTIVE VIEW TO PRESERVE GPU/MEMORY */}
+            {activeRightPanelTab === "lecturer" && lecturerAccess.allowed ? (
+              <div className="relative flex flex-1 min-h-0 flex-col">
+                {lecturerAccess.mode === "admin-preview" && (
+                  <div className="mx-4 sm:mx-6 mb-1.5 flex shrink-0 items-center justify-between rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1 text-[11px] font-bold text-amber-300">
+                    <span>Admin Preview · Hidden from public users</span>
+                    <span className="rounded-full border border-amber-500/40 px-2 py-0.5 text-[10px] uppercase tracking-wider">
+                      Locked in Production
+                    </span>
+                  </div>
+                )}
+                <div className="relative flex-1 min-h-0">
+                  <LecturerCanvasShell
+                    language={studyLanguage}
+                    blueprint={liveBlueprint}
+                    requestedExternalScope={requestedLecturerScope}
+                    onActiveScopeChange={setLecturerActiveScope}
+                  />
+                </div>
+              </div>
+            ) : activeRightPanelTab === "lecturer" && !lecturerAccess.allowed ? (
+              <div className="mx-4 sm:mx-6 my-6 flex flex-col items-center justify-center gap-3 rounded-[18px] border-2 border-[var(--study-panel-border)] bg-[var(--study-surface)] backdrop-blur-md py-10 px-5 text-center text-[var(--study-text)] shadow-[var(--study-shadow)]">
+                <span className="rounded-full border border-[var(--study-border)] bg-[color:var(--orange)]/15 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest text-[color:var(--orange)]">
+                  Coming Soon
+                </span>
+                <h3 className="text-sm font-black">AI Lecturer Canvas</h3>
+                <p className="max-w-xs text-xs font-medium leading-relaxed text-[var(--study-text-muted)]">
+                  The interactive AI Lecturer canvas is currently locked while we finalize it for release. Use Studio tools in the meantime.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveRightPanelTab("studio")}
+                  className="mt-1 cursor-pointer rounded-full border-2 border-[var(--study-panel-border)] bg-[#ff4c00] px-4 py-1.5 text-xs font-black text-[color:var(--ink)] shadow-xs transition-all hover:brightness-105"
+                >
+                  Back to Studio
+                </button>
+              </div>
+            ) : (
+            <>
             {/* PERSISTENT TOGGLEABLE MAIN AI FEATURES BAR (Glassmorphism, Show/Minimize) */}
             {showFeatureBar && (
               <div className="mx-4 sm:mx-6 mb-2 grid shrink-0 grid-cols-5 gap-1 sm:gap-1.5 rounded-2xl border-[1.5px] border-[var(--study-pill-border)]/45 bg-[var(--study-surface)]/90 backdrop-blur-md p-1.5 text-[10px] sm:text-[11px] shadow-[var(--study-shadow)] animate-in fade-in slide-in-from-top-1 duration-150">
@@ -4227,6 +4405,8 @@ export default function LivingReader({
                 </form>
               </div>
             )}
+            </>
+            )}
           </div>
           </VoiceSessionProvider>
         </div>
@@ -4310,5 +4490,6 @@ export default function LivingReader({
         </div>
       )}
     </div>
+    </StudyWorkspaceProvider>
   );
 }

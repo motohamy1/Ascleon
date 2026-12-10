@@ -38,6 +38,10 @@ import { extractStructuredPageText } from "@/lib/ai/rag/pdf-text";
 export interface OriginalPdfViewerHandle {
   extractPageText: (pageNum: number) => Promise<string>;
   capturePageSnapshot: (pageNum: number) => string | null;
+  capturePageRegion: (
+    pageNum: number,
+    rectPct: { xPct: number; yPct: number; widthPct: number; heightPct: number }
+  ) => Promise<string | null>;
   jumpToPage: (pageNum: number) => void;
 }
 
@@ -660,6 +664,56 @@ const OriginalPdfViewer = forwardRef<OriginalPdfViewerHandle, OriginalPdfViewerP
       if (!canvas || canvas.width <= 0 || canvas.height <= 0) return null;
       return downscaleCanvasToJpeg(canvas, 0, 0, canvas.width, canvas.height);
     }, []);
+
+    const capturePageRegion = useCallback(
+      async (
+        pageNum: number,
+        rectPct: { xPct: number; yPct: number; widthPct: number; heightPct: number }
+      ): Promise<string | null> => {
+        const safeCrop = (src: HTMLCanvasElement): string | null => {
+          const sx = Math.max(0, Math.round(rectPct.xPct * src.width));
+          const sy = Math.max(0, Math.round(rectPct.yPct * src.height));
+          const sw = Math.max(
+            1,
+            Math.min(src.width - sx, Math.round(rectPct.widthPct * src.width))
+          );
+          const sh = Math.max(
+            1,
+            Math.min(src.height - sy, Math.round(rectPct.heightPct * src.height))
+          );
+          return downscaleCanvasToJpeg(src, sx, sy, sw, sh);
+        };
+
+        const existingCanvas = canvasMap.current.get(pageNum);
+        if (existingCanvas && existingCanvas.width > 0 && existingCanvas.height > 0) {
+          return safeCrop(existingCanvas);
+        }
+
+        const doc = pdfDocRef.current;
+        if (!doc) return null;
+
+        let tempCanvas: HTMLCanvasElement | null = null;
+        try {
+          const page = await doc.getPage(pageNum);
+          const viewport = page.getViewport({ scale: 1.5 });
+          tempCanvas = document.createElement("canvas");
+          tempCanvas.width = Math.max(1, Math.round(viewport.width));
+          tempCanvas.height = Math.max(1, Math.round(viewport.height));
+          const ctx = tempCanvas.getContext("2d");
+          if (!ctx) return null;
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          return safeCrop(tempCanvas);
+        } catch {
+          return null;
+        } finally {
+          if (tempCanvas) {
+            tempCanvas.width = 0;
+            tempCanvas.height = 0;
+          }
+        }
+      },
+      []
+    );
 
     // 1. Synchronous pre-paint container measurement + ResizeObserver
     useLayoutEffect(() => {
@@ -1465,9 +1519,10 @@ const OriginalPdfViewer = forwardRef<OriginalPdfViewerHandle, OriginalPdfViewerP
       () => ({
         extractPageText,
         capturePageSnapshot,
+        capturePageRegion,
         jumpToPage: handleJumpToPage,
       }),
-      [extractPageText, capturePageSnapshot, handleJumpToPage]
+      [extractPageText, capturePageSnapshot, capturePageRegion, handleJumpToPage]
     );
 
     // User manual scroll handler using RAF + geometric page detection

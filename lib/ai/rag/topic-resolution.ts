@@ -183,8 +183,15 @@ export function sanitizeStudyScope(
 
 const MAX_COHESIVE_TOPIC_SPAN = 12;
 
-export function sanitizeTopicCandidates(topics: unknown): TopicCandidate[] {
+export function sanitizeTopicCandidates(
+  topics: unknown,
+  maxSpan: number = MAX_COHESIVE_TOPIC_SPAN
+): TopicCandidate[] {
   if (!Array.isArray(topics)) return [];
+  const effectiveMaxSpan = Math.max(
+    1,
+    Math.floor(Number.isFinite(maxSpan) ? maxSpan : MAX_COHESIVE_TOPIC_SPAN)
+  );
   const seen = new Set<string>();
   const valid: TopicCandidate[] = [];
 
@@ -206,7 +213,7 @@ export function sanitizeTopicCandidates(topics: unknown): TopicCandidate[] {
       : undefined;
     const span = endPage - startPage + 1;
 
-    if (span <= MAX_COHESIVE_TOPIC_SPAN) {
+    if (span <= effectiveMaxSpan) {
       const dedupeKey = `${title.toLowerCase()}|${startPage}|${endPage}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
@@ -220,10 +227,10 @@ export function sanitizeTopicCandidates(topics: unknown): TopicCandidate[] {
       });
     } else {
       // Subdivide oversized multi-chapter buckets into focused study windows
-      const totalParts = Math.ceil(span / MAX_COHESIVE_TOPIC_SPAN);
+      const totalParts = Math.ceil(span / effectiveMaxSpan);
       for (let partIdx = 0; partIdx < totalParts; partIdx++) {
-        const subStart = startPage + partIdx * MAX_COHESIVE_TOPIC_SPAN;
-        const subEnd = Math.min(endPage, subStart + MAX_COHESIVE_TOPIC_SPAN - 1);
+        const subStart = startPage + partIdx * effectiveMaxSpan;
+        const subEnd = Math.min(endPage, subStart + effectiveMaxSpan - 1);
         const subTitle =
           totalParts > 1 ? `${title} (Part ${partIdx + 1})` : title;
         const dedupeKey = `${subTitle.toLowerCase()}|${subStart}|${subEnd}`;

@@ -1,0 +1,556 @@
+import type { StudyLanguage } from "@/lib/language";
+import { sanitizeTopicCandidates } from "@/lib/ai/rag/topic-resolution";
+import { retrieveFromBookRAG } from "@/lib/ai/rag/book-rag-retriever";
+import { callStructuredJson } from "@/lib/whiteboard/ai-client";
+import { synthesizeLessonSectionNarration } from "@/lib/whiteboard/voice";
+import { DEFAULT_WHITEBOARD_VOICE, isValidWhiteboardVoice } from "@/lib/whiteboard/voices";
+import type { BoardOp } from "@/types/lesson-board";
+import {
+  ClinicalPhaseSchema,
+  ExplanationCardSpecSchema,
+  HighYieldSuggestionSchema,
+  QuizCheckpointSpecSchema,
+  type ClinicalPhase,
+  type DetourNodeRecord,
+  type LectureCue,
+  type LectureOutlineItem,
+  type LectureScope,
+  type LectureSectionSpec,
+} from "@/types/lecturer";
+
+export const LECTURER_PIPELINE_VERSION = 1;
+export const MAX_DETOURS_PER_SESSION = 10;
+export const MAX_HIGH_YIELD_PER_SECTION = 2;
+export const MAX_LECTURER_PAGE_SPAN = 25;
+export const UNINDEXED_FALLBACK_SPAN = 12;
+
+export interface SegmentSnippet {
+  pageNumber: number;
+  content?: string;
+  headings?: string[];
+  clinicalEntities?: string[];
+  goldStandards?: string[];
+}
+
+export function resolveLectureScope(params: {
+  book:
+    | {
+        title?: string;
+        totalPages?: number;
+        blueprint?: { topicMap?: { topics?: unknown }; chapterMap?: unknown } | null;
+      }
+    | null
+    | undefined;
+  currentPage: number;
+  totalPages: number;
+  requestedScope?: LectureScope;
+}): LectureScope {
+  const { book, currentPage, totalPages, requestedScope } = params;
+  const maxPage = Math.max(1, totalPages || book?.totalPages || 1);
+  const safeCurrent = Math.max(1, Math.min(currentPage || 1, maxPage));
+
+  if (requestedScope) {
+    const startPage = Math.max(1, Math.min(requestedScope.startPage, maxPage));
+    const rawEnd = Math.max(startPage, Math.min(requestedScope.endPage, maxPage));
+    const endPage = Math.min(rawEnd, startPage + MAX_LECTURER_PAGE_SPAN - 1);
+    return {
+      type: requestedScope.type,
+      topicTitle: requestedScope.topicTitle?.trim() || undefined,
+      startPage,
+      endPage,
+    };
+  }
+
+  const blueprintTopics = book?.blueprint?.topicMap?.topics;
+  const blueprintChapters = book?.blueprint?.chapterMap;
+  const candidates = [
+    ...sanitizeTopicCandidates(blueprintTopics, MAX_LECTURER_PAGE_SPAN),
+    ...sanitizeTopicCandidates(blueprintChapters, MAX_LECTURER_PAGE_SPAN),
+  ];
+
+  const matching = candidates.find(
+    (c) => safeCurrent >= c.startPage && safeCurrent <= c.endPage
+  );
+  if (matching) {
+    return {
+      type: "topic",
+      topicTitle: matching.title,
+      startPage: matching.startPage,
+      endPage: Math.min(maxPage, matching.endPage),
+    };
+  }
+
+  const endPage = Math.min(maxPage, safeCurrent + UNINDEXED_FALLBACK_SPAN - 1);
+  return {
+    type: "range",
+    topicTitle: book?.title
+      ? `${book.title} (pp. ${safeCurrent}-${endPage})`
+      : `Pages ${safeCurrent}-${endPage}`,
+    startPage: safeCurrent,
+    endPage,
+  };
+}
+
+export function buildCuesFromNarration(
+  sectionIndex: number,
+  narrationScript: string,
+  durationMs: number
+): LectureCue[] {
+  const safeDuration = Math.max(2000, Math.round(durationMs || 8000));
+  const rawSentences = narrationScript
+    .split(/(?<=[.!?؟])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const sentences = rawSentences.length > 0 ? rawSentences : [narrationScript.trim() || "Section"];
+  const weights = sentences.map((s) => Math.max(1, s.split(/\s+/).length));
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+
+  let cursorMs = 0;
+  return sentences.map((text, idx) => {
+    const isLast = idx === sentences.length - 1;
+    const sliceMs = isLast
+      ? safeDuration - cursorMs
+      : Math.max(400, Math.round((weights[idx] / totalWeight) * safeDuration));
+    const startMs = cursorMs;
+    const endMs = Math.min(safeDuration, startMs + sliceMs);
+    cursorMs = endMs;
+    return {
+      segmentId: `sec-${sectionIndex}-seg-${idx}`,
+      nodeId: `node-${sectionIndex}-${idx}`,
+      text,
+      startMs,
+      endMs,
+    };
+  });
+}
+
+function formatLanguageDirective(language: StudyLanguage): string {
+  if (language === "ar") {
+    return "Explain in clear Egyptian/Modern Standard Arabic clinical lecturer style while keeping all medical, anatomical, drug, and diagnostic terms in English.";
+  }
+  if (language === "mixed") {
+    return "Explain using natural bilingual Arabic-English clinical lecturer code-switching, keeping all medical, pharmacological, and diagnostic terms in English.";
+  }
+  return "Explain in clear, active medical lecturer English.";
+}
+
+function buildCanonicalSegmentContext(
+  segments: SegmentSnippet[],
+  pageAnchor?: number
+): string {
+  const ordered = [...segments].sort((a, b) => {
+    if (pageAnchor !== undefined) {
+      const da = Math.abs(a.pageNumber - pageAnchor);
+      const db = Math.abs(b.pageNumber - pageAnchor);
+      if (da !== db) return da - db;
+    }
+    return a.pageNumber - b.pageNumber;
+  });
+
+  return ordered
+    .slice(0, 8)
+    .map((s) => {
+      const headings = s.headings?.length ? ` [${s.headings.join(" / ")}]` : "";
+      const entities = s.clinicalEntities?.length
+        ? `\nClinical Entities: ${s.clinicalEntities.slice(0, 12).join(", ")}`
+        : "";
+      const gs = s.goldStandards?.length
+        ? `\nGold Standards: ${s.goldStandards.slice(0, 8).join("; ")}`
+        : "";
+      const body = (s.content || "").slice(0, 1600);
+      return `--- Page ${s.pageNumber}${headings} ---\n${body}${entities}${gs}`;
+    })
+    .join("\n\n");
+}
+
+const OUTLINE_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    title: { type: "string" },
+    objective: { type: "string" },
+    outline: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          sectionIndex: { type: "integer" },
+          title: { type: "string" },
+          clinicalPhase: {
+            type: "string",
+            enum: ["case_hook", "mechanism", "clinical_pearl", "management", "recall_check"],
+          },
+          pageAnchor: { type: "integer" },
+        },
+        required: ["sectionIndex", "title", "clinicalPhase", "pageAnchor"],
+      },
+    },
+  },
+  required: ["title", "objective", "outline"],
+};
+
+export async function compileLectureOutline(params: {
+  bookId: string;
+  bookTitle: string;
+  scope: LectureScope;
+  language: StudyLanguage;
+  segments: SegmentSnippet[];
+  bookHeadings: string[];
+}): Promise<{ title: string; objective: string; outline: LectureOutlineItem[] }> {
+  const { bookId, bookTitle, scope, language, segments, bookHeadings } = params;
+
+  let ragContext = "";
+  try {
+    const rag = await retrieveFromBookRAG({
+      bookId,
+      query: scope.topicTitle || `${bookTitle} pages ${scope.startPage} to ${scope.endPage}`,
+      scope: {
+        type: scope.type,
+        startPage: scope.startPage,
+        endPage: scope.endPage,
+        topicTitle: scope.topicTitle,
+      },
+      activePage: scope.startPage,
+      topK: 8,
+    });
+    ragContext = rag.combinedContext.slice(0, 6000);
+  } catch {
+    ragContext = "";
+  }
+
+  const canonicalContext = ragContext || buildCanonicalSegmentContext(segments);
+  const headingsList = bookHeadings.slice(0, 20).join(" | ");
+
+  const prompt = [
+    `You are an experienced medical lecturer designing a focused 6-to-9 beat lecture outline from "${bookTitle}".`,
+    `Active scope: ${scope.topicTitle || "Study Range"} (pages ${scope.startPage}..${scope.endPage}).`,
+    `Book outline headings (for cross-reference only): ${headingsList || "None"}.`,
+    formatLanguageDirective(language),
+    `Never paraphrase the textbook sequentially. Structure beats as a clinical arc: case_hook -> mechanism -> clinical_pearl -> management -> recall_check.`,
+    `Every pageAnchor MUST lie within [${scope.startPage}, ${scope.endPage}].`,
+    `Source Material:\n${canonicalContext}`,
+  ].join("\n\n");
+
+  const { data } = await callStructuredJson<{
+    title: string;
+    objective: string;
+    outline: LectureOutlineItem[];
+  }>({
+    prompt,
+    schema: OUTLINE_JSON_SCHEMA,
+    timeoutMs: 14_000,
+    validate: (raw: unknown) => {
+      const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+      if (!obj || !Array.isArray(obj.outline) || obj.outline.length === 0) {
+        throw new Error("Invalid lecture outline response");
+      }
+      const outline: LectureOutlineItem[] = obj.outline
+        .slice(0, 10)
+        .map((itemRaw: unknown, idx: number) => {
+          const item =
+            itemRaw && typeof itemRaw === "object" ? (itemRaw as Record<string, unknown>) : {};
+          const parsedPhase = ClinicalPhaseSchema.safeParse(item.clinicalPhase);
+          const phase: ClinicalPhase = parsedPhase.success ? parsedPhase.data : "mechanism";
+          const rawPage = Number(item.pageAnchor);
+          const pageAnchor = Number.isFinite(rawPage)
+            ? Math.max(scope.startPage, Math.min(scope.endPage, Math.round(rawPage)))
+            : scope.startPage;
+          return {
+            sectionIndex: idx,
+            title: String(item.title || `Beat ${idx + 1}`).trim().slice(0, 140),
+            clinicalPhase: phase,
+            pageAnchor,
+          };
+        });
+
+      return {
+        title: String(obj.title || scope.topicTitle || bookTitle).trim().slice(0, 180),
+        objective: String(obj.objective || "").trim().slice(0, 400),
+        outline,
+      };
+    },
+  });
+
+  return data;
+}
+
+const SECTION_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    narrationScript: { type: "string" },
+    explanationCard: {
+      type: "object",
+      properties: {
+        summary: { type: "string" },
+        bullets: { type: "array", items: { type: "string" } },
+        katexFormulas: { type: "array", items: { type: "string" } },
+      },
+      required: ["summary", "bullets"],
+    },
+    boardOps: {
+      type: "array",
+      items: { type: "object" },
+    },
+    quizSpec: {
+      type: "object",
+      properties: {
+        question: { type: "string" },
+        options: { type: "array", items: { type: "string" } },
+        correctIndex: { type: "integer" },
+        rationale: { type: "string" },
+      },
+      required: ["question", "options", "correctIndex", "rationale"],
+    },
+    highYieldSuggestions: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          pageNumber: { type: "integer" },
+          quote: { type: "string" },
+          noteText: { type: "string" },
+        },
+        required: ["pageNumber", "quote", "noteText"],
+      },
+    },
+  },
+  required: ["narrationScript", "explanationCard", "boardOps"],
+};
+
+function sanitizeBoardOps(rawOps: unknown, fallbackTitle: string): BoardOp[] {
+  const allowed = new Set([
+    "title",
+    "write",
+    "bullets",
+    "term",
+    "flow",
+    "compare",
+    "cycle",
+    "timeline",
+    "formula",
+    "data_chart",
+  ]);
+  const valid: BoardOp[] = [];
+  if (Array.isArray(rawOps)) {
+    for (const op of rawOps) {
+      const rec = op && typeof op === "object" ? (op as Record<string, unknown>) : null;
+      if (rec && typeof rec.t === "string" && allowed.has(rec.t)) {
+        valid.push(rec as unknown as BoardOp);
+      }
+    }
+  }
+  if (valid.length === 0) {
+    return [{ t: "title", text: fallbackTitle, tone: "normal" }];
+  }
+  return valid.slice(0, 6);
+}
+
+export async function compileLectureSection(params: {
+  lessonBoardId: string;
+  sectionIndex: number;
+  outlineItem: LectureOutlineItem;
+  bookTitle: string;
+  scope: LectureScope;
+  language: StudyLanguage;
+  voiceId: string;
+  preferredModel?: string;
+  segments: SegmentSnippet[];
+}): Promise<{ section: LectureSectionSpec; ttsModel?: string }> {
+  const {
+    lessonBoardId,
+    sectionIndex,
+    outlineItem,
+    bookTitle,
+    scope,
+    language,
+    voiceId,
+    preferredModel,
+    segments,
+  } = params;
+
+  const safeVoiceId = isValidWhiteboardVoice(voiceId) ? voiceId : DEFAULT_WHITEBOARD_VOICE;
+  const context = buildCanonicalSegmentContext(segments, outlineItem.pageAnchor);
+
+  const prompt = [
+    `You are a senior medical lecturer teaching Beat ${sectionIndex + 1}: "${outlineItem.title}" (phase: ${outlineItem.clinicalPhase}, anchor page: ${outlineItem.pageAnchor}) from "${bookTitle}".`,
+    formatLanguageDirective(language),
+    `Rules:`,
+    `1. Teach the clinical reasoning (why & how) like an active physician lecturer; NEVER read or paraphrase the textbook verbatim.`,
+    `2. Keep narrationScript concise (80 to 125 words, <= 55 seconds spoken).`,
+    `3. Provide boardOps using valid Ascleon ops ("title", "write", "bullets", "term", "flow", "compare", "cycle", "timeline", "formula", "data_chart").`,
+    `4. Include quizSpec if clinicalPhase is "recall_check" or helpful for active recall (2 to 4 options).`,
+    `5. Include at most 2 highYieldSuggestions strictly grounded in Gold Standards or exam-critical thresholds in the text.`,
+    `Source Material (pages ${scope.startPage}-${scope.endPage}):\n${context}`,
+  ].join("\n\n");
+
+  const { data } = await callStructuredJson<{
+    narrationScript: string;
+    explanationCard: { summary: string; bullets: string[]; katexFormulas?: string[] };
+    boardOps: BoardOp[];
+    quizSpec?: { question: string; options: string[]; correctIndex: number; rationale: string };
+    highYieldSuggestions: Array<{ pageNumber: number; quote: string; noteText: string }>;
+  }>({
+    prompt,
+    schema: SECTION_JSON_SCHEMA,
+    timeoutMs: 14_000,
+    validate: (raw: unknown) => {
+      const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+      if (!obj || typeof obj.narrationScript !== "string") {
+        throw new Error("Invalid section compiler output");
+      }
+
+      const cardParsed = ExplanationCardSpecSchema.safeParse(obj.explanationCard);
+      const explanationCard = cardParsed.success
+        ? cardParsed.data
+        : {
+            summary: obj.narrationScript.slice(0, 240),
+            bullets: [outlineItem.title],
+          };
+
+      const quizParsed = QuizCheckpointSpecSchema.safeParse(obj.quizSpec);
+      const quizSpec = quizParsed.success
+        ? {
+            ...quizParsed.data,
+            correctIndex: Math.min(
+              quizParsed.data.correctIndex,
+              Math.max(0, quizParsed.data.options.length - 1)
+            ),
+          }
+        : undefined;
+
+      const rawSuggestions = Array.isArray(obj.highYieldSuggestions)
+        ? obj.highYieldSuggestions
+        : [];
+      const highYieldSuggestions = rawSuggestions
+        .map((sRaw: unknown) => {
+          const s = sRaw && typeof sRaw === "object" ? (sRaw as Record<string, unknown>) : {};
+          const clampedPage = Math.max(
+            scope.startPage,
+            Math.min(scope.endPage, Number(s.pageNumber) || outlineItem.pageAnchor)
+          );
+          const parsed = HighYieldSuggestionSchema.safeParse({
+            pageNumber: clampedPage,
+            quote: s.quote,
+            noteText: s.noteText,
+          });
+          return parsed.success ? parsed.data : null;
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+        .slice(0, MAX_HIGH_YIELD_PER_SECTION);
+
+      return {
+        narrationScript: obj.narrationScript.trim().slice(0, 1200),
+        explanationCard,
+        boardOps: sanitizeBoardOps(obj.boardOps, outlineItem.title),
+        quizSpec,
+        highYieldSuggestions,
+      };
+    },
+  });
+
+  let audioUrl: string | undefined;
+  let audioDurationMs = Math.max(
+    6000,
+    Math.round((data.narrationScript.split(/\s+/).filter(Boolean).length / 2.3) * 1000)
+  );
+  let ttsModel: string | undefined;
+
+  try {
+    const audioResult = await synthesizeLessonSectionNarration({
+      lessonId: lessonBoardId,
+      sectionIndex,
+      narration: data.narrationScript,
+      language,
+      voiceId: safeVoiceId,
+      preferredModel,
+      strictPin: Boolean(preferredModel),
+    });
+    audioUrl = audioResult.audioUrl;
+    audioDurationMs = audioResult.audioDurationMs;
+    ttsModel = audioResult.model;
+  } catch (ttsErr) {
+    console.warn(
+      `[Lecturer] TTS synthesis failed for section ${sectionIndex}; falling back to virtual cadence:`,
+      ttsErr instanceof Error ? ttsErr.message : ttsErr
+    );
+  }
+
+  const section: LectureSectionSpec = {
+    sectionIndex,
+    title: outlineItem.title,
+    clinicalPhase: outlineItem.clinicalPhase,
+    pageAnchor: outlineItem.pageAnchor,
+    narrationScript: data.narrationScript,
+    explanationCard: data.explanationCard,
+    boardOps: data.boardOps,
+    quizSpec: data.quizSpec,
+    highYieldSuggestions: data.highYieldSuggestions,
+    audioUrl,
+    audioDurationMs,
+    cues: buildCuesFromNarration(sectionIndex, data.narrationScript, audioDurationMs),
+    status: "ready",
+  };
+
+  return { section, ttsModel };
+}
+
+const DETOUR_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    title: { type: "string" },
+    summary: { type: "string" },
+    boardOps: { type: "array", items: { type: "object" } },
+  },
+  required: ["title", "summary"],
+};
+
+export async function compileTextDetour(params: {
+  question: string;
+  beatTitle: string;
+  beatSummary: string;
+  pageText: string;
+  language: StudyLanguage;
+  parentSectionIndex: number;
+}): Promise<DetourNodeRecord> {
+  const { question, beatTitle, beatSummary, pageText, language, parentSectionIndex } = params;
+
+  const prompt = [
+    `A medical student interrupted the lecture during "${beatTitle}" (${beatSummary}) to ask: "${question}".`,
+    formatLanguageDirective(language),
+    `Give a crisp, clinically accurate answer with optional whiteboard ops (no raster images).`,
+    pageText ? `Reference Page Context:\n${pageText.slice(0, 2000)}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const { data } = await callStructuredJson<{
+    title: string;
+    summary: string;
+    boardOps?: BoardOp[];
+  }>({
+    prompt,
+    schema: DETOUR_JSON_SCHEMA,
+    timeoutMs: 10_000,
+    validate: (raw: unknown) => {
+      const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+      if (!obj || typeof obj.summary !== "string") {
+        throw new Error("Invalid detour output");
+      }
+      return {
+        title: String(obj.title || question).trim().slice(0, 120),
+        summary: obj.summary.trim().slice(0, 1500),
+        boardOps: Array.isArray(obj.boardOps) ? sanitizeBoardOps(obj.boardOps, question) : undefined,
+      };
+    },
+  });
+
+  return {
+    id: `detour-${parentSectionIndex}-${Date.now()}`,
+    parentSectionIndex,
+    question: question.trim(),
+    title: data.title,
+    summary: data.summary,
+    boardOps: data.boardOps,
+    createdAt: new Date().toISOString(),
+  };
+}

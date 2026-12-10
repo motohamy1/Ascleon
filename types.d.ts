@@ -44,6 +44,8 @@ export interface StudioSessionState {
   readerViewMode?: "original_pdf" | "reflow";
   fitMode?: "normal" | "fit-width" | "fit-page";
   zoomLevel?: number;
+  activeRightPanelTab?: "studio" | "lecturer";
+  activeLectureSessionId?: string;
 }
 
 export interface UserStudyProgressData {

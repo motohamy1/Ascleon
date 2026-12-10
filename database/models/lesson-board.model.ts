@@ -12,10 +12,13 @@ import { DEFAULT_WHITEBOARD_VOICE } from "@/lib/whiteboard/voices";
 
 export interface ILessonBoardDocument extends Document {
   clerkId?: string;
+  ownerClerkId?: string;
   bookId: string;
+  bookContentHash?: string;
   bookTitle: string;
   scopeHash: string;
   pipelineVersion: number;
+  mode: "whiteboard" | "lecturer";
   scope: WhiteboardScopePayload;
   language: StudyLanguage;
   pacing: WhiteboardPacing;
@@ -27,6 +30,8 @@ export interface ILessonBoardDocument extends Document {
   status: LessonStatus;
   voiceTracks: Record<string, LessonVoiceTrack>;
   activeVoiceId: string;
+  compileLeaseExpiresAt?: Date;
+  lastAccessedAt: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -34,10 +39,18 @@ export interface ILessonBoardDocument extends Document {
 const LessonBoardSchema = new Schema<ILessonBoardDocument>(
   {
     clerkId: { type: String, index: true },
+    ownerClerkId: { type: String, default: "", index: true },
     bookId: { type: String, required: true, index: true },
+    bookContentHash: { type: String, index: true },
     bookTitle: { type: String, required: true },
     scopeHash: { type: String, required: true, index: true },
     pipelineVersion: { type: Number, required: true, default: 1 },
+    mode: {
+      type: String,
+      enum: ["whiteboard", "lecturer"],
+      default: "whiteboard",
+      index: true,
+    },
     scope: { type: Schema.Types.Mixed, required: true },
     language: { type: String, enum: ["en", "ar", "mixed"], default: "en", index: true },
     pacing: { type: String, enum: ["auto", "concise", "deep"], default: "auto" },
@@ -53,6 +66,8 @@ const LessonBoardSchema = new Schema<ILessonBoardDocument>(
     },
     voiceTracks: { type: Schema.Types.Mixed, default: {} },
     activeVoiceId: { type: String, default: DEFAULT_WHITEBOARD_VOICE },
+    compileLeaseExpiresAt: { type: Date },
+    lastAccessedAt: { type: Date, default: Date.now, index: true },
   },
   {
     timestamps: true,
@@ -61,7 +76,7 @@ const LessonBoardSchema = new Schema<ILessonBoardDocument>(
 );
 
 LessonBoardSchema.index(
-  { bookId: 1, scopeHash: 1, language: 1, pacing: 1, pipelineVersion: 1 },
+  { bookId: 1, ownerClerkId: 1, scopeHash: 1, language: 1, pacing: 1, mode: 1, pipelineVersion: 1 },
   { unique: true }
 );
 

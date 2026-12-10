@@ -20,6 +20,7 @@
     "@types/three": "^0.187.0",
     "@vapi-ai/web": "^2.7.1",
     "@vercel/blob": "^2.3.1",
+    "@xyflow/react": "^13.0.3",
     "class-variance-authority": "^0.7.1",
     "cloudinary": "^2.11.0",
     "clsx": "^2.1.1",

@@ -18,6 +18,8 @@ export interface IStudyProgressDocument extends Document {
   readerViewMode?: "original_pdf" | "reflow";
   fitMode?: string;
   zoomLevel?: number;
+  activeRightPanelTab?: "studio" | "lecturer";
+  activeLectureSessionId?: Schema.Types.ObjectId;
   studioState?: any;
   lastStudiedAt: Date;
   createdAt: Date;
@@ -59,6 +61,12 @@ const StudyProgressSchema = new Schema(
     },
     fitMode: { type: String, default: "fit-width" },
     zoomLevel: { type: Number, default: 100 },
+    activeRightPanelTab: {
+      type: String,
+      enum: ["studio", "lecturer"],
+      default: "studio",
+    },
+    activeLectureSessionId: { type: Schema.Types.ObjectId, ref: "LectureSession" },
     studioState: { type: Schema.Types.Mixed },
     lastStudiedAt: { type: Date, default: Date.now },
   },

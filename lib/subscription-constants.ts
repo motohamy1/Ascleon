@@ -61,6 +61,8 @@ export const AI_CREDIT_COSTS = {
   WHITEBOARD_VIDEO: 6,
   WHITEBOARD_BEAT_GENERATE: 2,
   BOOK_INGEST: 2,
+  LECTURER_SESSION: 4,
+  LECTURER_SECTION: 1,
 } as const;
 
 export type CreditFeature =
@@ -72,7 +74,9 @@ export type CreditFeature =
   | "whiteboard_audio"
   | "whiteboard_video"
   | "whiteboard_beat"
-  | "book_ingest";
+  | "book_ingest"
+  | "lecturer_session"
+  | "lecturer_section";
 
 export interface DynamicCreditCostInput {
   feature: CreditFeature;
@@ -86,6 +90,7 @@ export interface DynamicCreditCostInput {
   needsVector?: boolean;
   needsAudio?: boolean;
   totalPages?: number;
+  planMaxCredits?: number;
 }
 
 export interface DynamicCreditBreakdown {
@@ -230,6 +235,29 @@ export function calculateDynamicCreditCost(
       base = AI_CREDIT_COSTS.BOOK_INGEST;
       scopeSurcharge =
         pages > 20 ? Math.min(8, Math.floor((pages - 1) / 30)) : 0;
+      break;
+    }
+
+    case "lecturer_session": {
+      base = AI_CREDIT_COSTS.LECTURER_SESSION;
+      const rawSurcharge = Math.ceil(pageSpan / 5);
+      if (
+        typeof input.planMaxCredits === "number" &&
+        Number.isFinite(input.planMaxCredits) &&
+        input.planMaxCredits > 0
+      ) {
+        const cap = Math.max(base, Math.floor(input.planMaxCredits * 0.15));
+        scopeSurcharge = Math.max(0, Math.min(rawSurcharge, cap - base));
+      } else {
+        scopeSurcharge = rawSurcharge;
+      }
+      refreshSurcharge = input.forceRefresh ? 1 : 0;
+      break;
+    }
+
+    case "lecturer_section": {
+      base = AI_CREDIT_COSTS.LECTURER_SECTION;
+      refreshSurcharge = input.forceRefresh ? 1 : 0;
       break;
     }
   }

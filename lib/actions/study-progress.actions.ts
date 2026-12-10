@@ -58,6 +58,12 @@ export async function saveUserStudyProgress(data: UserStudyProgressData) {
       if (studioState.readerViewMode) updatePayload.readerViewMode = studioState.readerViewMode;
       if (studioState.fitMode) updatePayload.fitMode = studioState.fitMode;
       if (studioState.zoomLevel) updatePayload.zoomLevel = studioState.zoomLevel;
+      if (studioState.activeRightPanelTab) {
+        updatePayload.activeRightPanelTab = studioState.activeRightPanelTab;
+      }
+      if (studioState.activeLectureSessionId !== undefined) {
+        updatePayload.activeLectureSessionId = studioState.activeLectureSessionId || null;
+      }
       updatePayload.studioState = studioState;
     }
 
@@ -117,6 +123,11 @@ function formatStudyProgressDoc(doc: any): UserStudyProgressData {
       readerViewMode: doc.readerViewMode || rawStudio.readerViewMode || "original_pdf",
       fitMode: doc.fitMode || rawStudio.fitMode || "fit-width",
       zoomLevel: doc.zoomLevel || rawStudio.zoomLevel || 100,
+      activeRightPanelTab:
+        doc.activeRightPanelTab || rawStudio.activeRightPanelTab || "studio",
+      activeLectureSessionId: doc.activeLectureSessionId
+        ? String(doc.activeLectureSessionId)
+        : rawStudio.activeLectureSessionId,
     },
   };
 }
