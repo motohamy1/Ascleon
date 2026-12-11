@@ -75,6 +75,7 @@ export interface FlowNodeSpec {
 export interface FlowEdgeSpec {
   id: string;
   source: string;
+  sourceHandle?: string;
   target: string;
   animated?: boolean;
   style?: Record<string, unknown>;
@@ -134,6 +135,7 @@ export function buildLecturerFlowGraph(params: {
       edges.push({
         id: `edge-wb-${i}`,
         source: mainId,
+        sourceHandle: "bottom",
         target: wbId,
       });
 
@@ -152,6 +154,7 @@ export function buildLecturerFlowGraph(params: {
         edges.push({
           id: `edge-fig-${i}`,
           source: mainId,
+          sourceHandle: "top",
           target: figId,
         });
       }
@@ -171,6 +174,7 @@ export function buildLecturerFlowGraph(params: {
         edges.push({
           id: `edge-quiz-${i}`,
           source: mainId,
+          sourceHandle: "bottom",
           target: quizId,
         });
       }
@@ -194,6 +198,7 @@ export function buildLecturerFlowGraph(params: {
     edges.push({
       id: `edge-detour-${detour.id}`,
       source: `beat-${detour.parentSectionIndex}`,
+      sourceHandle: "bottom",
       target: detour.id,
       animated: true,
       style: { strokeDasharray: "6 4" },
@@ -225,6 +230,7 @@ export function buildLecturerFlowGraph(params: {
     edges.push({
       id: `edge-note-${ann._id}`,
       source: `beat-${parentIdx}`,
+      sourceHandle: "top",
       target: `note-${ann._id}`,
       style: { strokeDasharray: "3 3" },
     });

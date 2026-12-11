@@ -35,6 +35,9 @@ export function TopicScopeGate({
     );
   }, [candidates, currentPage]);
 
+  const [selectedTopicTitle, setSelectedTopicTitle] = useState<string | undefined>(
+    () => detectedTopic?.title
+  );
   const [startPage, setStartPage] = useState<number>(() =>
     detectedTopic ? detectedTopic.startPage : Math.max(1, currentPage)
   );
@@ -52,7 +55,7 @@ export function TopicScopeGate({
   }).total;
 
   return (
-    <div className="flex h-full items-center justify-center p-6">
+    <div className="study-dotted-canvas flex h-full items-center justify-center overflow-y-auto p-6">
       <div className="w-full max-w-md rounded-3xl border-2 border-[var(--study-border-strong)] bg-[var(--study-surface-solid)] p-6 text-[var(--study-text)] shadow-[var(--study-shadow-lg)]">
         <div className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[color:var(--orange)]">
           <Sparkles className="size-4" />
@@ -60,13 +63,47 @@ export function TopicScopeGate({
         </div>
 
         <h2 className="mb-1 text-lg font-bold leading-snug">
-          {detectedTopic?.title || bookTitle}
+          {selectedTopicTitle || detectedTopic?.title || bookTitle}
         </h2>
         <p className="mb-4 text-xs leading-relaxed text-[var(--study-text-soft)]">
           Compiles a scoped clinical lecture (beats, interactive whiteboard,
           recall checks) grounded in your source pages. Free plan includes 1
           unrestricted topic trial.
         </p>
+
+        {candidates.length > 0 && (
+          <div className="mb-4">
+            <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--study-text-muted)]">
+              Detected Topics & Chapters
+            </div>
+            <div className="flex max-h-[112px] flex-wrap gap-1.5 overflow-y-auto pr-1">
+              {candidates.slice(0, 16).map((c, idx) => {
+                const isSelected =
+                  selectedTopicTitle === c.title &&
+                  startPage === c.startPage &&
+                  endPage === Math.min(totalPages, c.endPage);
+                return (
+                  <button
+                    key={`${c.title}-${idx}`}
+                    type="button"
+                    onClick={() => {
+                      setSelectedTopicTitle(c.title);
+                      setStartPage(c.startPage);
+                      setEndPage(Math.min(totalPages, c.endPage));
+                    }}
+                    className={`cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      isSelected
+                        ? "border-[color:var(--orange)] bg-[color:var(--orange)]/15 text-[color:var(--orange)]"
+                        : "border-[var(--study-border)] bg-[var(--study-surface-muted)] text-[var(--study-text-soft)] hover:border-[var(--study-border-strong)]"
+                    }`}
+                  >
+                    {c.title} (p.{c.startPage}-{Math.min(totalPages, c.endPage)})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="mb-4 space-y-3 rounded-2xl border border-[var(--study-border)] bg-[var(--study-surface-muted)] p-3.5 text-xs">
           <div className="flex items-center justify-between">
@@ -91,6 +128,7 @@ export function TopicScopeGate({
                 value={startPage}
                 onChange={(e) => {
                   const val = Math.max(1, Math.min(totalPages, Number(e.target.value) || 1));
+                  setSelectedTopicTitle(undefined);
                   setStartPage(val);
                   if (endPage < val) setEndPage(val);
                 }}
@@ -111,6 +149,7 @@ export function TopicScopeGate({
                     startPage,
                     Math.min(totalPages, startPage + 24, Number(e.target.value) || startPage)
                   );
+                  setSelectedTopicTitle(undefined);
                   setEndPage(val);
                 }}
                 className="rounded-xl border border-[var(--study-border)] bg-[var(--study-surface-solid)] px-2.5 py-1.5 text-xs font-semibold outline-none focus:border-[color:var(--orange)]"
@@ -124,8 +163,11 @@ export function TopicScopeGate({
           disabled={isBootstrapping}
           onClick={() =>
             onStart({
-              type: detectedTopic ? "topic" : "range",
-              topicTitle: detectedTopic?.title || `${bookTitle} (pp. ${startPage}-${effectiveEnd})`,
+              type: selectedTopicTitle || detectedTopic ? "topic" : "range",
+              topicTitle:
+                selectedTopicTitle ||
+                detectedTopic?.title ||
+                `${bookTitle} (pp. ${startPage}-${effectiveEnd})`,
               startPage,
               endPage: effectiveEnd,
             })

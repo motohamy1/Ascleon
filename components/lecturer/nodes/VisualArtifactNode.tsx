@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { Handle, Position } from "@xyflow/react";
 import { Image as ImageIcon } from "lucide-react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import type { LectureSectionSpec } from "@/types/lecturer";
@@ -37,6 +38,7 @@ export function VisualArtifactNode({ data }: VisualArtifactNodeProps) {
 
   return (
     <div className="w-[260px] rounded-2xl border-2 border-[var(--study-border-strong)] bg-[var(--study-surface-solid)] p-3 shadow-[var(--study-shadow)]">
+      <Handle type="target" position={Position.Bottom} className="!opacity-0" />
       <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold text-[var(--study-text)]">
         <ImageIcon className="size-3.5 text-[color:var(--orange)]" />
         <span>
@@ -47,7 +49,7 @@ export function VisualArtifactNode({ data }: VisualArtifactNodeProps) {
         <img
           src={cropUrl}
           alt={`Figure from page ${figureRef?.pageNumber}`}
-          className="nodrag max-h-[180px] w-full rounded-lg border border-[var(--study-border)] object-contain bg-white"
+          className="nodrag max-h-[180px] w-full rounded-lg border border-[var(--study-border)] bg-[var(--study-surface-muted)] object-contain"
         />
       ) : (
         <div className="flex h-[120px] items-center justify-center rounded-lg border border-dashed border-[var(--study-border)] text-[11px] text-[var(--study-text-muted)]">

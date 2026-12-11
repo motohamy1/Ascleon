@@ -1578,3 +1578,30 @@ button[data-variant='unstyled'] *,
     background: var(--study-scrollbar-hover);
   }
 }
+
+.lecturer-react-flow {
+  --xy-background-color: var(--study-canvas-bg);
+  --xy-background-pattern-dots-color-default: var(--study-canvas-dot);
+  --xy-controls-button-background-color: var(--study-surface-solid);
+  --xy-controls-button-background-color-hover: var(--study-glass-hover);
+  --xy-controls-button-color: var(--study-text);
+  --xy-controls-button-border-color: var(--study-border-strong);
+  --xy-minimap-background-color: var(--study-surface-solid);
+  --xy-edge-stroke-default: var(--study-border-strong);
+  background-color: var(--study-canvas-bg) !important;
+  color: var(--study-text);
+}
+
+.lecturer-react-flow .react-flow__controls {
+  border: 1px solid var(--study-border-strong);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: var(--study-shadow);
+}
+
+.lecturer-react-flow .react-flow__minimap {
+  border: 1px solid var(--study-border-strong);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: var(--study-shadow);
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { Handle, Position } from "@xyflow/react";
 import { Bot, StickyNote, Undo2 } from "lucide-react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import type { StudyAnnotationRecord } from "@/types/lecturer";
@@ -18,6 +19,7 @@ export function NoteNode({ data }: NoteNodeProps) {
 
   return (
     <div className="nodrag nowheel w-[230px] rounded-2xl border-2 border-amber-400/60 bg-amber-50/95 p-3 text-zinc-900 shadow-md dark:bg-amber-950/80 dark:text-amber-50">
+      <Handle type="target" position={Position.Bottom} className="!opacity-0" />
       <div className="mb-1.5 flex items-center justify-between gap-1">
         <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">
           {isAi ? <Bot className="size-3" /> : <StickyNote className="size-3" />}

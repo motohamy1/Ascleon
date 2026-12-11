@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
+  BackgroundVariant,
   Controls,
   MiniMap,
   ReactFlow,
@@ -13,7 +14,7 @@ import {
   type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { ArrowRight, Compass, Eraser, Highlighter, Pen, Send, Undo2, X } from "lucide-react";
+import { ArrowRight, Compass, Eraser, Highlighter, Pen, Send, Undo2, Volume2, X } from "lucide-react";
 import Link from "next/link";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import {
@@ -90,11 +91,15 @@ function LecturerCanvasInner({
   const activeFraction = useMemo(() => {
     const idx = lecturer.audioEngine.activeSectionIndex;
     const sec = lecturer.sections[idx];
+    if (!lecturer.audioEngine.isPlaying && lecturer.audioEngine.sectionElapsedMs === 0) {
+      return 1;
+    }
     const dur = Math.max(1, sec?.audioDurationMs || 10_000);
-    return Math.min(1, Math.max(0.05, lecturer.audioEngine.sectionElapsedMs / dur));
+    return Math.min(1, Math.max(0.08, lecturer.audioEngine.sectionElapsedMs / dur));
   }, [
     lecturer.audioEngine.activeSectionIndex,
     lecturer.audioEngine.sectionElapsedMs,
+    lecturer.audioEngine.isPlaying,
     lecturer.sections,
   ]);
 
@@ -154,12 +159,14 @@ function LecturerCanvasInner({
 
   // Automatic viewport tracking when Follow Lecturer is active
   useEffect(() => {
-    if (!lecturer.isFollowing || lecturer.phase !== "playing") return;
+    if (!lecturer.isFollowing || lecturer.outline.length === 0) return;
+    if (lecturer.phase !== "playing" && lecturer.phase !== "bootstrapping") return;
     const targetX = lecturer.audioEngine.activeSectionIndex * 460 + 210;
-    void setCenter(targetX, 170, { zoom: 0.85, duration: 450 });
+    void setCenter(targetX, 175, { zoom: 0.78, duration: 450 });
   }, [
     lecturer.isFollowing,
     lecturer.phase,
+    lecturer.outline.length,
     lecturer.audioEngine.activeSectionIndex,
     setCenter,
   ]);
@@ -167,7 +174,7 @@ function LecturerCanvasInner({
   const handleJumpBack = useCallback(() => {
     lecturer.setIsFollowing(true);
     const targetX = lecturer.audioEngine.activeSectionIndex * 460 + 210;
-    void setCenter(targetX, 170, { zoom: 0.85, duration: 450 });
+    void setCenter(targetX, 175, { zoom: 0.78, duration: 450 });
   }, [lecturer, setCenter]);
 
   const focusSection =
@@ -239,12 +246,28 @@ function LecturerCanvasInner({
   }
 
   return (
-    <div className="relative h-full w-full overflow-hidden">
+    <div
+      className="relative h-full w-full overflow-hidden"
+      style={{ backgroundColor: "var(--study-canvas-bg)", color: "var(--study-text)" }}
+    >
       {lecturer.phase === "bootstrapping" && (
         <div className="pointer-events-none absolute inset-x-0 top-3 z-30 flex justify-center">
           <div className="rounded-full border border-[var(--study-border-strong)] bg-[var(--study-surface-solid)] px-4 py-1.5 text-xs font-bold shadow-[var(--study-shadow)]">
             Preparing Beat 1 & voice...
           </div>
+        </div>
+      )}
+
+      {lecturer.phase === "playing" && lecturer.audioEngine.needsAudioUnlock && (
+        <div className="pointer-events-auto absolute inset-x-0 top-3 z-30 flex justify-center">
+          <button
+            type="button"
+            onClick={() => lecturer.audioEngine.togglePlay()}
+            className="flex cursor-pointer items-center gap-2 rounded-full border-2 border-[color:var(--orange)] bg-[var(--study-surface-solid)] px-4 py-1.5 text-xs font-bold text-[var(--study-text)] shadow-[var(--study-shadow-lg)] hover:bg-[color:var(--orange)]/15"
+          >
+            <Volume2 className="size-3.5 text-[color:var(--orange)]" />
+            <span>Tap to enable Lecturer voice</span>
+          </button>
         </div>
       )}
 
@@ -260,11 +283,12 @@ function LecturerCanvasInner({
       )}
 
       <ReactFlow
+        className="lecturer-react-flow"
+        style={{ width: "100%", height: "100%", backgroundColor: "var(--study-canvas-bg)" }}
         nodes={graph.nodes as unknown as Node[]}
         edges={graph.edges as unknown as Edge[]}
         nodeTypes={NODE_TYPES}
         defaultViewport={lecturerViewport}
-        onlyRenderVisibleElements
         minZoom={0.25}
         maxZoom={1.75}
         onMoveStart={() => {
@@ -274,9 +298,21 @@ function LecturerCanvasInner({
           lecturer.updateViewport(vp);
         }}
       >
-        <Background gap={24} size={1} />
+        <Background
+          variant={BackgroundVariant.Dots}
+          gap={22}
+          size={1.3}
+          color="var(--study-canvas-dot)"
+          bgColor="var(--study-canvas-bg)"
+        />
         <Controls showInteractive={false} />
-        <MiniMap pannable zoomable />
+        <MiniMap
+          pannable
+          zoomable
+          bgColor="var(--study-surface-solid)"
+          maskColor="var(--study-surface-muted)"
+          nodeColor="var(--study-border-strong)"
+        />
       </ReactFlow>
 
       {lecturer.isTextDetourOpen && (
@@ -399,7 +435,7 @@ function LecturerCanvasInner({
               </button>
             </div>
           </div>
-          <div className="flex-1 overflow-hidden rounded-2xl border-2 border-[var(--study-border-strong)] bg-white">
+          <div className="flex-1 overflow-hidden rounded-2xl border-2 border-[var(--study-border-strong)] bg-[var(--study-surface-solid)]">
             <HandwrittenBoardSurface
               ref={focusSurfaceRef}
               layout={focusLayout}

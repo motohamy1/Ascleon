@@ -1,7 +1,9 @@
 "use client";
 
-import React from "react";
-import { BookmarkPlus, Check, FileText, AlertTriangle } from "lucide-react";
+import React, { useState } from "react";
+import { Handle, Position } from "@xyflow/react";
+import katex from "katex";
+import { BookmarkPlus, Check, ChevronDown, ChevronUp, FileText, AlertTriangle, Volume2 } from "lucide-react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import { BiDiText } from "@/components/ui/BiDiText";
 import type { LectureOutlineItem, LectureSectionSpec } from "@/types/lecturer";
@@ -22,6 +24,7 @@ interface ExplanationCardNodeProps {
 export function ExplanationCardNode({ data }: ExplanationCardNodeProps) {
   const { onNavigateToPage, addAnnotation, weakTopics } = useStudyWorkspace();
   const [pinnedSet, setPinnedSet] = React.useState<Set<number>>(new Set());
+  const [showScript, setShowScript] = useState(false);
 
   const { outlineItem, section, isActive, allowAiAnnotations, sessionId } = data;
   const matchedWeak = weakTopics.find(
@@ -38,6 +41,10 @@ export function ExplanationCardNode({ data }: ExplanationCardNodeProps) {
           : "border-[var(--study-border-strong)] opacity-90"
       }`}
     >
+      <Handle type="target" position={Position.Left} className="!h-2.5 !w-2.5 !border-0 !bg-[color:var(--orange)]" />
+      <Handle type="source" position={Position.Right} className="!h-2.5 !w-2.5 !border-0 !bg-[color:var(--orange)]" />
+      <Handle type="source" position={Position.Bottom} id="bottom" className="!opacity-0" />
+      <Handle type="source" position={Position.Top} id="top" className="!opacity-0" />
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="rounded-full bg-[color:var(--orange)]/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[color:var(--orange)]">
           Beat {outlineItem.sectionIndex + 1} · {outlineItem.clinicalPhase.replace("_", " ")}
@@ -72,7 +79,7 @@ export function ExplanationCardNode({ data }: ExplanationCardNodeProps) {
           <div className="h-3 w-3/5 animate-pulse rounded bg-[var(--study-surface-muted)]" />
         </div>
       ) : (
-        <div className="nodrag nowheel max-h-[210px] space-y-2 overflow-y-auto pr-1 text-xs leading-relaxed">
+        <div className="nodrag nowheel max-h-[300px] space-y-2.5 overflow-y-auto pr-1 text-xs leading-relaxed">
           <p className="font-medium text-[var(--study-text)]">
             <BiDiText text={section.explanationCard.summary} />
           </p>
@@ -84,6 +91,46 @@ export function ExplanationCardNode({ data }: ExplanationCardNodeProps) {
                 </li>
               ))}
             </ul>
+          )}
+
+          {section.explanationCard.katexFormulas &&
+            section.explanationCard.katexFormulas.length > 0 && (
+              <div className="space-y-1.5 rounded-xl border border-[var(--study-border)] bg-[var(--study-surface-muted)] p-2">
+                {section.explanationCard.katexFormulas.map((tex, idx) => {
+                  const html = katex.renderToString(tex, {
+                    throwOnError: false,
+                    displayMode: false,
+                  });
+                  return (
+                    <div
+                      key={idx}
+                      className="overflow-x-auto text-center text-xs"
+                      dangerouslySetInnerHTML={{ __html: html }}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
+          {section.narrationScript && (
+            <div className="rounded-xl border border-[var(--study-border)] bg-[var(--study-surface-muted)]/60 px-2.5 py-1.5">
+              <button
+                type="button"
+                onClick={() => setShowScript((prev) => !prev)}
+                className="flex w-full cursor-pointer items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[var(--study-text-muted)] hover:text-[var(--study-text)]"
+              >
+                <span className="flex items-center gap-1">
+                  <Volume2 className="size-3 text-[color:var(--orange)]" />
+                  <span>Lecturer Script</span>
+                </span>
+                {showScript ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
+              </button>
+              {showScript && (
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--study-text-soft)]">
+                  <BiDiText text={section.narrationScript} />
+                </p>
+              )}
+            </div>
           )}
 
           {!allowAiAnnotations &&

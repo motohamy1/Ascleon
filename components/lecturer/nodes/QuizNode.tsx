@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { Handle, Position } from "@xyflow/react";
 import { CheckCircle2, HelpCircle, XCircle } from "lucide-react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import { BiDiText } from "@/components/ui/BiDiText";
@@ -40,6 +41,7 @@ export function QuizNode({ data }: QuizNodeProps) {
 
   return (
     <div className="nodrag nowheel w-[320px] rounded-2xl border-2 border-[var(--study-border-strong)] bg-[var(--study-surface-solid)] p-3.5 text-[var(--study-text)] shadow-[var(--study-shadow)]">
+      <Handle type="target" position={Position.Top} className="!opacity-0" />
       <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[color:var(--orange)]">
         <HelpCircle className="size-3.5" />
         <span>Recall Checkpoint</span>

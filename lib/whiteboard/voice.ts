@@ -82,6 +82,69 @@ export async function synthesizeBeatNarration(params: {
   };
 }
 
+export function normalizeNarrationForSpeech(raw: string): string {
+  return raw
+    .replace(/[*_`#]+/g, "")
+    .replace(/\s*->\s*/g, ", leading to ")
+    .replace(/\s*>=\s*/g, " greater than or equal to ")
+    .replace(/\s*<=\s*/g, " less than or equal to ")
+    .replace(/\s*>\s*/g, " greater than ")
+    .replace(/\s*<\s*/g, " less than ")
+    .replace(/\bmg\/dL\b/gi, "milligrams per deciliter")
+    .replace(/\bmmol\/L\b/gi, "millimoles per liter")
+    .replace(/\bmEq\/L\b/gi, "milliequivalents per liter")
+    .replace(/\bmmHg\b/gi, "millimeters of mercury")
+    .replace(/\bHbA1c\b/g, "hemoglobin A 1 C")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const OPENAI_VOICE_MAP: Record<string, string> = {
+  Puck: "ash",
+  Charon: "onyx",
+  Iapetus: "echo",
+  Sadaltager: "sage",
+  Kore: "coral",
+  Aoede: "nova",
+  Sulafat: "shimmer",
+  Zephyr: "alloy",
+};
+
+async function tryOpenAiExpressiveTts(params: {
+  text: string;
+  style: string;
+  voiceId: string;
+}): Promise<{ buffer: Buffer; model: string } | null> {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) return null;
+
+  const voice = OPENAI_VOICE_MAP[params.voiceId] || "coral";
+  try {
+    const resp = await fetch("https://api.openai.com/v1/audio/speech", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: "gpt-4o-mini-tts",
+        voice,
+        input: params.text,
+        instructions: `Speak as a ${params.style}. Use natural human breathing, warm emphasis on key clinical concepts, and zero robotic cadence.`,
+        response_format: "wav",
+      }),
+      signal: AbortSignal.timeout(24_000),
+    });
+    if (!resp.ok) return null;
+    const arrayBuf = await resp.arrayBuffer();
+    const buffer = Buffer.from(arrayBuf);
+    if (buffer.length <= 44) return null;
+    return { buffer, model: "gpt-4o-mini-tts" };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Synthesizes one full section's narration in a single natural TTS call,
  * enforcing a pinned model and consistent teaching style across all sections.
@@ -108,14 +171,34 @@ export async function synthesizeLessonSectionNarration(params: {
   } = params;
   const safeVoice = isValidWhiteboardVoice(voiceId) ? voiceId : DEFAULT_WHITEBOARD_VOICE;
   const resolvedStyle = style?.trim() || getLessonTeachingStyle(language);
+  const spokenText = normalizeNarrationForSpeech(narration);
 
-  const { buffer: wavBuffer, model } = await callGeminiTtsAudioWithMeta({
-    text: narration,
-    style: resolvedStyle,
-    voiceId: safeVoice,
-    preferredModel,
-    strictPin,
-  });
+  let wavBuffer: Buffer;
+  let model: string;
+
+  const openAiAttempt =
+    !preferredModel || preferredModel === "gpt-4o-mini-tts"
+      ? await tryOpenAiExpressiveTts({
+          text: spokenText,
+          style: resolvedStyle,
+          voiceId: safeVoice,
+        })
+      : null;
+
+  if (openAiAttempt) {
+    wavBuffer = openAiAttempt.buffer;
+    model = openAiAttempt.model;
+  } else {
+    const geminiResult = await callGeminiTtsAudioWithMeta({
+      text: spokenText,
+      style: resolvedStyle,
+      voiceId: safeVoice,
+      preferredModel: preferredModel === "gpt-4o-mini-tts" ? undefined : preferredModel,
+      strictPin: preferredModel === "gpt-4o-mini-tts" ? false : strictPin,
+    });
+    wavBuffer = geminiResult.buffer;
+    model = geminiResult.model;
+  }
   const audioDurationMs = parseWavDurationMs(wavBuffer);
 
   const uploaded = await uploadWhiteboardAsset(

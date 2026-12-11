@@ -167,11 +167,10 @@ export async function POST(req: NextRequest) {
     }).lean();
 
     const isCached = Boolean(
-      existingSession ||
-        (existingBoard &&
-          Array.isArray(existingBoard.sections) &&
-          existingBoard.sections.length > 0 &&
-          (existingBoard.sections[0] as unknown as { status?: string } | undefined)?.status === "ready")
+      existingBoard &&
+        Array.isArray(existingBoard.sections) &&
+        existingBoard.sections.length > 0 &&
+        (existingBoard.sections[0] as unknown as { status?: string } | undefined)?.status === "ready"
     );
 
     const access = await checkAndClaimLecturerAccess({
@@ -318,6 +317,9 @@ export async function POST(req: NextRequest) {
 
     let sessionDoc: InstanceType<typeof LectureSession>;
     try {
+      if (existingSession && !existingBoard) {
+        await LectureSession.deleteOne({ _id: existingSession._id }).catch(() => {});
+      }
       sessionDoc = await LectureSession.create({
         clerkId: userId,
         bookId: book._id,

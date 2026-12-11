@@ -3115,9 +3115,9 @@ export default function LivingReader({
             {activeRightPanelTab === "lecturer" && lecturerAccess.allowed ? (
               <div className="relative flex flex-1 min-h-0 flex-col">
                 {lecturerAccess.mode === "admin-preview" && (
-                  <div className="mx-4 sm:mx-6 mb-1.5 flex shrink-0 items-center justify-between rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1 text-[11px] font-bold text-amber-300">
+                  <div className="mx-4 sm:mx-6 mb-1.5 flex shrink-0 items-center justify-between rounded-xl border border-[var(--study-amber-border)] bg-[var(--study-amber-bg)] px-3 py-1 text-[11px] font-bold text-[var(--study-amber-text)]">
                     <span>Admin Preview · Hidden from public users</span>
-                    <span className="rounded-full border border-amber-500/40 px-2 py-0.5 text-[10px] uppercase tracking-wider">
+                    <span className="rounded-full border border-[var(--study-amber-border)] px-2 py-0.5 text-[10px] uppercase tracking-wider">
                       Locked in Production
                     </span>
                   </div>
@@ -3125,6 +3125,7 @@ export default function LivingReader({
                 <div className="relative flex-1 min-h-0">
                   <LecturerCanvasShell
                     language={studyLanguage}
+                    voiceId={liveVoiceName}
                     blueprint={liveBlueprint}
                     requestedExternalScope={requestedLecturerScope}
                     onActiveScopeChange={setLecturerActiveScope}

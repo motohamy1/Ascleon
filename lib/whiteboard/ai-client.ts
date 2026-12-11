@@ -495,7 +495,9 @@ async function requestGeminiTtsModel(params: {
   const payload = (await resp.json().catch(() => ({}))) as InteractionRestResponse;
   if (!resp.ok) {
     const msg = payload?.error?.message || `HTTP ${resp.status}`;
-    if (resp.status === 503 || resp.status === 500) {
+    if (resp.status === 404 || resp.status === 400) {
+      markCooldown(`tts:${model}`, DAILY_QUOTA_COOLDOWN_MS);
+    } else if (resp.status === 503 || resp.status === 500 || resp.status === 429) {
       markCooldown(`tts:${model}`, 35_000);
     }
     throw new Error(`HTTP ${resp.status}: ${msg}`);

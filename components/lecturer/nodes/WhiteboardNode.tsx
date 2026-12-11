@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo } from "react";
+import { Handle, Position } from "@xyflow/react";
 import { Maximize2, PenTool } from "lucide-react";
 import { HandwrittenBoardSurface } from "@/components/board/HandwrittenBoardSurface";
 import { layoutBoardOps } from "@/lib/board/ops-layout";
@@ -46,6 +47,7 @@ export function WhiteboardNode({ data }: WhiteboardNodeProps) {
           : "border-[var(--study-border-strong)]"
       }`}
     >
+      <Handle type="target" position={Position.Top} className="!opacity-0" />
       <div className="mb-1.5 flex items-center justify-between px-1">
         <span className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--study-text)]">
           <PenTool className="size-3.5 text-[color:var(--orange)]" />
@@ -63,7 +65,7 @@ export function WhiteboardNode({ data }: WhiteboardNodeProps) {
         )}
       </div>
 
-      <div className="nodrag nowheel h-[210px] w-full overflow-hidden rounded-xl border border-[var(--study-border)] bg-white">
+      <div className="nodrag nowheel aspect-video w-full overflow-hidden rounded-xl border border-[var(--study-border)] bg-[#FCFBF8]">
         <HandwrittenBoardSurface
           layout={layout}
           fraction={isActive ? fraction : 1}

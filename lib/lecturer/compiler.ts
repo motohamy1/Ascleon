@@ -18,7 +18,7 @@ import {
   type LectureSectionSpec,
 } from "@/types/lecturer";
 
-export const LECTURER_PIPELINE_VERSION = 1;
+export const LECTURER_PIPELINE_VERSION = 2;
 export const MAX_DETOURS_PER_SESSION = 10;
 export const MAX_HIGH_YIELD_PER_SECTION = 2;
 export const MAX_LECTURER_PAGE_SPAN = 25;
@@ -238,7 +238,7 @@ export async function compileLectureOutline(params: {
   }>({
     prompt,
     schema: OUTLINE_JSON_SCHEMA,
-    timeoutMs: 14_000,
+    timeoutMs: 25_000,
     validate: (raw: unknown) => {
       const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
       if (!obj || !Array.isArray(obj.outline) || obj.outline.length === 0) {
@@ -289,7 +289,107 @@ const SECTION_JSON_SCHEMA = {
     },
     boardOps: {
       type: "array",
-      items: { type: "object" },
+      items: {
+        type: "object",
+        properties: {
+          t: {
+            type: "string",
+            enum: [
+              "title",
+              "write",
+              "bullets",
+              "term",
+              "flow",
+              "compare",
+              "cycle",
+              "timeline",
+              "formula",
+              "data_chart",
+            ],
+          },
+          text: { type: "string" },
+          subtitle: { type: "string" },
+          heading: { type: "string" },
+          items: { type: "array", items: { type: "string" } },
+          term: { type: "string" },
+          definition: { type: "string" },
+          steps: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                label: { type: "string" },
+                sub: { type: "string" },
+                tone: { type: "string", enum: ["neutral", "normal", "pathology"] },
+              },
+              required: ["label"],
+            },
+          },
+          leftTitle: { type: "string" },
+          rightTitle: { type: "string" },
+          rows: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                left: { type: "string" },
+                right: { type: "string" },
+              },
+              required: ["left", "right"],
+            },
+          },
+          nodes: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                label: { type: "string" },
+                tone: { type: "string", enum: ["neutral", "normal", "pathology"] },
+              },
+              required: ["label"],
+            },
+          },
+          events: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                time: { type: "string" },
+                label: { type: "string" },
+              },
+              required: ["time", "label"],
+            },
+          },
+          tex: { type: "string" },
+          label: { type: "string" },
+          title: { type: "string" },
+          chartType: { type: "string", enum: ["bar", "line"] },
+          yUnit: { type: "string" },
+          series: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                points: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      x: { type: "string" },
+                      y: { type: "number" },
+                    },
+                    required: ["x", "y"],
+                  },
+                },
+              },
+              required: ["name", "points"],
+            },
+          },
+          tone: { type: "string", enum: ["neutral", "normal", "pathology"] },
+        },
+        required: ["t"],
+      },
     },
     quizSpec: {
       type: "object",
@@ -317,30 +417,82 @@ const SECTION_JSON_SCHEMA = {
   required: ["narrationScript", "explanationCard", "boardOps"],
 };
 
-function sanitizeBoardOps(rawOps: unknown, fallbackTitle: string): BoardOp[] {
-  const allowed = new Set([
-    "title",
-    "write",
-    "bullets",
-    "term",
-    "flow",
-    "compare",
-    "cycle",
-    "timeline",
-    "formula",
-    "data_chart",
-  ]);
+function sanitizeBoardOps(
+  rawOps: unknown,
+  fallbackTitle: string,
+  fallbackBullets: string[] = []
+): BoardOp[] {
   const valid: BoardOp[] = [];
   if (Array.isArray(rawOps)) {
     for (const op of rawOps) {
       const rec = op && typeof op === "object" ? (op as Record<string, unknown>) : null;
-      if (rec && typeof rec.t === "string" && allowed.has(rec.t)) {
-        valid.push(rec as unknown as BoardOp);
+      if (!rec || typeof rec.t !== "string") continue;
+      switch (rec.t) {
+        case "title":
+        case "write":
+          if (typeof rec.text === "string" && rec.text.trim()) {
+            valid.push(rec as unknown as BoardOp);
+          }
+          break;
+        case "bullets":
+          if (Array.isArray(rec.items) && rec.items.length > 0) {
+            valid.push(rec as unknown as BoardOp);
+          }
+          break;
+        case "term":
+          if (typeof rec.term === "string" && typeof rec.definition === "string") {
+            valid.push(rec as unknown as BoardOp);
+          }
+          break;
+        case "flow":
+          if (Array.isArray(rec.steps) && rec.steps.length >= 2) {
+            valid.push(rec as unknown as BoardOp);
+          }
+          break;
+        case "compare":
+          if (
+            typeof rec.leftTitle === "string" &&
+            typeof rec.rightTitle === "string" &&
+            Array.isArray(rec.rows) &&
+            rec.rows.length > 0
+          ) {
+            valid.push(rec as unknown as BoardOp);
+          }
+          break;
+        case "cycle":
+          if (Array.isArray(rec.nodes) && rec.nodes.length >= 2) {
+            valid.push(rec as unknown as BoardOp);
+          }
+          break;
+        case "timeline":
+          if (Array.isArray(rec.events) && rec.events.length >= 2) {
+            valid.push(rec as unknown as BoardOp);
+          }
+          break;
+        case "formula":
+          if (typeof rec.tex === "string" && rec.tex.trim()) {
+            valid.push(rec as unknown as BoardOp);
+          }
+          break;
+        case "data_chart":
+          if (Array.isArray(rec.series) && rec.series.length > 0) {
+            valid.push(rec as unknown as BoardOp);
+          }
+          break;
       }
     }
   }
   if (valid.length === 0) {
-    return [{ t: "title", text: fallbackTitle, tone: "normal" }];
+    valid.push({ t: "title", text: fallbackTitle, tone: "normal" });
+  }
+  const hasRichContent = valid.some((op) => op.t !== "title");
+  if (!hasRichContent && fallbackBullets.length > 0) {
+    valid.push({
+      t: "bullets",
+      heading: "Key Takeaways",
+      items: fallbackBullets.slice(0, 4),
+      tone: "normal",
+    });
   }
   return valid.slice(0, 6);
 }
@@ -372,14 +524,18 @@ export async function compileLectureSection(params: {
   const context = buildCanonicalSegmentContext(segments, outlineItem.pageAnchor);
 
   const prompt = [
-    `You are a senior medical lecturer teaching Beat ${sectionIndex + 1}: "${outlineItem.title}" (phase: ${outlineItem.clinicalPhase}, anchor page: ${outlineItem.pageAnchor}) from "${bookTitle}".`,
+    `You are a senior attending physician and master clinical educator teaching Beat ${sectionIndex + 1}: "${outlineItem.title}" (phase: ${outlineItem.clinicalPhase}, anchor page: ${outlineItem.pageAnchor}) from "${bookTitle}".`,
     formatLanguageDirective(language),
-    `Rules:`,
-    `1. Teach the clinical reasoning (why & how) like an active physician lecturer; NEVER read or paraphrase the textbook verbatim.`,
-    `2. Keep narrationScript concise (80 to 125 words, <= 55 seconds spoken).`,
-    `3. Provide boardOps using valid Ascleon ops ("title", "write", "bullets", "term", "flow", "compare", "cycle", "timeline", "formula", "data_chart").`,
-    `4. Include quizSpec if clinicalPhase is "recall_check" or helpful for active recall (2 to 4 options).`,
-    `5. Include at most 2 highYieldSuggestions strictly grounded in Gold Standards or exam-critical thresholds in the text.`,
+    `Teaching & Output Rules:`,
+    `1. Teach like a real bedside mentor — explain the "why" and "how", clinical traps, and diagnostic/management reasoning. NEVER read or paraphrase the textbook verbatim, and NEVER open with "In this section we will discuss...".`,
+    sectionIndex === 0
+      ? `2. This is Beat 1 (the opening hook). Open with a vivid, memorable clinical scenario or high-stakes bedside question from the source pages, then immediately anchor the core pathophysiology or diagnostic rule so the student is hooked and oriented.`
+      : `2. Connect this beat smoothly to the clinical arc while staying laser-focused on the source pages.`,
+    `3. Write narrationScript (120 to 190 words) strictly for natural spoken human voice: use short rhythmic sentences, conversational transitions ("Now notice why...", "Here is the catch..."), and spell out symbols/abbreviations so TTS never sounds robotic (e.g. write "milligrams per deciliter" instead of "mg/dL", "greater than" instead of ">").`,
+    `4. Provide 2 to 4 rich boardOps for the interactive whiteboard: start with a "title" op, then include at least one visual diagram op such as "flow" (steps: [{label, sub, tone}]), "compare" (leftTitle, rightTitle, rows: [{left, right}]), "cycle" (nodes: [{label, tone}]), "timeline" (events: [{time, label}]), "data_chart", or "formula" (tex), plus "bullets" if helpful.`,
+    `5. In explanationCard, provide a crisp clinical summary, 3 to 5 high-yield bullets, and katexFormulas if any equations/thresholds apply.`,
+    `6. Include quizSpec (2 to 4 options) on recall_check beats or whenever a quick clinical checkpoint locks in the concept.`,
+    `7. Include at most 2 highYieldSuggestions strictly grounded in Gold Standards or exam-critical thresholds on these pages.`,
     `Source Material (pages ${scope.startPage}-${scope.endPage}):\n${context}`,
   ].join("\n\n");
 
@@ -392,7 +548,7 @@ export async function compileLectureSection(params: {
   }>({
     prompt,
     schema: SECTION_JSON_SCHEMA,
-    timeoutMs: 14_000,
+    timeoutMs: 25_000,
     validate: (raw: unknown) => {
       const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
       if (!obj || typeof obj.narrationScript !== "string") {
@@ -439,9 +595,9 @@ export async function compileLectureSection(params: {
         .slice(0, MAX_HIGH_YIELD_PER_SECTION);
 
       return {
-        narrationScript: obj.narrationScript.trim().slice(0, 1200),
+        narrationScript: obj.narrationScript.trim().slice(0, 1800),
         explanationCard,
-        boardOps: sanitizeBoardOps(obj.boardOps, outlineItem.title),
+        boardOps: sanitizeBoardOps(obj.boardOps, outlineItem.title, explanationCard.bullets),
         quizSpec,
         highYieldSuggestions,
       };
