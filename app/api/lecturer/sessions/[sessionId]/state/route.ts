@@ -3,7 +3,11 @@ import { auth } from "@clerk/nextjs/server";
 import z from "zod";
 import { connectToDatabase } from "@/database/mongoose";
 import LectureSession from "@/database/models/lecture-session.model";
-import { LecturerPermissionsSchema, LecturerViewportSchema } from "@/types/lecturer";
+import {
+  LecturerPermissionsSchema,
+  LecturerStageModeSchema,
+  LecturerViewportSchema,
+} from "@/types/lecturer";
 import { getLecturerAccess } from "@/lib/lecturer/feature-gate";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
@@ -13,6 +17,8 @@ const PatchStateSchema = z.object({
   currentOffsetMs: z.number().min(0).optional(),
   viewport: LecturerViewportSchema.optional(),
   permissions: LecturerPermissionsSchema.optional(),
+  stageMode: LecturerStageModeSchema.optional(),
+  canvasItems: z.array(z.record(z.string(), z.unknown())).max(80).optional(),
   status: z.enum(["bootstrapping", "active", "completed", "failed"]).optional(),
 });
 
@@ -62,6 +68,12 @@ export async function PATCH(
     }
     if (parsed.data.permissions !== undefined) {
       update.permissions = parsed.data.permissions;
+    }
+    if (parsed.data.stageMode !== undefined) {
+      update.stageMode = parsed.data.stageMode;
+    }
+    if (parsed.data.canvasItems !== undefined) {
+      update.canvasItems = parsed.data.canvasItems;
     }
     if (parsed.data.status !== undefined) {
       update.status = parsed.data.status;

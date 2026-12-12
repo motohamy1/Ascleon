@@ -5,6 +5,7 @@ import type {
   LectureSectionSpec,
   LecturerPermissions,
   LecturerViewport,
+  LiveCanvasArtifact,
   StudyAnnotationRecord,
 } from "@/types/lecturer";
 
@@ -63,6 +64,10 @@ export interface FlowNodeSpec {
   id: string;
   type:
     | "explanationCard"
+    | "liveClinicalCard"
+    | "infographicChart"
+    | "visualSketchComic"
+    | "anatomy3d"
     | "whiteboard"
     | "visualArtifact"
     | "quiz"
@@ -234,6 +239,86 @@ export function buildLecturerFlowGraph(params: {
       target: `note-${ann._id}`,
       style: { strokeDasharray: "3 3" },
     });
+  }
+
+  return { nodes, edges };
+}
+
+export function buildLiveCanvasFlowGraph(params: {
+  items: LiveCanvasArtifact[];
+  annotations: StudyAnnotationRecord[];
+  activeArtifactId: string | null;
+}): { nodes: FlowNodeSpec[]; edges: FlowEdgeSpec[] } {
+  const { items, annotations, activeArtifactId } = params;
+  const nodes: FlowNodeSpec[] = [];
+  const edges: FlowEdgeSpec[] = [];
+
+  items.forEach((item, idx) => {
+    const col = Math.floor(idx / 2);
+    const isLowerRow = idx % 2 === 1;
+    const x = col * 470;
+    const y = isLowerRow ? 340 : 0;
+    const isActive = activeArtifactId === item.id || (!activeArtifactId && idx === items.length - 1);
+
+    let nodeType: FlowNodeSpec["type"] = "liveClinicalCard";
+    if (item.kind === "whiteboard") nodeType = "whiteboard";
+    else if (item.kind === "infographic_chart") nodeType = "infographicChart";
+    else if (item.kind === "visual_sketch") nodeType = "visualSketchComic";
+    else if (item.kind === "anatomy_3d") nodeType = "anatomy3d";
+    else if (item.kind === "quiz") nodeType = "quiz";
+
+    nodes.push({
+      id: item.id,
+      type: nodeType,
+      position: { x, y },
+      data: {
+        artifact: item,
+        index: idx,
+        isActive,
+      },
+    });
+
+    if (idx > 0) {
+      const prev = items[idx - 1];
+      edges.push({
+        id: `live-edge-${prev.id}-${item.id}`,
+        source: prev.id,
+        target: item.id,
+        animated: isActive,
+      });
+    }
+  });
+
+  // Render active (non-dismissed) notes above matching artifacts (or above first slot)
+  const noteCountByCol = new Map<number, number>();
+  for (const ann of annotations) {
+    if (ann.dismissed) continue;
+    let colIdx = 0;
+    if (ann.pageNumber && items.length > 0) {
+      const matchIdx = items.findIndex((it) => it.pageAnchor === ann.pageNumber);
+      if (matchIdx >= 0) colIdx = Math.floor(matchIdx / 2);
+    }
+    const rowOffset = noteCountByCol.get(colIdx) || 0;
+    noteCountByCol.set(colIdx, rowOffset + 1);
+
+    const noteId = `note-${ann._id}`;
+    nodes.push({
+      id: noteId,
+      type: "note",
+      position: { x: colIdx * 470 + rowOffset * 240, y: -250 },
+      data: { annotation: ann },
+    });
+
+    const anchorItem = items[colIdx * 2] || items[0];
+    if (anchorItem) {
+      edges.push({
+        id: `live-note-edge-${ann._id}`,
+        source: anchorItem.id,
+        sourceHandle: "top",
+        target: noteId,
+        style: { strokeDasharray: "3 3" },
+      });
+    }
   }
 
   return { nodes, edges };

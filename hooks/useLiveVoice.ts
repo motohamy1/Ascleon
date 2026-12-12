@@ -50,6 +50,16 @@ export interface UseLiveVoiceOptions {
   onCapturePageVisual?: () => string | null;
   onNavigateToPage?: (page: number) => void;
   onVisualTrigger?: (event: VisualTriggerEvent) => void;
+  customTokenEndpoint?: string;
+  customTokenBody?: Record<string, unknown>;
+  extraToolDeclarations?: ReadonlyArray<Record<string, unknown>>;
+  onCustomToolCall?: (call: {
+    id: string;
+    name: string;
+    args: Record<string, unknown>;
+  }) => Promise<Record<string, unknown> | null>;
+  allowMicFallback?: boolean;
+  onTurnDrain?: () => void;
 }
 
 export type LiveVoiceStatus =
@@ -66,6 +76,7 @@ interface CachedToken {
   model: string;
   systemInstruction: string;
   noisyPlace: boolean;
+  toolDeclarations: ReadonlyArray<Record<string, unknown>>;
   fetchedAt: number;
 }
 
@@ -161,6 +172,12 @@ export function useLiveVoice({
   onCapturePageVisual,
   onNavigateToPage,
   onVisualTrigger,
+  customTokenEndpoint,
+  customTokenBody,
+  extraToolDeclarations,
+  onCustomToolCall,
+  allowMicFallback = false,
+  onTurnDrain,
 }: UseLiveVoiceOptions) {
   const [status, setStatus] = useState<LiveVoiceStatus>("idle");
   const [isMuted, setIsMuted] = useState(Boolean(controlledMuted));
@@ -210,6 +227,9 @@ export function useLiveVoice({
   const onCapturePageVisualRef = useRef<(() => string | null) | undefined>(onCapturePageVisual);
   const onNavigateToPageRef = useRef<((page: number) => void) | undefined>(onNavigateToPage);
   const onVisualTriggerRef = useRef<((event: VisualTriggerEvent) => void) | undefined>(onVisualTrigger);
+  const onCustomToolCallRef = useRef(onCustomToolCall);
+  const allowMicFallbackRef = useRef(allowMicFallback);
+  const onTurnDrainRef = useRef(onTurnDrain);
   const latestPageTextRef = useRef<string>(selectedText || pageText || "");
   const latestPageNumRef = useRef<number>(pageNumber);
   const latestBookTitleRef = useRef<string>(bookTitle);
@@ -230,6 +250,12 @@ export function useLiveVoice({
   latestPageTextRef.current = (selectedText || pageText || "").trim();
   latestPageNumRef.current = pageNumber;
   latestBookTitleRef.current = bookTitle;
+
+  useEffect(() => {
+    onCustomToolCallRef.current = onCustomToolCall;
+    allowMicFallbackRef.current = allowMicFallback;
+    onTurnDrainRef.current = onTurnDrain;
+  }, [onCustomToolCall, allowMicFallback, onTurnDrain]);
 
   // Visual level refs updated by worklets, read by rAF loop (zero React re-renders per frame)
   const inputLevelRef = useRef(0);
@@ -427,7 +453,7 @@ export function useLiveVoice({
     }
   }, []);
 
-  const tokenCacheKey = `${bookId}|${bookTitle}|${pageNumber}|${language}|${teachingMode}|${voiceName}|${noisyPlace}|${(selectedText || "").slice(0, 80)}`;
+  const tokenCacheKey = `${customTokenEndpoint || "/api/voice/token"}|${bookId}|${bookTitle}|${pageNumber}|${language}|${teachingMode}|${voiceName}|${noisyPlace}|${(selectedText || "").slice(0, 80)}|${JSON.stringify(customTokenBody || {})}`;
 
   const fetchToken = useCallback(
     async (forceFresh = false): Promise<CachedToken> => {
@@ -442,7 +468,8 @@ export function useLiveVoice({
         return cached;
       }
 
-      const tokenRes = await fetch("/api/voice/token", {
+      const endpoint = customTokenEndpoint || "/api/voice/token";
+      const tokenRes = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: AbortSignal.timeout(12_000),
@@ -461,6 +488,7 @@ export function useLiveVoice({
           voiceName,
           noisyPlace,
           resumptionHandle: resumptionHandleRef.current,
+          ...(customTokenBody || {}),
         }),
       });
 
@@ -474,12 +502,20 @@ export function useLiveVoice({
         throw new Error("No ephemeral token returned from server.");
       }
 
+      const fallbackDeclarations: ReadonlyArray<Record<string, unknown>> = [
+        ...(VOICE_LIVE_TOOL_DECLARATIONS as ReadonlyArray<Record<string, unknown>>),
+        ...(extraToolDeclarations || []),
+      ];
+
       const fresh: CachedToken = {
         key: tokenCacheKey,
         token: data.token,
         model: data.model || `models/${LIVE_VOICE_MODEL}`,
         systemInstruction: data.systemInstruction || "",
         noisyPlace: Boolean(data.noisyPlace),
+        toolDeclarations: Array.isArray(data.toolDeclarations)
+          ? data.toolDeclarations
+          : fallbackDeclarations,
         fetchedAt: Date.now(),
       };
       cachedTokenRef.current = fresh;
@@ -487,6 +523,9 @@ export function useLiveVoice({
     },
     [
       tokenCacheKey,
+      customTokenEndpoint,
+      customTokenBody,
+      extraToolDeclarations,
       bookId,
       bookTitle,
       bookTopic,
@@ -571,6 +610,7 @@ export function useLiveVoice({
             }
             turnFinishedOnServerRef.current = false;
             updateStatus("listening");
+            onTurnDrainRef.current?.();
           }
         }
       };
@@ -655,17 +695,31 @@ export function useLiveVoice({
         cleanupInputAudio();
 
         try {
-          // Parallelize token fetch, mic permission, and audio worklet initialization
+          // Parallelize token fetch, mic permission (with optional fallback), and audio worklet initialization
+          const micPromise: Promise<MediaStream | null> =
+            navigator.mediaDevices?.getUserMedia
+              ? navigator.mediaDevices
+                  .getUserMedia({
+                    audio: {
+                      channelCount: 1,
+                      echoCancellation: { ideal: true },
+                      noiseSuppression: { ideal: true },
+                      autoGainControl: { ideal: true },
+                    },
+                  })
+                  .catch((micErr) => {
+                    if (allowMicFallbackRef.current) {
+                      return null;
+                    }
+                    throw micErr;
+                  })
+              : allowMicFallbackRef.current
+                ? Promise.resolve(null)
+                : Promise.reject(new Error("Microphone is not supported in this browser."));
+
           const [tokenInfo, stream] = await Promise.all([
             fetchToken(isReconnect),
-            navigator.mediaDevices.getUserMedia({
-              audio: {
-                channelCount: 1,
-                echoCancellation: { ideal: true },
-                noiseSuppression: { ideal: true },
-                autoGainControl: { ideal: true },
-              },
-            }),
+            micPromise,
             ensureOutputPipeline(),
           ]);
 
@@ -682,47 +736,52 @@ export function useLiveVoice({
           mediaStreamRef.current = stream;
           lastReportedPageRef.current = pageNumber;
 
-          stream.getAudioTracks().forEach((track) => {
-            track.onended = () => {
-              if (
-                !manualDisconnectRef.current &&
-                wsRef.current?.readyState === WebSocket.OPEN &&
-                !connectingPromiseRef.current
-              ) {
-                reconnectAttemptsRef.current = 0;
-                connectInternal(true);
+          if (stream) {
+            stream.getAudioTracks().forEach((track) => {
+              track.onended = () => {
+                if (
+                  !manualDisconnectRef.current &&
+                  wsRef.current?.readyState === WebSocket.OPEN &&
+                  !connectingPromiseRef.current
+                ) {
+                  reconnectAttemptsRef.current = 0;
+                  connectInternal(true);
+                }
+              };
+            });
+
+            const inputCtx = createAudioContext(16000);
+            inputAudioCtxRef.current = inputCtx;
+            if (inputCtx.state === "suspended") await inputCtx.resume();
+            await inputCtx.audioWorklet.addModule("/worklets/pcm-recorder.js");
+
+            const micSource = inputCtx.createMediaStreamSource(stream);
+            const recorderNode = new AudioWorkletNode(inputCtx, "pcm-recorder-processor");
+            const silentGain = inputCtx.createGain();
+            silentGain.gain.value = 0;
+
+            micSource.connect(recorderNode);
+            recorderNode.connect(silentGain);
+            silentGain.connect(inputCtx.destination);
+
+            recorderNodeRef.current = recorderNode;
+            silentGainRef.current = silentGain;
+
+            if (isMutedRef.current) {
+              recorderNode.port.postMessage({ command: "stop" });
+            }
+
+            recorderNode.port.onmessage = (event) => {
+              if (event.data?.type === "level") {
+                inputLevelRef.current = event.data.rms || 0;
+              } else if (event.data?.type === "audio") {
+                sendRealtimeAudioChunk(event.data.buffer);
               }
             };
-          });
-
-          const inputCtx = createAudioContext(16000);
-          inputAudioCtxRef.current = inputCtx;
-          if (inputCtx.state === "suspended") await inputCtx.resume();
-          await inputCtx.audioWorklet.addModule("/worklets/pcm-recorder.js");
-
-          const micSource = inputCtx.createMediaStreamSource(stream);
-          const recorderNode = new AudioWorkletNode(inputCtx, "pcm-recorder-processor");
-          const silentGain = inputCtx.createGain();
-          silentGain.gain.value = 0;
-
-          micSource.connect(recorderNode);
-          recorderNode.connect(silentGain);
-          silentGain.connect(inputCtx.destination);
-
-          recorderNodeRef.current = recorderNode;
-          silentGainRef.current = silentGain;
-
-          if (isMutedRef.current) {
-            recorderNode.port.postMessage({ command: "stop" });
+          } else {
+            isMutedRef.current = true;
+            setIsMuted(true);
           }
-
-          recorderNode.port.onmessage = (event) => {
-            if (event.data?.type === "level") {
-              inputLevelRef.current = event.data.rms || 0;
-            } else if (event.data?.type === "audio") {
-              sendRealtimeAudioChunk(event.data.buffer);
-            }
-          };
 
           startVisualizerLoop();
 
@@ -784,7 +843,7 @@ export function useLiveVoice({
                   },
                   tools: [
                     {
-                      functionDeclarations: VOICE_LIVE_TOOL_DECLARATIONS,
+                      functionDeclarations: tokenInfo.toolDeclarations,
                     },
                   ],
                 },
@@ -918,6 +977,7 @@ export function useLiveVoice({
                     if (!isPlayerPlayingRef.current) {
                       turnFinishedOnServerRef.current = false;
                       updateStatus("listening");
+                      onTurnDrainRef.current?.();
                     } else {
                       if (drainWatchdogRef.current !== null) {
                         window.clearTimeout(drainWatchdogRef.current);
@@ -928,6 +988,7 @@ export function useLiveVoice({
                           isPlayerPlayingRef.current = false;
                           turnFinishedOnServerRef.current = false;
                           updateStatus("listening");
+                          onTurnDrainRef.current?.();
                         }
                       }, 4000);
                     }
@@ -1085,6 +1146,34 @@ export function useLiveVoice({
                           });
                         } finally {
                           setActiveToolStatus(null);
+                        }
+                      } else if (onCustomToolCallRef.current) {
+                        try {
+                          const customOutput = await onCustomToolCallRef.current({
+                            id: call.id,
+                            name: call.name,
+                            args: callArgs,
+                          });
+                          if (customOutput) {
+                            responses.push({
+                              id: call.id,
+                              name: call.name,
+                              response: { output: customOutput },
+                            });
+                          }
+                        } catch (customErr) {
+                          responses.push({
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              output: {
+                                error:
+                                  customErr instanceof Error
+                                    ? customErr.message
+                                    : "Tool execution error.",
+                              },
+                            },
+                          });
                         }
                       }
                     }
@@ -1425,6 +1514,49 @@ export function useLiveVoice({
     };
   }, [cleanupAllAudio]);
 
+  const getAudioLevels = useCallback(() => {
+    return {
+      inputRms: inputLevelRef.current,
+      outputRms: outputLevelRef.current,
+    };
+  }, []);
+
+  const flushOutputAudio = useCallback(() => {
+    if (playerNodeRef.current) {
+      playerNodeRef.current.port.postMessage({ command: "flush" });
+    }
+    isPlayerPlayingRef.current = false;
+    turnFinishedOnServerRef.current = false;
+    outputLevelRef.current = 0;
+  }, []);
+
+  const sendSilentContextUpdate = useCallback((text: string): boolean => {
+    const clean = text.trim();
+    if (!clean || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN || !isSetupCompleteRef.current) {
+      return false;
+    }
+    wsRef.current.send(
+      JSON.stringify({
+        clientContent: {
+          turns: [{ role: "user", parts: [{ text: clean }] }],
+          turnComplete: false,
+        },
+      })
+    );
+    return true;
+  }, []);
+
+  const sendDirectorCue = useCallback((text: string): boolean => {
+    const clean = text.trim();
+    if (!clean) return false;
+    if (wsRef.current?.readyState === WebSocket.OPEN && isSetupCompleteRef.current) {
+      wsRef.current.send(JSON.stringify({ realtimeInput: { text: clean } }));
+      return true;
+    }
+    pendingTextQueueRef.current.push(clean);
+    return false;
+  }, []);
+
   return {
     status,
     isConnected:
@@ -1441,6 +1573,10 @@ export function useLiveVoice({
     prefetchToken,
     bindVisualizerElement,
     sendTextMessage,
+    sendDirectorCue,
+    sendSilentContextUpdate,
+    getAudioLevels,
+    flushOutputAudio,
     updatePageContext,
     messages,
     currentCaption,

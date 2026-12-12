@@ -2,157 +2,407 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
-import { useVoiceSession } from "@/components/reader/VoiceSessionContext";
-import {
-  useLessonAudioEngine,
-  warmLessonAudioContext,
-} from "@/hooks/useLessonAudioEngine";
-import { parseLecturerNdjsonChunk } from "@/lib/lecturer/graph";
+import { warmLessonAudioContext } from "@/hooks/useLessonAudioEngine";
+import { useLiveVoice } from "@/hooks/useLiveVoice";
 import type { StudyLanguage } from "@/lib/language";
-import type { LessonVoiceSectionTrack } from "@/types/lesson-board";
+import {
+  formatPrewarmedManifest,
+  LECTURER_DIRECTOR_TOOL_DECLARATIONS,
+  materializeArtifactFromToolCall,
+} from "@/lib/lecturer/live-director";
+import { VOICE_LIVE_TOOL_DECLARATIONS } from "@/lib/voice/mentor-engine";
+import { DEFAULT_LIVE_VOICE } from "@/lib/voice-config";
+import type { BeatVectorData } from "@/types/whiteboard-video";
 import type {
-  DetourNodeRecord,
+  DoctorMood,
   LectureOutlineItem,
   LectureScope,
-  LectureSectionSpec,
+  LectureSessionDTO,
   LecturerPermissions,
-  LecturerViewport,
+  LecturerStageMode,
+  LiveCanvasArtifact,
+  PrewarmedAssetBank,
 } from "@/types/lecturer";
 
-export type LecturerPhase =
-  | "idle"
-  | "bootstrapping"
-  | "playing"
-  | "detour_live"
-  | "error";
+export type LecturerPhase = "idle" | "bootstrapping" | "live" | "error";
 
 export interface LecturerBillingError {
   code?: "FREE_TRIAL_EXHAUSTED" | "INSUFFICIENT_CREDITS";
   message: string;
 }
 
-export function useLecturerSession(language: StudyLanguage, voiceId?: string) {
+export interface PendingStudyPrompt {
+  id: string;
+  action: "flip_page" | "pin_note";
+  pageNumber: number;
+  noteText?: string;
+  quote?: string;
+}
+
+export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LIVE_VOICE) {
   const {
     bookId,
+    bookTitle,
     currentPage,
+    onNavigateToPage,
     pdfViewerRef,
     setActiveLectureSessionId,
     lecturerViewport,
-    setLecturerViewport,
     addAnnotation,
   } = useStudyWorkspace();
 
-  const voiceSession = useVoiceSession();
-
   const [phase, setPhase] = useState<LecturerPhase>("idle");
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [lessonBoardId, setLessonBoardId] = useState<string | null>(null);
   const [scope, setScope] = useState<LectureScope | null>(null);
+  const [stageMode, setStageMode] = useState<LecturerStageMode>("doctor_focus");
+  const [doctorMood, setDoctorMood] = useState<DoctorMood>("explaining");
   const [outline, setOutline] = useState<LectureOutlineItem[]>([]);
-  const [sections, setSections] = useState<Array<LectureSectionSpec | undefined>>([]);
-  const [detourNodes, setDetourNodes] = useState<DetourNodeRecord[]>([]);
+  const [activeBeatIndex, setActiveBeatIndex] = useState(0);
+  const [canvasItems, setCanvasItems] = useState<LiveCanvasArtifact[]>([]);
+  const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<LecturerPermissions>({
     syncPdfPages: false,
     allowAiAnnotations: false,
   });
-  const [isFreeTrial, setIsFreeTrial] = useState(false);
-  const [billingError, setBillingError] = useState<LecturerBillingError | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isPaused, setIsPaused] = useState(false);
+  const [awaitingQuizAnswer, setAwaitingQuizAnswer] = useState(false);
+  const [isLectureComplete, setIsLectureComplete] = useState(false);
   const [isFollowing, setIsFollowing] = useState(true);
   const [isTextDetourOpen, setIsTextDetourOpen] = useState(false);
-  const [isSubmittingDetour, setIsSubmittingDetour] = useState(false);
+  const [isUserNoteOpen, setIsUserNoteOpen] = useState(false);
+  const [pendingStudyPrompt, setPendingStudyPrompt] = useState<PendingStudyPrompt | null>(null);
+  const [billingError, setBillingError] = useState<LecturerBillingError | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const inFlightCompileRef = useRef<Set<number>>(new Set());
-  const appliedAiNotesRef = useRef<Set<number>>(new Set());
+  const prewarmedBankRef = useRef<PrewarmedAssetBank | null>(null);
+  const continueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const abortBootstrapRef = useRef<AbortController | null>(null);
-  const latestStateRef = useRef({
-    sessionId: null as string | null,
-    currentSectionIndex: 0,
-    currentOffsetMs: 0,
-    viewport: lecturerViewport,
-    permissions: { syncPdfPages: false, allowAiAnnotations: false },
-  });
+  const pendingConnectRef = useRef<{
+    sessionId: string;
+    hasPriorCanvas: boolean;
+    priorCount: number;
+    topicTitle: string;
+  } | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const permissionsRef = useRef(permissions);
+  const isPausedRef = useRef(isPaused);
+  const awaitingQuizRef = useRef(awaitingQuizAnswer);
+  const isCompleteRef = useRef(isLectureComplete);
+  const phaseRef = useRef(phase);
+  const canvasItemsRef = useRef(canvasItems);
+  const stageModeRef = useRef(stageMode);
 
-  const audioTracks = useMemo<LessonVoiceSectionTrack[]>(() => {
-    return outline.map((_, idx) => {
-      const sec = sections[idx];
-      if (!sec) {
-        return { status: "planned", cues: [] };
-      }
-      return {
-        status: "ready",
-        audioUrl: sec.audioUrl,
-        audioDurationMs: sec.audioDurationMs,
-        cues: (sec.cues || []).map((c) => ({
-          segmentId: c.segmentId,
-          nodeId: c.nodeId,
-          text: c.text,
-          startMs: c.startMs,
-          endMs: c.endMs,
-        })),
-      };
-    });
-  }, [outline, sections]);
-
-  const audioEngine = useLessonAudioEngine({
-    sections: audioTracks,
-    playbackSpeed: 1,
-    isOverview: false,
-    onReachEnd: () => {
-      if (latestStateRef.current.sessionId) {
-        void fetch(
-          `/api/lecturer/sessions/${encodeURIComponent(latestStateRef.current.sessionId)}/state`,
-          {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ status: "completed" }),
-          }
-        ).catch(() => {});
-      }
-    },
-  });
-
-  // Sync latest state refs for debounced/unmount flush
   useEffect(() => {
-    latestStateRef.current = {
-      sessionId,
-      currentSectionIndex: audioEngine.activeSectionIndex,
-      currentOffsetMs: audioEngine.sectionElapsedMs,
-      viewport: lecturerViewport,
-      permissions,
-    };
+    sessionIdRef.current = sessionId;
+    permissionsRef.current = permissions;
+    isPausedRef.current = isPaused;
+    awaitingQuizRef.current = awaitingQuizAnswer;
+    isCompleteRef.current = isLectureComplete;
+    phaseRef.current = phase;
+    canvasItemsRef.current = canvasItems;
+    stageModeRef.current = stageMode;
   }, [
     sessionId,
-    audioEngine.activeSectionIndex,
-    audioEngine.sectionElapsedMs,
-    lecturerViewport,
     permissions,
+    isPaused,
+    awaitingQuizAnswer,
+    isLectureComplete,
+    phase,
+    canvasItems,
+    stageMode,
   ]);
 
-  const flushSessionState = useCallback(async () => {
-    const snap = latestStateRef.current;
-    if (!snap.sessionId) return;
-    try {
-      await fetch(`/api/lecturer/sessions/${encodeURIComponent(snap.sessionId)}/state`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          currentSectionIndex: snap.currentSectionIndex,
-          currentOffsetMs: snap.currentOffsetMs,
-          viewport: snap.viewport,
-          permissions: snap.permissions,
-        }),
-      });
-    } catch {
-      // Best effort
+  const extraDeclarations = useMemo(
+    () =>
+      LECTURER_DIRECTOR_TOOL_DECLARATIONS as ReadonlyArray<Record<string, unknown>>,
+    []
+  );
+
+  const allTokenEndpointBody = useMemo(
+    () => ({
+      voiceName: voiceId,
+      language,
+      permissions,
+    }),
+    [voiceId, language, permissions]
+  );
+
+  const liveVoiceRef = useRef<ReturnType<typeof useLiveVoice> | null>(null);
+
+  const cancelContinueTimer = useCallback(() => {
+    if (continueTimerRef.current) {
+      clearTimeout(continueTimerRef.current);
+      continueTimerRef.current = null;
     }
   }, []);
 
-  // Debounced 1.5s state persistence
+  const triggerAsyncVisualGeneration = useCallback(
+    async (targetSessionId: string, artifactId: string, sketchPrompt: string) => {
+      try {
+        const res = await fetch(
+          `/api/lecturer/sessions/${encodeURIComponent(targetSessionId)}/generate-visual`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ artifactId, sketchPrompt }),
+          }
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.vectorData) {
+          setCanvasItems((prev) =>
+            prev.map((item) =>
+              item.id === artifactId
+                ? {
+                    ...item,
+                    vectorData: data.vectorData as BeatVectorData,
+                    status: "ready",
+                  }
+                : item
+            )
+          );
+        }
+      } catch {
+        // Leave graceful visual caption if sketch endpoint fails
+        setCanvasItems((prev) =>
+          prev.map((item) =>
+            item.id === artifactId ? { ...item, status: "ready" } : item
+          )
+        );
+      }
+    },
+    []
+  );
+
+  const handleCustomToolCall = useCallback(
+    async (call: {
+      id: string;
+      name: string;
+      args: Record<string, unknown>;
+    }): Promise<Record<string, unknown> | null> => {
+      const { name, args } = call;
+
+      if (name === "set_lecturer_stage") {
+        const requestedMode =
+          args.mode === "canvas_focus" ? "canvas_focus" : "doctor_focus";
+        setStageMode(requestedMode);
+        if (typeof args.mood === "string") {
+          setDoctorMood(args.mood as DoctorMood);
+        }
+        return {
+          ok: true,
+          stageMode: requestedMode,
+        };
+      }
+
+      if (name === "mark_lecture_progress") {
+        const rawBeat = Number(args.beatIndex);
+        if (Number.isFinite(rawBeat) && rawBeat >= 0) {
+          setActiveBeatIndex(Math.round(rawBeat));
+        }
+        if (args.isLectureComplete === true) {
+          setIsLectureComplete(true);
+        }
+        return { ok: true };
+      }
+
+      if (name === "control_source_study") {
+        const action = args.action === "pin_note" ? "pin_note" : "flip_page";
+        const rawPage = Number(args.pageNumber);
+        const pageNumber =
+          Number.isFinite(rawPage) && rawPage >= 1
+            ? Math.round(rawPage)
+            : currentPage;
+        const noteText =
+          typeof args.noteText === "string" ? args.noteText.trim() : "";
+        const quote = typeof args.quote === "string" ? args.quote.trim() : "";
+
+        if (action === "flip_page") {
+          if (permissionsRef.current.syncPdfPages) {
+            pdfViewerRef.current?.jumpToPage(pageNumber);
+            onNavigateToPage(pageNumber);
+            return { ok: true, applied: true, pageNumber };
+          }
+          setPendingStudyPrompt({
+            id: `prompt-${Date.now()}`,
+            action: "flip_page",
+            pageNumber,
+          });
+          return {
+            ok: true,
+            applied: false,
+            requiresPermission: true,
+            message: `Offered 1-click jump reminder for page ${pageNumber}.`,
+          };
+        }
+
+        if (permissionsRef.current.allowAiAnnotations && noteText) {
+          await addAnnotation({
+            anchorType: "pdf_page",
+            pageNumber,
+            quote: quote || undefined,
+            content: noteText,
+            author: "ai",
+            lectureSessionId: sessionIdRef.current || undefined,
+          });
+          return { ok: true, pinned: true, pageNumber };
+        }
+
+        setPendingStudyPrompt({
+          id: `prompt-${Date.now()}`,
+          action: "pin_note",
+          pageNumber,
+          noteText: noteText || quote || `Important exam pearl on p. ${pageNumber}`,
+          quote: quote || undefined,
+        });
+        return {
+          ok: true,
+          pinned: false,
+          requiresPermission: true,
+          message: `Displayed smart note reminder for page ${pageNumber} so user can approve or edit.`,
+        };
+      }
+
+      if (
+        name === "present_whiteboard" ||
+        name === "present_clinical_card" ||
+        name === "present_infographic_chart" ||
+        name === "present_visual_illustration" ||
+        name === "present_checkpoint_quiz"
+      ) {
+        const artifact = materializeArtifactFromToolCall(
+          name,
+          args,
+          prewarmedBankRef.current
+        );
+        if (!artifact) {
+          return { ok: false, error: "Could not materialize visual artifact." };
+        }
+
+        setCanvasItems((prev) => {
+          const exists = prev.some((p) => p.id === artifact.id);
+          return exists
+            ? prev.map((p) => (p.id === artifact.id ? artifact : p))
+            : [...prev, artifact];
+        });
+        setActiveArtifactId(artifact.id);
+        setStageMode("canvas_focus");
+
+        if (name === "present_whiteboard") setDoctorMood("drawing");
+        else if (name === "present_checkpoint_quiz") {
+          setDoctorMood("questioning");
+          setAwaitingQuizAnswer(true);
+        } else {
+          setDoctorMood("explaining");
+        }
+
+        if (
+          artifact.kind === "visual_sketch" &&
+          artifact.status === "loading" &&
+          artifact.sketchPrompt &&
+          sessionIdRef.current
+        ) {
+          void triggerAsyncVisualGeneration(
+            sessionIdRef.current,
+            artifact.id,
+            artifact.sketchPrompt
+          );
+        }
+
+        return {
+          ok: true,
+          displayedArtifactId: artifact.id,
+          kind: artifact.kind,
+          stageMode: "canvas_focus",
+        };
+      }
+
+      return null;
+    },
+    [addAnnotation, currentPage, onNavigateToPage, pdfViewerRef, triggerAsyncVisualGeneration]
+  );
+
+  const handleTurnDrain = useCallback(() => {
+    cancelContinueTimer();
+    if (
+      phaseRef.current !== "live" ||
+      isPausedRef.current ||
+      awaitingQuizRef.current ||
+      isCompleteRef.current
+    ) {
+      return;
+    }
+
+    continueTimerRef.current = setTimeout(() => {
+      continueTimerRef.current = null;
+      const lv = liveVoiceRef.current;
+      if (
+        !lv ||
+        phaseRef.current !== "live" ||
+        isPausedRef.current ||
+        awaitingQuizRef.current ||
+        isCompleteRef.current
+      ) {
+        return;
+      }
+      if (lv.status === "listening") {
+        lv.sendDirectorCue(
+          "[DIRECTOR_CONTINUE_LECTURE]: Proceed smoothly to the next teaching point or visual demonstration in this lecture, or return to doctor_focus when transitioning to a clinical story."
+        );
+      }
+    }, 1500);
+  }, [cancelContinueTimer]);
+
+  const liveVoice = useLiveVoice({
+    bookId,
+    bookTitle,
+    pageNumber: currentPage,
+    pageText: "",
+    language,
+    voiceName: voiceId,
+    teachingMode: "lecture",
+    isOutputMuted: isPaused,
+    customTokenEndpoint: sessionId
+      ? `/api/lecturer/sessions/${encodeURIComponent(sessionId)}/live-token`
+      : undefined,
+    customTokenBody: allTokenEndpointBody,
+    extraToolDeclarations: [
+      ...(VOICE_LIVE_TOOL_DECLARATIONS as ReadonlyArray<Record<string, unknown>>),
+      ...extraDeclarations,
+    ].slice(VOICE_LIVE_TOOL_DECLARATIONS.length),
+    onCustomToolCall: handleCustomToolCall,
+    allowMicFallback: true,
+    onTurnDrain: handleTurnDrain,
+  });
+
   useEffect(() => {
-    if (!sessionId) return;
+    liveVoiceRef.current = liveVoice;
+  }, [liveVoice]);
+
+  const flushSessionState = useCallback(async () => {
+    const sid = sessionIdRef.current;
+    if (!sid) return;
+    try {
+      await fetch(`/api/lecturer/sessions/${encodeURIComponent(sid)}/state`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          currentSectionIndex: activeBeatIndex,
+          viewport: lecturerViewport,
+          permissions: permissionsRef.current,
+          stageMode: stageModeRef.current,
+          canvasItems: canvasItemsRef.current,
+          status: isCompleteRef.current ? "completed" : "active",
+        }),
+      });
+    } catch {
+      // Best-effort persistence
+    }
+  }, [activeBeatIndex, lecturerViewport]);
+
+  // Debounced state persistence
+  useEffect(() => {
+    if (!sessionId || phase !== "live") return;
     if (stateSyncTimerRef.current) clearTimeout(stateSyncTimerRef.current);
     stateSyncTimerRef.current = setTimeout(() => {
       void flushSessionState();
@@ -160,187 +410,74 @@ export function useLecturerSession(language: StudyLanguage, voiceId?: string) {
     return () => {
       if (stateSyncTimerRef.current) clearTimeout(stateSyncTimerRef.current);
     };
-  }, [
-    sessionId,
-    audioEngine.activeSectionIndex,
-    lecturerViewport,
-    permissions,
-    flushSessionState,
-  ]);
+  }, [sessionId, phase, canvasItems, stageMode, permissions, activeBeatIndex, lecturerViewport, flushSessionState]);
 
-  const compileSection = useCallback(
-    async (targetSessionId: string, targetIndex: number) => {
-      if (targetIndex < 0) return null;
-      if (inFlightCompileRef.current.has(targetIndex)) return null;
-      inFlightCompileRef.current.add(targetIndex);
-
-      try {
-        const res = await fetch(
-          `/api/lecturer/sessions/${encodeURIComponent(targetSessionId)}/compile-section`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sectionIndex: targetIndex }),
-          }
-        );
-        if (!res.ok) return null;
-        const data = await res.json();
-        if (data?.section) {
-          setSections((prev) => {
-            const next = [...prev];
-            next[targetIndex] = data.section as LectureSectionSpec;
-            return next;
-          });
-          return data.section as LectureSectionSpec;
-        }
-      } catch {
-        // Virtual cadence fallback handles uncompiled beats
-      } finally {
-        inFlightCompileRef.current.delete(targetSessionId ? targetIndex : -1);
-      }
-      return null;
-    },
-    []
-  );
-
-  // K=2 Sliding-window look-ahead compilation
+  // Cleanup on unmount
   useEffect(() => {
-    if (!sessionId || phase === "idle" || phase === "bootstrapping") return;
-    let cancelled = false;
-    const current = audioEngine.activeSectionIndex;
-    void (async () => {
-      await Promise.resolve();
-      if (cancelled) return;
-      for (const lookAhead of [current + 1, current + 2]) {
-        if (lookAhead < outline.length && !sections[lookAhead]) {
-          void compileSection(sessionId, lookAhead);
-        }
-      }
-    })();
     return () => {
-      cancelled = true;
-    };
-  }, [
-    sessionId,
-    phase,
-    audioEngine.activeSectionIndex,
-    outline.length,
-    sections,
-    compileSection,
-  ]);
-
-  // Opt-in PDF page sync + opt-in AI high-yield note pinning
-  useEffect(() => {
-    if (phase !== "playing" && phase !== "detour_live") return;
-    const idx = audioEngine.activeSectionIndex;
-    const activeSec = sections[idx];
-    if (!activeSec) return;
-
-    if (permissions.syncPdfPages && activeSec.pageAnchor) {
-      pdfViewerRef.current?.jumpToPage(activeSec.pageAnchor);
-    }
-
-    if (
-      permissions.allowAiAnnotations &&
-      !appliedAiNotesRef.current.has(idx) &&
-      Array.isArray(activeSec.highYieldSuggestions) &&
-      activeSec.highYieldSuggestions.length > 0
-    ) {
-      appliedAiNotesRef.current.add(idx);
-      for (const suggestion of activeSec.highYieldSuggestions.slice(0, 2)) {
-        void addAnnotation({
-          anchorType: "pdf_page",
-          pageNumber: suggestion.pageNumber,
-          quote: suggestion.quote,
-          content: suggestion.noteText,
-          author: "ai",
-          lectureSessionId: sessionId || undefined,
-        });
-      }
-    }
-  }, [
-    phase,
-    audioEngine.activeSectionIndex,
-    sections,
-    permissions.syncPdfPages,
-    permissions.allowAiAnnotations,
-    pdfViewerRef,
-    addAnnotation,
-    sessionId,
-  ]);
-
-  // Lifecycle cleanup on tab unmount and page visibility hidden
-  useEffect(() => {
-    const handleVisibility = () => {
-      if (document.hidden) {
-        audioEngine.pause();
-        voiceSession.disconnect();
-      }
-    };
-    document.addEventListener("visibilitychange", handleVisibility);
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisibility);
-      abortBootstrapRef.current?.abort();
-      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-      audioEngine.pause();
-      voiceSession.disconnect();
+      cancelContinueTimer();
+      liveVoiceRef.current?.disconnect();
       void flushSessionState();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // External 15-second silence timer when in DETOUR_LIVE
-  useEffect(() => {
-    if (phase !== "detour_live") {
-      if (silenceTimerRef.current) {
-        clearTimeout(silenceTimerRef.current);
-        silenceTimerRef.current = null;
+  const triggerBackgroundPrewarm = useCallback(async (targetSessionId: string) => {
+    try {
+      const res = await fetch(
+        `/api/lecturer/sessions/${encodeURIComponent(targetSessionId)}/prewarm`,
+        { method: "POST" }
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      const bank = data?.prewarmedAssets as PrewarmedAssetBank | undefined;
+      if (bank) {
+        prewarmedBankRef.current = bank;
+        if (Array.isArray(bank.roadmap) && bank.roadmap.length > 0) {
+          setOutline(bank.roadmap);
+        }
+        liveVoiceRef.current?.sendSilentContextUpdate(
+          `[SILENT ASSET BANK READY]\n${formatPrewarmedManifest(bank)}`
+        );
       }
-      return;
+    } catch {
+      // Ad-hoc tool materialization works even without prewarm
     }
-
-    if (voiceSession.status === "listening") {
-      silenceTimerRef.current = setTimeout(() => {
-        voiceSession.disconnect();
-        setPhase("playing");
-        audioEngine.togglePlay();
-      }, 15_000);
-    } else if (silenceTimerRef.current) {
-      clearTimeout(silenceTimerRef.current);
-      silenceTimerRef.current = null;
-    }
-
-    return () => {
-      if (silenceTimerRef.current) {
-        clearTimeout(silenceTimerRef.current);
-        silenceTimerRef.current = null;
-      }
-    };
-  }, [phase, voiceSession, audioEngine]);
+  }, []);
 
   const startSession = useCallback(
-    async (requestedScope?: LectureScope) => {
+    async (requestedScope?: LectureScope, initialPermissions?: LecturerPermissions) => {
       warmLessonAudioContext();
-      abortBootstrapRef.current?.abort();
-      const controller = new AbortController();
-      abortBootstrapRef.current = controller;
+      cancelContinueTimer();
+      liveVoiceRef.current?.disconnect();
 
+      pendingConnectRef.current = null;
+      sessionIdRef.current = null;
+      setSessionId(null);
       setPhase("bootstrapping");
       setBillingError(null);
       setErrorMessage(null);
-      appliedAiNotesRef.current.clear();
+      setPendingStudyPrompt(null);
+      setIsPaused(false);
+      setAwaitingQuizAnswer(false);
+      setIsLectureComplete(false);
+      prewarmedBankRef.current = null;
+
+      const resolvedPermissions = initialPermissions || permissionsRef.current;
+      setPermissions(resolvedPermissions);
 
       try {
         const res = await fetch("/api/lecturer/sessions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
           body: JSON.stringify({
             bookId,
             scope: requestedScope,
             currentPage,
             language,
             voiceId,
+            mode: "live",
+            permissions: resolvedPermissions,
           }),
         });
 
@@ -349,174 +486,247 @@ export function useLecturerSession(language: StudyLanguage, voiceId?: string) {
           if (res.status === 402 || res.status === 403) {
             setBillingError({
               code: errJson.errorCode,
-              message: errJson.error || "Quota or trial limit reached.",
+              message: errJson.error || "Quota limit reached for AI Lecturer.",
             });
           } else {
-            setErrorMessage(errJson.error || "Failed to start AI lecture.");
+            setErrorMessage(errJson.error || "Could not start AI Lecture.");
           }
           setPhase("error");
           return;
         }
 
-        if (!res.body) {
-          throw new Error("Streaming response body missing");
+        const data = await res.json();
+        const sessionDto = data.session as LectureSessionDTO | undefined;
+        if (!sessionDto?._id) {
+          throw new Error("Invalid lecture session returned from server.");
         }
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
+        const priorItems = Array.isArray(sessionDto.canvasItems)
+          ? sessionDto.canvasItems
+          : [];
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          const chunk = decoder.decode(value, { stream: true });
-          const { events, rest } = parseLecturerNdjsonChunk(buffer, chunk);
-          buffer = rest;
+        pendingConnectRef.current = {
+          sessionId: sessionDto._id,
+          hasPriorCanvas: priorItems.length > 0,
+          priorCount: priorItems.length,
+          topicTitle: sessionDto.scope.topicTitle || bookTitle,
+        };
 
-          for (const ev of events) {
-            if (ev.type === "outline_ready") {
-              setSessionId(ev.sessionId);
-              setActiveLectureSessionId(ev.sessionId);
-              setLessonBoardId(ev.lessonBoardId);
-              setScope(ev.scope);
-              setOutline(ev.outline);
-              setSections(new Array(ev.outline.length).fill(undefined));
-              setPermissions(ev.permissions);
-              setLecturerViewport(ev.viewport);
-              setDetourNodes(ev.detourNodes || []);
-              setIsFreeTrial(ev.isFreeTrial);
-            } else if (ev.type === "section_ready") {
-              setSections((prev) => {
-                const next = [...prev];
-                next[ev.sectionIndex] = ev.section;
-                return next;
-              });
-              setPhase("playing");
-            } else if (ev.type === "error") {
-              setErrorMessage(ev.error);
-              setPhase("error");
-            }
-          }
+        sessionIdRef.current = sessionDto._id;
+        setSessionId(sessionDto._id);
+        setActiveLectureSessionId(sessionDto._id);
+        setScope(sessionDto.scope);
+        setPermissions(sessionDto.permissions || resolvedPermissions);
+        setOutline(sessionDto.outline || []);
+        setCanvasItems(priorItems);
+        setStageMode(sessionDto.stageMode || "doctor_focus");
+        setDoctorMood("explaining");
+        if (sessionDto.prewarmedAssets) {
+          prewarmedBankRef.current = sessionDto.prewarmedAssets;
         }
-      } catch (err: unknown) {
-        if (err instanceof Error && err.name === "AbortError") return;
+
+        // Kick off background prewarm immediately in parallel with live WebSocket connect
+        void triggerBackgroundPrewarm(sessionDto._id);
+      } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : "Failed to start lecture");
         setPhase("error");
       }
     },
     [
       bookId,
+      bookTitle,
+      cancelContinueTimer,
       currentPage,
       language,
-      voiceId,
       setActiveLectureSessionId,
-      setLecturerViewport,
+      triggerBackgroundPrewarm,
+      voiceId,
     ]
   );
 
-  const jumpToSection = useCallback(
-    async (idx: number) => {
-      if (!sessionId) return;
-      if (!sections[idx]) {
-        await compileSection(sessionId, idx);
-      }
-      audioEngine.selectSection(idx);
-    },
-    [sessionId, sections, compileSection, audioEngine]
-  );
+  // Connect live WebSocket after React commits sessionId & customTokenEndpoint
+  useEffect(() => {
+    const pending = pendingConnectRef.current;
+    if (!sessionId || !pending || pending.sessionId !== sessionId) return;
+    pendingConnectRef.current = null;
 
-  const startDetour = useCallback(async () => {
-    if (!sessionId) return;
-    audioEngine.pause();
-    setPhase("detour_live");
-    const ok = await voiceSession.connect();
-    if (!ok) {
-      // Fallback gracefully to text detour if live voice quota is 0 or mic denied
-      setIsTextDetourOpen(true);
-    }
-  }, [sessionId, audioEngine, voiceSession]);
-
-  const endDetour = useCallback(() => {
-    voiceSession.disconnect();
-    setIsTextDetourOpen(false);
-    setPhase("playing");
-    if (!audioEngine.isPlaying) {
-      audioEngine.togglePlay();
-    }
-  }, [voiceSession, audioEngine]);
-
-  const submitTextDetour = useCallback(
-    async (question: string) => {
-      if (!sessionId || !question.trim()) return null;
-      setIsSubmittingDetour(true);
-      try {
-        const res = await fetch(
-          `/api/lecturer/sessions/${encodeURIComponent(sessionId)}/detour`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              parentSectionIndex: audioEngine.activeSectionIndex,
-              question: question.trim(),
-            }),
-          }
+    let cancelled = false;
+    void (async () => {
+      const ok = await liveVoiceRef.current?.connect();
+      if (cancelled) return;
+      if (!ok) {
+        setErrorMessage(
+          liveVoiceRef.current?.errorMessage ||
+            "Could not connect live audio to Dr. Ascleon."
         );
-        const data = await res.json();
-        if (res.ok && data?.detour) {
-          setDetourNodes((prev) => [...prev, data.detour as DetourNodeRecord]);
-          setIsTextDetourOpen(false);
-          return data.detour as DetourNodeRecord;
-        }
-        if (data?.error) setErrorMessage(data.error);
-      } catch {
-        setErrorMessage("Could not submit detour question.");
-      } finally {
-        setIsSubmittingDetour(false);
+        setPhase("error");
+        return;
       }
-      return null;
+
+      setPhase("live");
+
+      if (pending.hasPriorCanvas) {
+        liveVoiceRef.current?.sendDirectorCue(
+          `[DIRECTOR_RESUME_LECTURE]: Welcome the student back briefly in doctor_focus mode, recap where we reached (${pending.priorCount} visual(s) already on canvas), and continue smoothly.`
+        );
+      } else {
+        liveVoiceRef.current?.sendDirectorCue(
+          `[DIRECTOR_START_LECTURE]: Greet the student warmly in doctor_focus mode and deliver your voice-only opening introduction explaining what "${pending.topicTitle}" is really about before projecting any canvas visuals.`
+        );
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId]);
+
+  // Connect live session automatically once sessionId changes only when started via startSession
+  const togglePause = useCallback(() => {
+    setIsPaused((prev) => {
+      const next = !prev;
+      if (next) {
+        cancelContinueTimer();
+        liveVoiceRef.current?.flushOutputAudio();
+      } else {
+        liveVoiceRef.current?.sendDirectorCue(
+          "[DIRECTOR_RESUME_FROM_PAUSE]: Continue explaining cleanly from where you paused."
+        );
+      }
+      return next;
+    });
+  }, [cancelContinueTimer]);
+
+  const askTypedQuestion = useCallback(
+    (question: string) => {
+      const clean = question.trim();
+      if (!clean) return;
+      cancelContinueTimer();
+      setIsPaused(false);
+      setIsTextDetourOpen(false);
+      setDoctorMood("explaining");
+      liveVoiceRef.current?.flushOutputAudio();
+      liveVoiceRef.current?.sendTextMessage(clean);
     },
-    [sessionId, audioEngine.activeSectionIndex]
+    [cancelContinueTimer]
   );
 
-  const updatePermissions = useCallback(
-    (patch: Partial<LecturerPermissions>) => {
-      setPermissions((prev) => ({ ...prev, ...patch }));
+  const handleQuizAnswer = useCallback(
+    (artifactId: string, selectedIndex: number, isCorrect: boolean, optionText: string) => {
+      cancelContinueTimer();
+      setAwaitingQuizAnswer(false);
+      setCanvasItems((prev) =>
+        prev.map((item) =>
+          item.id === artifactId ? { ...item, answeredIndex: selectedIndex } : item
+        )
+      );
+      setDoctorMood(isCorrect ? "emphasizing" : "explaining");
+      liveVoiceRef.current?.sendDirectorCue(
+        `[STUDENT_ANSWERED_QUIZ]: Student chose "${optionText}" (${
+          isCorrect ? "CORRECT" : "INCORRECT"
+        }). Acknowledge their answer warmly, explain why briefly, and advance the lecture.`
+      );
     },
-    []
+    [cancelContinueTimer]
   );
 
-  const updateViewport = useCallback(
-    (vp: LecturerViewport) => {
-      setLecturerViewport(vp);
+  const updatePermissions = useCallback((patch: Partial<LecturerPermissions>) => {
+    setPermissions((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const approvePendingStudyPrompt = useCallback(
+    async (alwaysAllow = false) => {
+      const prompt = pendingStudyPrompt;
+      if (!prompt) return;
+      setPendingStudyPrompt(null);
+
+      if (prompt.action === "flip_page") {
+        if (alwaysAllow) {
+          updatePermissions({ syncPdfPages: true });
+        }
+        pdfViewerRef.current?.jumpToPage(prompt.pageNumber);
+        onNavigateToPage(prompt.pageNumber);
+      } else {
+        if (alwaysAllow) {
+          updatePermissions({ allowAiAnnotations: true });
+        }
+        await addAnnotation({
+          anchorType: "pdf_page",
+          pageNumber: prompt.pageNumber,
+          quote: prompt.quote,
+          content: prompt.noteText || `High-yield pearl (p. ${prompt.pageNumber})`,
+          author: "ai",
+          lectureSessionId: sessionIdRef.current || undefined,
+        });
+      }
     },
-    [setLecturerViewport]
+    [addAnnotation, onNavigateToPage, pdfViewerRef, pendingStudyPrompt, updatePermissions]
   );
+
+  const addUserNoteToStudy = useCallback(
+    async (noteContent: string, pageNumber = currentPage) => {
+      const clean = noteContent.trim();
+      if (!clean) return;
+      await addAnnotation({
+        anchorType: "pdf_page",
+        pageNumber,
+        content: clean,
+        author: "user",
+        lectureSessionId: sessionIdRef.current || undefined,
+      });
+      setIsUserNoteOpen(false);
+      liveVoiceRef.current?.sendSilentContextUpdate(
+        `[SILENT STUDENT ACTION]: Student pinned their own note on page ${pageNumber}: "${clean}"`
+      );
+    },
+    [addAnnotation, currentPage]
+  );
+
+  const resetToTopicPicker = useCallback(() => {
+    cancelContinueTimer();
+    liveVoiceRef.current?.disconnect();
+    void flushSessionState();
+    setPhase("idle");
+    setSessionId(null);
+    sessionIdRef.current = null;
+    setActiveLectureSessionId(null);
+    setCanvasItems([]);
+    setOutline([]);
+    setPendingStudyPrompt(null);
+  }, [cancelContinueTimer, flushSessionState, setActiveLectureSessionId]);
 
   return {
     phase,
     sessionId,
-    lessonBoardId,
     scope,
+    stageMode,
+    setStageMode,
+    doctorMood,
     outline,
-    sections,
-    detourNodes,
+    activeBeatIndex,
+    canvasItems,
+    activeArtifactId,
+    setActiveArtifactId,
     permissions,
-    isFreeTrial,
-    billingError,
-    errorMessage,
+    updatePermissions,
+    isPaused,
+    togglePause,
     isFollowing,
     setIsFollowing,
     isTextDetourOpen,
     setIsTextDetourOpen,
-    isSubmittingDetour,
-    audioEngine,
-    voiceSession,
+    isUserNoteOpen,
+    setIsUserNoteOpen,
+    pendingStudyPrompt,
+    dismissPendingStudyPrompt: () => setPendingStudyPrompt(null),
+    approvePendingStudyPrompt,
+    addUserNoteToStudy,
+    billingError,
+    errorMessage,
+    liveVoice,
     startSession,
-    jumpToSection,
-    startDetour,
-    endDetour,
-    submitTextDetour,
-    updatePermissions,
-    updateViewport,
+    askTypedQuestion,
+    handleQuizAnswer,
+    resetToTopicPicker,
   };
 }

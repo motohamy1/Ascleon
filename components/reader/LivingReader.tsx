@@ -3129,6 +3129,8 @@ export default function LivingReader({
                     blueprint={liveBlueprint}
                     requestedExternalScope={requestedLecturerScope}
                     onActiveScopeChange={setLecturerActiveScope}
+                    onLanguageChange={setStudyLanguage}
+                    onVoiceChange={setLiveVoiceName}
                   />
                 </div>
               </div>

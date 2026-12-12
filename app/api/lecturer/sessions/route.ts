@@ -17,8 +17,15 @@ import {
 import { checkAndClaimLecturerAccess, refundCredits } from "@/lib/usage.server";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
+import { AVAILABLE_LIVE_VOICES, DEFAULT_LIVE_VOICE } from "@/lib/voice-config";
 import { DEFAULT_WHITEBOARD_VOICE, isValidWhiteboardVoice } from "@/lib/whiteboard/voices";
-import { LectureScopeSchema, type LectureOutlineItem, type LectureSectionSpec } from "@/types/lecturer";
+import {
+  LECTURER_LIVE_PIPELINE_VERSION,
+  LectureScopeSchema,
+  LecturerPermissionsSchema,
+  type LectureOutlineItem,
+  type LectureSectionSpec,
+} from "@/types/lecturer";
 
 export const maxDuration = 60;
 
@@ -28,6 +35,8 @@ const CreateLecturerSessionSchema = z.object({
   currentPage: z.number().int().min(1).default(1),
   language: z.enum(["en", "ar", "mixed"]).default("en"),
   voiceId: z.string().optional(),
+  mode: z.enum(["live", "legacy"]).optional().default("live"),
+  permissions: LecturerPermissionsSchema.optional(),
 });
 
 function isCatalogOrOwnedBook(book: { clerkId?: unknown } | null | undefined, userId: string): boolean {
@@ -119,10 +128,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid lecture session request" }, { status: 400 });
     }
 
-    const { bookId, currentPage, language } = parsed.data;
-    const voiceId = isValidWhiteboardVoice(parsed.data.voiceId)
+    const { bookId, currentPage, language, mode } = parsed.data;
+    const isValidLiveVoice = AVAILABLE_LIVE_VOICES.some((v) => v.id === parsed.data.voiceId);
+    const voiceId = isValidLiveVoice
       ? parsed.data.voiceId!
-      : DEFAULT_WHITEBOARD_VOICE;
+      : isValidWhiteboardVoice(parsed.data.voiceId)
+        ? parsed.data.voiceId!
+        : mode === "live"
+          ? DEFAULT_LIVE_VOICE
+          : DEFAULT_WHITEBOARD_VOICE;
 
     await connectToDatabase();
 
@@ -156,22 +170,31 @@ export async function POST(req: NextRequest) {
       language,
     }).lean();
 
-    const existingBoard = await LessonBoard.findOne({
-      bookId: String(book._id),
-      ownerClerkId,
-      scopeHash,
-      language,
-      pacing: "auto",
-      mode: "lecturer",
-      pipelineVersion: LECTURER_PIPELINE_VERSION,
-    }).lean();
+    const existingBoard =
+      mode === "legacy"
+        ? await LessonBoard.findOne({
+            bookId: String(book._id),
+            ownerClerkId,
+            scopeHash,
+            language,
+            pacing: "auto",
+            mode: "lecturer",
+            pipelineVersion: LECTURER_PIPELINE_VERSION,
+          }).lean()
+        : null;
 
-    const isCached = Boolean(
-      existingBoard &&
-        Array.isArray(existingBoard.sections) &&
-        existingBoard.sections.length > 0 &&
-        (existingBoard.sections[0] as unknown as { status?: string } | undefined)?.status === "ready"
-    );
+    const isCached =
+      mode === "live"
+        ? Boolean(
+            existingSession &&
+              Number(existingSession.pipelineVersion) === LECTURER_LIVE_PIPELINE_VERSION
+          )
+        : Boolean(
+            existingBoard &&
+              Array.isArray(existingBoard.sections) &&
+              existingBoard.sections.length > 0 &&
+              (existingBoard.sections[0] as unknown as { status?: string } | undefined)?.status === "ready"
+          );
 
     const access = await checkAndClaimLecturerAccess({
       clerkId: userId,
@@ -192,6 +215,89 @@ export async function POST(req: NextRequest) {
         },
         { status: access.statusCode || 402 }
       );
+    }
+
+    // Fast path for V3 Live Gemini Director sessions (< 1s startup, no blocking TTS)
+    if (mode === "live") {
+      if (
+        existingSession &&
+        Number(existingSession.pipelineVersion) === LECTURER_LIVE_PIPELINE_VERSION
+      ) {
+        if (parsed.data.permissions) {
+          await LectureSession.updateOne(
+            { _id: existingSession._id },
+            { $set: { permissions: parsed.data.permissions, voiceId } }
+          ).catch(() => {});
+        }
+        return NextResponse.json({
+          session: {
+            ...existingSession,
+            permissions: parsed.data.permissions || existingSession.permissions,
+            voiceId,
+            _id: String(existingSession._id),
+            bookId: String(existingSession.bookId),
+            lessonBoardId: existingSession.lessonBoardId
+              ? String(existingSession.lessonBoardId)
+              : undefined,
+            sections: [],
+          },
+        });
+      }
+
+      if (existingSession) {
+        await LectureSession.deleteOne({ _id: existingSession._id }).catch(() => {});
+      }
+
+      let liveDoc: InstanceType<typeof LectureSession>;
+      try {
+        liveDoc = await LectureSession.create({
+          clerkId: userId,
+          bookId: book._id,
+          bookSlug: book.slug,
+          pipelineVersion: LECTURER_LIVE_PIPELINE_VERSION,
+          scopeHash,
+          scope,
+          language,
+          voiceId,
+          stageMode: "doctor_focus",
+          canvasItems: [],
+          prewarmedAssets: null,
+          permissions: parsed.data.permissions || {
+            syncPdfPages: false,
+            allowAiAnnotations: false,
+          },
+          outline: [],
+          isFreeTrial: access.isFreeTrial && !access.isReplay,
+          status: "active",
+        });
+      } catch (createErr: unknown) {
+        const mongoCode =
+          createErr && typeof createErr === "object" && "code" in createErr
+            ? (createErr as { code?: unknown }).code
+            : undefined;
+        if (mongoCode === 11000 && access.isFreeTrial) {
+          return NextResponse.json(
+            {
+              error:
+                "Your Free plan includes 1 full AI Lecturer topic trial. Upgrade to unlock unlimited topics.",
+              errorCode: "FREE_TRIAL_EXHAUSTED",
+              isBillingError: true,
+            },
+            { status: 403 }
+          );
+        }
+        throw createErr;
+      }
+
+      const obj = liveDoc.toObject();
+      return NextResponse.json({
+        session: {
+          ...obj,
+          _id: String(liveDoc._id),
+          bookId: String(liveDoc.bookId),
+          sections: [],
+        },
+      });
     }
 
     // Fast path: resume existing session immediately

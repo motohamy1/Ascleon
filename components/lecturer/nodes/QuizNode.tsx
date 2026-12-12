@@ -5,43 +5,84 @@ import { Handle, Position } from "@xyflow/react";
 import { CheckCircle2, HelpCircle, XCircle } from "lucide-react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import { BiDiText } from "@/components/ui/BiDiText";
-import type { LectureSectionSpec } from "@/types/lecturer";
+import type { LectureSectionSpec, LiveCanvasArtifact } from "@/types/lecturer";
 
 interface QuizNodeProps {
   data: {
-    sectionIndex: number;
-    section: LectureSectionSpec;
+    sectionIndex?: number;
+    section?: LectureSectionSpec;
+    artifact?: LiveCanvasArtifact;
     sessionId?: string | null;
     topicTitle?: string;
+    isActive?: boolean;
+    onSelectOption?: (
+      artifactId: string,
+      selectedIndex: number,
+      isCorrect: boolean,
+      optionText: string
+    ) => void;
   };
 }
 
 export function QuizNode({ data }: QuizNodeProps) {
   const { recordQuizAttempt } = useStudyWorkspace();
-  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const [localSelectedIdx, setLocalSelectedIdx] = useState<number | null>(null);
 
-  const quiz = data.section.quizSpec;
+  const quiz = data.artifact?.quizSpec || data.section?.quizSpec;
   if (!quiz) return null;
+
+  const selectedIdx =
+    typeof data.artifact?.answeredIndex === "number"
+      ? data.artifact.answeredIndex
+      : localSelectedIdx;
 
   const isAnswered = selectedIdx !== null;
   const isCorrect = selectedIdx === quiz.correctIndex;
 
   const handleSelect = (idx: number) => {
     if (isAnswered) return;
-    setSelectedIdx(idx);
+    setLocalSelectedIdx(idx);
+    const correct = idx === quiz.correctIndex;
+    const optionText = quiz.options[idx] || "";
+    const topicTitle =
+      data.topicTitle || data.artifact?.title || data.section?.title || "Recall Check";
+
     void recordQuizAttempt({
-      topicTitle: data.topicTitle || data.section.title,
+      topicTitle,
       question: quiz.question,
       selectedIndex: idx,
-      isCorrect: idx === quiz.correctIndex,
+      isCorrect: correct,
       source: "lecturer",
       lectureSessionId: data.sessionId || undefined,
     });
+
+    if (data.artifact) {
+      data.onSelectOption?.(data.artifact.id, idx, correct, optionText);
+    }
   };
 
   return (
-    <div className="nodrag nowheel w-[320px] rounded-2xl border-2 border-[var(--study-border-strong)] bg-[var(--study-surface-solid)] p-3.5 text-[var(--study-text)] shadow-[var(--study-shadow)]">
+    <div
+      className={`nodrag nowheel w-[340px] rounded-2xl border-2 bg-[var(--study-surface-solid)] p-3.5 text-[var(--study-text)] shadow-[var(--study-shadow-lg)] ${
+        data.isActive
+          ? "border-[color:var(--orange)] ring-2 ring-[color:var(--orange)]/30"
+          : "border-[var(--study-border-strong)]"
+      }`}
+    >
+      <Handle
+        type="target"
+        position={Position.Left}
+        className="!h-2.5 !w-2.5 !border-0 !bg-[color:var(--orange)]"
+      />
+      <Handle
+        type="source"
+        position={Position.Right}
+        className="!h-2.5 !w-2.5 !border-0 !bg-[color:var(--orange)]"
+      />
       <Handle type="target" position={Position.Top} className="!opacity-0" />
+      <Handle type="source" position={Position.Top} id="top" className="!opacity-0" />
+      <Handle type="source" position={Position.Bottom} id="bottom" className="!opacity-0" />
+
       <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[color:var(--orange)]">
         <HelpCircle className="size-3.5" />
         <span>Recall Checkpoint</span>

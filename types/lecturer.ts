@@ -1,6 +1,32 @@
 import z from "zod";
 import type { BoardOp } from "./lesson-board";
+import type { BeatVectorData } from "./whiteboard-video";
 import type { StudyLanguage } from "@/lib/language";
+
+export const LECTURER_LIVE_PIPELINE_VERSION = 3;
+
+export const LecturerStageModeSchema = z.enum(["doctor_focus", "canvas_focus"]);
+export type LecturerStageMode = z.infer<typeof LecturerStageModeSchema>;
+
+export type DoctorMood =
+  | "explaining"
+  | "storytelling"
+  | "drawing"
+  | "emphasizing"
+  | "questioning"
+  | "listening"
+  | "thinking";
+
+export interface InfographicChartSpec {
+  chartType: "bar" | "line";
+  yLabel?: string;
+  series: Array<{
+    label: string;
+    value: number;
+    tone?: "neutral" | "normal" | "pathology";
+  }>;
+  takeaway?: string;
+}
 
 export const LectureScopeSchema = z.object({
   type: z.enum(["topic", "range"]),
@@ -141,6 +167,52 @@ export interface QuizAttemptRecord {
   createdAt: string;
 }
 
+export interface LiveCanvasArtifact {
+  id: string;
+  kind:
+    | "whiteboard"
+    | "clinical_card"
+    | "infographic_chart"
+    | "visual_sketch"
+    | "anatomy_3d"
+    | "quiz"
+    | "note_prompt";
+  title: string;
+  pageAnchor?: number;
+  createdAt: string;
+  status?: "loading" | "ready";
+  boardOps?: BoardOp[];
+  cardVariant?: "summary" | "comparison" | "pearl";
+  summary?: string;
+  bullets?: string[];
+  katexFormulas?: string[];
+  leftTitle?: string;
+  rightTitle?: string;
+  comparisonRows?: Array<{ left: string; right: string }>;
+  chartSpec?: InfographicChartSpec;
+  visualKind?: "analogy_comic" | "medical_sketch" | "pdf_figure";
+  caption?: string;
+  comicPanels?: Array<{ badge?: string; caption: string }>;
+  sketchPrompt?: string;
+  vectorData?: BeatVectorData;
+  figureRef?: {
+    pageNumber: number;
+    rectPct: FigureRectPct;
+  };
+  anatomy3dSpec?: {
+    organKey: string;
+    subtitle?: string;
+  };
+  quizSpec?: QuizCheckpointSpec;
+  answeredIndex?: number;
+  noteSuggestion?: HighYieldSuggestion;
+}
+
+export interface PrewarmedAssetBank {
+  roadmap: LectureOutlineItem[];
+  assets: LiveCanvasArtifact[];
+}
+
 export interface LectureOutlineItem {
   sectionIndex: number;
   title: string;
@@ -153,7 +225,8 @@ export interface LectureSessionDTO {
   clerkId: string;
   bookId: string;
   bookSlug: string;
-  lessonBoardId: string;
+  lessonBoardId?: string;
+  pipelineVersion?: number;
   scopeHash: string;
   scope: LectureScope;
   language: StudyLanguage;
@@ -161,6 +234,9 @@ export interface LectureSessionDTO {
   pinnedTtsModel?: string;
   currentSectionIndex: number;
   currentOffsetMs: number;
+  stageMode?: LecturerStageMode;
+  canvasItems?: LiveCanvasArtifact[];
+  prewarmedAssets?: PrewarmedAssetBank | null;
   viewport: LecturerViewport;
   permissions: LecturerPermissions;
   detourNodes: DetourNodeRecord[];

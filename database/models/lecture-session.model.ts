@@ -5,14 +5,18 @@ import type {
   LectureOutlineItem,
   LectureScope,
   LecturerPermissions,
+  LecturerStageMode,
   LecturerViewport,
+  LiveCanvasArtifact,
+  PrewarmedAssetBank,
 } from "@/types/lecturer";
 
 export interface ILectureSessionDocument extends Document {
   clerkId: string;
   bookId: Schema.Types.ObjectId;
   bookSlug: string;
-  lessonBoardId: Schema.Types.ObjectId;
+  lessonBoardId?: Schema.Types.ObjectId;
+  pipelineVersion?: number;
   scopeHash: string;
   scope: LectureScope;
   language: StudyLanguage;
@@ -21,6 +25,9 @@ export interface ILectureSessionDocument extends Document {
   outline: LectureOutlineItem[];
   currentSectionIndex: number;
   currentOffsetMs: number;
+  stageMode?: LecturerStageMode;
+  canvasItems?: LiveCanvasArtifact[];
+  prewarmedAssets?: PrewarmedAssetBank | null;
   viewport: LecturerViewport;
   permissions: LecturerPermissions;
   detourNodes: DetourNodeRecord[];
@@ -35,7 +42,8 @@ const LectureSessionSchema = new Schema<ILectureSessionDocument>(
     clerkId: { type: String, required: true, index: true },
     bookId: { type: Schema.Types.ObjectId, ref: "Book", required: true, index: true },
     bookSlug: { type: String, required: true },
-    lessonBoardId: { type: Schema.Types.ObjectId, ref: "LessonBoard", required: true },
+    lessonBoardId: { type: Schema.Types.ObjectId, ref: "LessonBoard", required: false },
+    pipelineVersion: { type: Number, default: 3 },
     scopeHash: { type: String, required: true },
     scope: { type: Schema.Types.Mixed, required: true },
     language: { type: String, enum: ["en", "ar", "mixed"], default: "en" },
@@ -44,6 +52,13 @@ const LectureSessionSchema = new Schema<ILectureSessionDocument>(
     outline: { type: Schema.Types.Mixed, default: [] },
     currentSectionIndex: { type: Number, default: 0 },
     currentOffsetMs: { type: Number, default: 0 },
+    stageMode: {
+      type: String,
+      enum: ["doctor_focus", "canvas_focus"],
+      default: "doctor_focus",
+    },
+    canvasItems: { type: Schema.Types.Mixed, default: [] },
+    prewarmedAssets: { type: Schema.Types.Mixed, default: null },
     viewport: { type: Schema.Types.Mixed, default: () => ({ x: 0, y: 0, zoom: 1 }) },
     permissions: {
       type: Schema.Types.Mixed,

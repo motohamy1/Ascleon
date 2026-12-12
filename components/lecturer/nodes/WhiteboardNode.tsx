@@ -1,68 +1,115 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { Handle, Position } from "@xyflow/react";
-import { Maximize2, PenTool } from "lucide-react";
-import { HandwrittenBoardSurface } from "@/components/board/HandwrittenBoardSurface";
+import { Eraser, Maximize2, Pen, PenTool } from "lucide-react";
+import { HandwrittenBoardSurface, type InkTool } from "@/components/board/HandwrittenBoardSurface";
 import { layoutBoardOps } from "@/lib/board/ops-layout";
 import type { LessonSection } from "@/types/lesson-board";
-import type { LectureSectionSpec } from "@/types/lecturer";
+import type { LectureSectionSpec, LiveCanvasArtifact } from "@/types/lecturer";
 
 interface WhiteboardNodeProps {
   data: {
-    sectionIndex: number;
-    section: LectureSectionSpec;
+    sectionIndex?: number;
+    section?: LectureSectionSpec;
+    artifact?: LiveCanvasArtifact;
     isActive?: boolean;
     fraction?: number;
     isPlaying?: boolean;
-    onExpandFocusStage?: (sectionIndex: number) => void;
+    onExpandFocusStage?: (idOrIdx: string | number) => void;
   };
 }
 
 export function WhiteboardNode({ data }: WhiteboardNodeProps) {
-  const { section, sectionIndex, isActive, fraction = 1, isPlaying = false } = data;
+  const { section, artifact, sectionIndex = 0, isActive, fraction = 1, isPlaying = false } = data;
+  const [inlineTool, setInlineTool] = useState<InkTool>("none");
+
+  const boardTitle = artifact?.title || section?.title || "Interactive Whiteboard";
+  const expandKey = artifact ? artifact.id : sectionIndex;
 
   const layout = useMemo(() => {
+    const boardOps = artifact?.boardOps || section?.boardOps || [];
     const asLessonSection: LessonSection = {
-      id: `sec-${sectionIndex}`,
-      title: section.title,
+      id: artifact ? artifact.id : `sec-${sectionIndex}`,
+      title: boardTitle,
       kind: "mechanism",
       nodes: [],
       script: [],
-      ops: section.boardOps,
+      ops: boardOps,
     };
     return layoutBoardOps({
-      lessonId: `lecturer-${sectionIndex}`,
+      lessonId: artifact ? artifact.id : `lecturer-${sectionIndex}`,
       section: asLessonSection,
       sectionIndex,
       links: [],
     });
-  }, [section.title, section.boardOps, sectionIndex]);
+  }, [artifact, section, boardTitle, sectionIndex]);
 
   return (
     <div
-      className={`w-[360px] rounded-2xl border-2 bg-[var(--study-surface-solid)] p-2.5 shadow-[var(--study-shadow)] ${
+      className={`w-[380px] rounded-2xl border-2 bg-[var(--study-surface-solid)] p-2.5 shadow-[var(--study-shadow-lg)] ${
         isActive
-          ? "border-[color:var(--orange)]"
+          ? "border-[color:var(--orange)] ring-2 ring-[color:var(--orange)]/25"
           : "border-[var(--study-border-strong)]"
       }`}
     >
+      <Handle
+        type="target"
+        position={Position.Left}
+        className="!h-2.5 !w-2.5 !border-0 !bg-[color:var(--orange)]"
+      />
+      <Handle
+        type="source"
+        position={Position.Right}
+        className="!h-2.5 !w-2.5 !border-0 !bg-[color:var(--orange)]"
+      />
       <Handle type="target" position={Position.Top} className="!opacity-0" />
-      <div className="mb-1.5 flex items-center justify-between px-1">
-        <span className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--study-text)]">
-          <PenTool className="size-3.5 text-[color:var(--orange)]" />
-          <span>Interactive Whiteboard</span>
+      <Handle type="source" position={Position.Top} id="top" className="!opacity-0" />
+      <Handle type="source" position={Position.Bottom} id="bottom" className="!opacity-0" />
+
+      <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
+        <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-bold text-[var(--study-text)]">
+          <PenTool className="size-3.5 shrink-0 text-[color:var(--orange)]" />
+          <span className="truncate">{boardTitle}</span>
         </span>
-        {data.onExpandFocusStage && (
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
-            onClick={() => data.onExpandFocusStage?.(sectionIndex)}
-            className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:bg-[var(--study-glass-hover)]"
+            onClick={() => setInlineTool((t) => (t === "pen" ? "none" : "pen"))}
+            className={`nodrag flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+              inlineTool === "pen"
+                ? "border-[color:var(--orange)] bg-[color:var(--orange)]/15 text-[color:var(--orange)]"
+                : "border-[var(--study-border)] hover:bg-[var(--study-glass-hover)]"
+            }`}
+            title="Draw directly on board"
           >
-            <Maximize2 className="size-3" />
-            <span>Focus & Draw</span>
+            <Pen className="size-2.5" />
           </button>
-        )}
+          {inlineTool !== "none" && (
+            <button
+              type="button"
+              onClick={() => setInlineTool((t) => (t === "eraser" ? "pen" : "eraser"))}
+              className={`nodrag flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                inlineTool === "eraser"
+                  ? "border-[color:var(--orange)] bg-[color:var(--orange)]/15 text-[color:var(--orange)]"
+                  : "border-[var(--study-border)] hover:bg-[var(--study-glass-hover)]"
+              }`}
+              title="Eraser"
+            >
+              <Eraser className="size-2.5" />
+            </button>
+          )}
+          {data.onExpandFocusStage && (
+            <button
+              type="button"
+              onClick={() => data.onExpandFocusStage?.(expandKey)}
+              className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:bg-[var(--study-glass-hover)]"
+            >
+              <Maximize2 className="size-3" />
+              <span>Expand</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="nodrag nowheel aspect-video w-full overflow-hidden rounded-xl border border-[var(--study-border)] bg-[#FCFBF8]">
@@ -70,7 +117,7 @@ export function WhiteboardNode({ data }: WhiteboardNodeProps) {
           layout={layout}
           fraction={isActive ? fraction : 1}
           isPlaying={Boolean(isActive && isPlaying)}
-          inkTool="none"
+          inkTool={inlineTool}
         />
       </div>
     </div>
