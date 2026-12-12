@@ -57,9 +57,17 @@ export interface UseLiveVoiceOptions {
     id: string;
     name: string;
     args: Record<string, unknown>;
-  }) => Promise<Record<string, unknown> | null>;
+  }) => Promise<
+    | Record<string, unknown>
+    | {
+        __scheduling: "SILENT" | "WHEN_IDLE" | "INTERRUPT";
+        output: Record<string, unknown>;
+      }
+    | null
+  >;
   allowMicFallback?: boolean;
   onTurnDrain?: () => void;
+  onUserSpeechTurn?: (text: string) => void;
 }
 
 export type LiveVoiceStatus =
@@ -178,13 +186,21 @@ export function useLiveVoice({
   onCustomToolCall,
   allowMicFallback = false,
   onTurnDrain,
+  onUserSpeechTurn,
 }: UseLiveVoiceOptions) {
   const [status, setStatus] = useState<LiveVoiceStatus>("idle");
   const [isMuted, setIsMuted] = useState(Boolean(controlledMuted));
+  const [prevControlledMuted, setPrevControlledMuted] = useState(controlledMuted);
+  if (controlledMuted !== prevControlledMuted) {
+    setPrevControlledMuted(controlledMuted);
+    if (typeof controlledMuted === "boolean") {
+      setIsMuted(controlledMuted);
+    }
+  }
   const [isHoldToTalkActive, setIsHoldToTalkActive] = useState(false);
   const [messages, setMessages] = useState<LiveVoiceMessage[]>([]);
   const [currentCaption, setCurrentCaption] = useState("");
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessageState] = useState<string | null>(null);
   const [activeVisualTrigger, setActiveVisualTrigger] = useState<VisualTriggerEvent | null>(null);
   const [activeToolStatus, setActiveToolStatus] = useState<string | null>(null);
 
@@ -198,6 +214,10 @@ export function useLiveVoice({
   const silentGainRef = useRef<GainNode | null>(null);
 
   const statusRef = useRef<LiveVoiceStatus>("idle");
+  const lastErrorRef = useRef<string | null>(null);
+  const endpointOverrideRef = useRef<string | null>(null);
+  const bodyOverrideRef = useRef<Record<string, unknown> | null>(null);
+  const sawAudioInTurnRef = useRef(false);
   const isMutedRef = useRef(Boolean(controlledMuted));
   const noisyPlaceRef = useRef(noisyPlace);
   const isHoldToTalkActiveRef = useRef(false);
@@ -230,32 +250,52 @@ export function useLiveVoice({
   const onCustomToolCallRef = useRef(onCustomToolCall);
   const allowMicFallbackRef = useRef(allowMicFallback);
   const onTurnDrainRef = useRef(onTurnDrain);
+  const onUserSpeechTurnRef = useRef(onUserSpeechTurn);
   const latestPageTextRef = useRef<string>(selectedText || pageText || "");
   const latestPageNumRef = useRef<number>(pageNumber);
   const latestBookTitleRef = useRef<string>(bookTitle);
+  const connectInternalRef = useRef<((isReconnect: boolean) => Promise<boolean>) | null>(null);
   const prevLanguageRef = useRef<StudyLanguage>(language);
   const prevVoiceNameRef = useRef<string>(voiceName);
   const prevTeachingModeRef = useRef<VoiceTeachingMode>(teachingMode);
 
-  latestBookIdRef.current = bookId;
-  latestBookTopicRef.current = bookTopic;
-  latestStudyScopeRef.current = studyScope;
-  latestTopicMapRef.current = topicMap;
-  latestLanguageRef.current = language;
-  latestTeachingModeRef.current = teachingMode;
-  snippedDiagramUrlRef.current = snippedDiagramUrl;
-  onCapturePageVisualRef.current = onCapturePageVisual;
-  onNavigateToPageRef.current = onNavigateToPage;
-  onVisualTriggerRef.current = onVisualTrigger;
-  latestPageTextRef.current = (selectedText || pageText || "").trim();
-  latestPageNumRef.current = pageNumber;
-  latestBookTitleRef.current = bookTitle;
+  useEffect(() => {
+    latestBookIdRef.current = bookId;
+    latestBookTopicRef.current = bookTopic;
+    latestStudyScopeRef.current = studyScope;
+    latestTopicMapRef.current = topicMap;
+    latestLanguageRef.current = language;
+    latestTeachingModeRef.current = teachingMode;
+    snippedDiagramUrlRef.current = snippedDiagramUrl;
+    onCapturePageVisualRef.current = onCapturePageVisual;
+    onNavigateToPageRef.current = onNavigateToPage;
+    onVisualTriggerRef.current = onVisualTrigger;
+    latestPageTextRef.current = (selectedText || pageText || "").trim();
+    latestPageNumRef.current = pageNumber;
+    latestBookTitleRef.current = bookTitle;
+  }, [
+    bookId,
+    bookTopic,
+    studyScope,
+    topicMap,
+    language,
+    teachingMode,
+    snippedDiagramUrl,
+    onCapturePageVisual,
+    onNavigateToPage,
+    onVisualTrigger,
+    selectedText,
+    pageText,
+    pageNumber,
+    bookTitle,
+  ]);
 
   useEffect(() => {
     onCustomToolCallRef.current = onCustomToolCall;
     allowMicFallbackRef.current = allowMicFallback;
     onTurnDrainRef.current = onTurnDrain;
-  }, [onCustomToolCall, allowMicFallback, onTurnDrain]);
+    onUserSpeechTurnRef.current = onUserSpeechTurn;
+  }, [onCustomToolCall, allowMicFallback, onTurnDrain, onUserSpeechTurn]);
 
   // Visual level refs updated by worklets, read by rAF loop (zero React re-renders per frame)
   const inputLevelRef = useRef(0);
@@ -273,6 +313,11 @@ export function useLiveVoice({
     reconnectCount: 0,
   });
 
+  const setErrorMessage = useCallback((msg: string | null) => {
+    lastErrorRef.current = msg;
+    setErrorMessageState(msg);
+  }, []);
+
   const updateStatus = useCallback((next: LiveVoiceStatus) => {
     statusRef.current = next;
     setStatus(next);
@@ -285,12 +330,6 @@ export function useLiveVoice({
       };
     }
   }, []);
-
-  useEffect(() => {
-    if (typeof controlledMuted === "boolean") {
-      setIsMuted(controlledMuted);
-    }
-  }, [controlledMuted]);
 
   useEffect(() => {
     if (outputGainRef.current) {
@@ -405,6 +444,7 @@ export function useLiveVoice({
     }
     isPlayerPlayingRef.current = false;
     turnFinishedOnServerRef.current = false;
+    sawAudioInTurnRef.current = false;
     stopVisualizerLoop();
   }, [cleanupInputAudio, stopVisualizerLoop]);
 
@@ -421,6 +461,7 @@ export function useLiveVoice({
           time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         },
       ]);
+      onUserSpeechTurnRef.current?.(text);
     }
   }, []);
 
@@ -443,12 +484,49 @@ export function useLiveVoice({
     }
   }, []);
 
+  const finishTurnDrain = useCallback(() => {
+    if (drainWatchdogRef.current !== null) {
+      window.clearTimeout(drainWatchdogRef.current);
+      drainWatchdogRef.current = null;
+    }
+    isPlayerPlayingRef.current = false;
+    turnFinishedOnServerRef.current = false;
+    sawAudioInTurnRef.current = false;
+    commitMentorCaption(false);
+    if (statusRef.current === "speaking") {
+      updateStatus("listening");
+    }
+    onTurnDrainRef.current?.();
+  }, [commitMentorCaption, updateStatus]);
+
+  const armDrainStallWatchdog = useCallback(
+    (ms = 2600) => {
+      if (drainWatchdogRef.current !== null) {
+        window.clearTimeout(drainWatchdogRef.current);
+      }
+      drainWatchdogRef.current = window.setTimeout(() => {
+        drainWatchdogRef.current = null;
+        if (turnFinishedOnServerRef.current && statusRef.current === "speaking") {
+          finishTurnDrain();
+        }
+      }, ms);
+    },
+    [finishTurnDrain]
+  );
+
   const flushPendingMessages = useCallback(() => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
     while (pendingTextQueueRef.current.length > 0) {
       const text = pendingTextQueueRef.current.shift();
       if (text) {
-        wsRef.current.send(JSON.stringify({ realtimeInput: { text } }));
+        wsRef.current.send(
+          JSON.stringify({
+            clientContent: {
+              turns: [{ role: "user", parts: [{ text }] }],
+              turnComplete: true,
+            },
+          })
+        );
       }
     }
   }, []);
@@ -457,19 +535,25 @@ export function useLiveVoice({
 
   const fetchToken = useCallback(
     async (forceFresh = false): Promise<CachedToken> => {
+      const effectiveEndpoint = endpointOverrideRef.current || customTokenEndpoint || "/api/voice/token";
+      const effectiveCustomBody = {
+        ...(customTokenBody || {}),
+        ...(bodyOverrideRef.current || {}),
+      };
+      const effectiveCacheKey = `${effectiveEndpoint}|${bookId}|${bookTitle}|${pageNumber}|${language}|${teachingMode}|${voiceName}|${noisyPlace}|${(selectedText || "").slice(0, 80)}|${JSON.stringify(effectiveCustomBody)}`;
+
       const cached = cachedTokenRef.current;
       const now = Date.now();
       if (
         !forceFresh &&
         cached &&
-        cached.key === tokenCacheKey &&
+        cached.key === effectiveCacheKey &&
         now - cached.fetchedAt < 3 * 60 * 1000
       ) {
         return cached;
       }
 
-      const endpoint = customTokenEndpoint || "/api/voice/token";
-      const tokenRes = await fetch(endpoint, {
+      const tokenRes = await fetch(effectiveEndpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: AbortSignal.timeout(12_000),
@@ -488,7 +572,7 @@ export function useLiveVoice({
           voiceName,
           noisyPlace,
           resumptionHandle: resumptionHandleRef.current,
-          ...(customTokenBody || {}),
+          ...effectiveCustomBody,
         }),
       });
 
@@ -508,7 +592,7 @@ export function useLiveVoice({
       ];
 
       const fresh: CachedToken = {
-        key: tokenCacheKey,
+        key: effectiveCacheKey,
         token: data.token,
         model: data.model || `models/${LIVE_VOICE_MODEL}`,
         systemInstruction: data.systemInstruction || "",
@@ -522,7 +606,6 @@ export function useLiveVoice({
       return fresh;
     },
     [
-      tokenCacheKey,
       customTokenEndpoint,
       customTokenBody,
       extraToolDeclarations,
@@ -541,6 +624,10 @@ export function useLiveVoice({
       noisyPlace,
     ]
   );
+
+  useEffect(() => {
+    void tokenCacheKey;
+  }, [tokenCacheKey]);
 
   const prefetchToken = useCallback(() => {
     if (statusRef.current !== "idle") return;
@@ -597,27 +684,28 @@ export function useLiveVoice({
       playerNode.port.onmessage = (event) => {
         if (event.data?.type === "level") {
           outputLevelRef.current = event.data.rms || 0;
+          if (turnFinishedOnServerRef.current && isPlayerPlayingRef.current) {
+            armDrainStallWatchdog(2600);
+          }
         } else if (event.data?.type === "playback_state") {
           isPlayerPlayingRef.current = Boolean(event.data.playing);
           if (typeof event.data.underruns === "number") {
             metricsRef.current.underrunCount = event.data.underruns;
             syncMetrics();
           }
-          if (!event.data.playing && turnFinishedOnServerRef.current && statusRef.current === "speaking") {
-            if (drainWatchdogRef.current !== null) {
-              window.clearTimeout(drainWatchdogRef.current);
-              drainWatchdogRef.current = null;
-            }
-            turnFinishedOnServerRef.current = false;
-            updateStatus("listening");
-            onTurnDrainRef.current?.();
+          if (!event.data.playing && turnFinishedOnServerRef.current) {
+            finishTurnDrain();
           }
         }
       };
     } else if (outputAudioCtxRef.current.state === "suspended") {
       await outputAudioCtxRef.current.resume();
     }
-  }, [isOutputMuted, syncMetrics, updateStatus]);
+  }, [armDrainStallWatchdog, finishTurnDrain, isOutputMuted, syncMetrics]);
+
+  const primeOutputAudio = useCallback(() => {
+    void ensureOutputPipeline().catch(() => {});
+  }, [ensureOutputPipeline]);
 
   const sendVisualSnapshot = useCallback((imageDataUrl: string, promptCue?: string): boolean => {
     const parsed = parseDataUrlImage(imageDataUrl);
@@ -668,7 +756,22 @@ export function useLiveVoice({
   }, [cleanupAllAudio, commitUserCaption, commitMentorCaption, updateStatus]);
 
   const connectInternal = useCallback(
-    async (isReconnect: boolean): Promise<boolean> => {
+    async (
+      isReconnect: boolean,
+      overrides?: {
+        customTokenEndpoint?: string;
+        customTokenBody?: Record<string, unknown>;
+        forceFreshToken?: boolean;
+      }
+    ): Promise<boolean> => {
+      if (overrides) {
+        endpointOverrideRef.current = overrides.customTokenEndpoint ?? null;
+        bodyOverrideRef.current = overrides.customTokenBody ?? null;
+        if (overrides.forceFreshToken) {
+          cachedTokenRef.current = null;
+          resumptionHandleRef.current = null;
+        }
+      }
       if (connectingPromiseRef.current) {
         return connectingPromiseRef.current;
       }
@@ -718,7 +821,7 @@ export function useLiveVoice({
                 : Promise.reject(new Error("Microphone is not supported in this browser."));
 
           const [tokenInfo, stream] = await Promise.all([
-            fetchToken(isReconnect),
+            fetchToken(isReconnect || Boolean(overrides?.forceFreshToken)),
             micPromise,
             ensureOutputPipeline(),
           ]);
@@ -745,7 +848,7 @@ export function useLiveVoice({
                   !connectingPromiseRef.current
                 ) {
                   reconnectAttemptsRef.current = 0;
-                  connectInternal(true);
+                  void connectInternalRef.current?.(true);
                 }
               };
             });
@@ -874,7 +977,7 @@ export function useLiveVoice({
                 if (data.goAway && !manualDisconnectRef.current) {
                   metricsRef.current.reconnectCount++;
                   syncMetrics();
-                  connectInternal(true);
+                  void connectInternalRef.current?.(true);
                   return;
                 }
 
@@ -934,6 +1037,7 @@ export function useLiveVoice({
 
                     for (const part of sc.modelTurn.parts) {
                       if (part.inlineData?.data && playerNodeRef.current) {
+                        sawAudioInTurnRef.current = true;
                         if (
                           metricsRef.current.firstAudioLatencyMs === 0 &&
                           metricsRef.current.connectStartedAt > 0
@@ -973,24 +1077,10 @@ export function useLiveVoice({
                     if (playerNodeRef.current) {
                       playerNodeRef.current.port.postMessage({ command: "drain" });
                     }
-                    commitMentorCaption(false);
-                    if (!isPlayerPlayingRef.current) {
-                      turnFinishedOnServerRef.current = false;
-                      updateStatus("listening");
-                      onTurnDrainRef.current?.();
+                    if (!sawAudioInTurnRef.current && !isPlayerPlayingRef.current) {
+                      finishTurnDrain();
                     } else {
-                      if (drainWatchdogRef.current !== null) {
-                        window.clearTimeout(drainWatchdogRef.current);
-                      }
-                      drainWatchdogRef.current = window.setTimeout(() => {
-                        drainWatchdogRef.current = null;
-                        if (turnFinishedOnServerRef.current && statusRef.current === "speaking") {
-                          isPlayerPlayingRef.current = false;
-                          turnFinishedOnServerRef.current = false;
-                          updateStatus("listening");
-                          onTurnDrainRef.current?.();
-                        }
-                      }, 4000);
+                      armDrainStallWatchdog(2600);
                     }
                   }
                 }
@@ -1007,6 +1097,7 @@ export function useLiveVoice({
                       id: string;
                       name: string;
                       response: { output: Record<string, unknown> };
+                      scheduling?: "SILENT" | "WHEN_IDLE" | "INTERRUPT";
                     }> = [];
 
                     for (const call of calls) {
@@ -1155,11 +1246,31 @@ export function useLiveVoice({
                             args: callArgs,
                           });
                           if (customOutput) {
-                            responses.push({
-                              id: call.id,
-                              name: call.name,
-                              response: { output: customOutput },
-                            });
+                            if (
+                              "__scheduling" in customOutput &&
+                              typeof customOutput.__scheduling === "string" &&
+                              "output" in customOutput &&
+                              customOutput.output &&
+                              typeof customOutput.output === "object"
+                            ) {
+                              responses.push({
+                                id: call.id,
+                                name: call.name,
+                                response: {
+                                  output: customOutput.output as Record<string, unknown>,
+                                },
+                                scheduling: customOutput.__scheduling as
+                                  | "SILENT"
+                                  | "WHEN_IDLE"
+                                  | "INTERRUPT",
+                              });
+                            } else {
+                              responses.push({
+                                id: call.id,
+                                name: call.name,
+                                response: { output: customOutput },
+                              });
+                            }
                           }
                         } catch (customErr) {
                           responses.push({
@@ -1229,7 +1340,7 @@ export function useLiveVoice({
                 }
                 setTimeout(() => {
                   if (!manualDisconnectRef.current) {
-                    connectInternal(true);
+                    void connectInternalRef.current?.(true);
                   }
                 }, retryDelays[attemptIdx]);
                 return;
@@ -1288,10 +1399,24 @@ export function useLiveVoice({
       sendVisualSnapshot,
       updateStatus,
       syncMetrics,
+      finishTurnDrain,
+      armDrainStallWatchdog,
+      setErrorMessage,
     ]
   );
 
-  const connect = useCallback(() => connectInternal(false), [connectInternal]);
+  useEffect(() => {
+    connectInternalRef.current = (isReconnect: boolean) => connectInternal(isReconnect);
+  }, [connectInternal]);
+
+  const connect = useCallback(
+    (overrides?: {
+      customTokenEndpoint?: string;
+      customTokenBody?: Record<string, unknown>;
+      forceFreshToken?: boolean;
+    }) => connectInternal(false, overrides),
+    [connectInternal]
+  );
 
   // If noisyPlace changes mid-session, reconnect seamlessly with sessionResumption
   useEffect(() => {
@@ -1346,8 +1471,20 @@ export function useLiveVoice({
         time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       },
     ]);
+    if (statusRef.current === "speaking" && playerNodeRef.current) {
+      playerNodeRef.current.port.postMessage({ command: "flush" });
+      isPlayerPlayingRef.current = false;
+      turnFinishedOnServerRef.current = false;
+    }
     if (wsRef.current?.readyState === WebSocket.OPEN && isSetupCompleteRef.current) {
-      wsRef.current.send(JSON.stringify({ realtimeInput: { text: cleanText } }));
+      wsRef.current.send(
+        JSON.stringify({
+          clientContent: {
+            turns: [{ role: "user", parts: [{ text: cleanText }] }],
+            turnComplete: true,
+          },
+        })
+      );
     } else {
       pendingTextQueueRef.current.push(cleanText);
     }
@@ -1462,6 +1599,8 @@ export function useLiveVoice({
       pageSyncTimerRef.current = null;
     }
     disconnect();
+    endpointOverrideRef.current = null;
+    bodyOverrideRef.current = null;
     resumptionHandleRef.current = null;
     cachedTokenRef.current = null;
     inputCaptionAccRef.current = "";
@@ -1469,7 +1608,7 @@ export function useLiveVoice({
     setCurrentCaption("");
     setErrorMessage(null);
     setActiveToolStatus(null);
-  }, [disconnect]);
+  }, [disconnect, setErrorMessage]);
 
   // Mobile backgrounding & network recovery listeners
   useEffect(() => {
@@ -1550,12 +1689,21 @@ export function useLiveVoice({
     const clean = text.trim();
     if (!clean) return false;
     if (wsRef.current?.readyState === WebSocket.OPEN && isSetupCompleteRef.current) {
-      wsRef.current.send(JSON.stringify({ realtimeInput: { text: clean } }));
+      wsRef.current.send(
+        JSON.stringify({
+          clientContent: {
+            turns: [{ role: "user", parts: [{ text: clean }] }],
+            turnComplete: true,
+          },
+        })
+      );
       return true;
     }
     pendingTextQueueRef.current.push(clean);
     return false;
   }, []);
+
+  const getLastError = useCallback(() => lastErrorRef.current, []);
 
   return {
     status,
@@ -1571,6 +1719,8 @@ export function useLiveVoice({
     reconnectSession,
     resetSession,
     prefetchToken,
+    primeOutputAudio,
+    getLastError,
     bindVisualizerElement,
     sendTextMessage,
     sendDirectorCue,

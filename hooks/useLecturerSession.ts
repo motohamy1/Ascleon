@@ -10,8 +10,8 @@ import {
   LECTURER_DIRECTOR_TOOL_DECLARATIONS,
   materializeArtifactFromToolCall,
 } from "@/lib/lecturer/live-director";
-import { VOICE_LIVE_TOOL_DECLARATIONS } from "@/lib/voice/mentor-engine";
 import { DEFAULT_LIVE_VOICE } from "@/lib/voice-config";
+import type { InkStroke } from "@/lib/board/prng-sketch";
 import type { BeatVectorData } from "@/types/whiteboard-video";
 import type {
   DoctorMood,
@@ -39,6 +39,31 @@ export interface PendingStudyPrompt {
   quote?: string;
 }
 
+const PERMS_STORAGE_KEY = "ascleon_lecturer_permissions_v1";
+
+function loadInitialPermissions(): LecturerPermissions {
+  if (typeof window === "undefined") {
+    return { syncPdfPages: true, allowAiAnnotations: true };
+  }
+  try {
+    const raw = window.localStorage.getItem(PERMS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LecturerPermissions>;
+      return {
+        syncPdfPages:
+          typeof parsed.syncPdfPages === "boolean" ? parsed.syncPdfPages : true,
+        allowAiAnnotations:
+          typeof parsed.allowAiAnnotations === "boolean"
+            ? parsed.allowAiAnnotations
+            : true,
+      };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return { syncPdfPages: true, allowAiAnnotations: true };
+}
+
 export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LIVE_VOICE) {
   const {
     bookId,
@@ -54,16 +79,14 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
   const [phase, setPhase] = useState<LecturerPhase>("idle");
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [scope, setScope] = useState<LectureScope | null>(null);
-  const [stageMode, setStageMode] = useState<LecturerStageMode>("doctor_focus");
+  const [stageMode, setStageModeState] = useState<LecturerStageMode>("doctor_focus");
+  const [isDoctorSpotlight, setIsDoctorSpotlight] = useState(false);
   const [doctorMood, setDoctorMood] = useState<DoctorMood>("explaining");
   const [outline, setOutline] = useState<LectureOutlineItem[]>([]);
   const [activeBeatIndex, setActiveBeatIndex] = useState(0);
   const [canvasItems, setCanvasItems] = useState<LiveCanvasArtifact[]>([]);
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
-  const [permissions, setPermissions] = useState<LecturerPermissions>({
-    syncPdfPages: false,
-    allowAiAnnotations: false,
-  });
+  const [permissions, setPermissions] = useState<LecturerPermissions>(loadInitialPermissions);
   const [isPaused, setIsPaused] = useState(false);
   const [awaitingQuizAnswer, setAwaitingQuizAnswer] = useState(false);
   const [isLectureComplete, setIsLectureComplete] = useState(false);
@@ -76,13 +99,13 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
 
   const prewarmedBankRef = useRef<PrewarmedAssetBank | null>(null);
   const continueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const startWatchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingConnectRef = useRef<{
-    sessionId: string;
-    hasPriorCanvas: boolean;
-    priorCount: number;
-    topicTitle: string;
-  } | null>(null);
+  const pendingContextQueueRef = useRef<string[]>([]);
+  const turnsSinceLastVisualRef = useRef(0);
+  const lastAiNoteAtRef = useRef(0);
+  const hasModelActivityRef = useRef(false);
+
   const sessionIdRef = useRef<string | null>(null);
   const permissionsRef = useRef(permissions);
   const isPausedRef = useRef(isPaused);
@@ -91,6 +114,7 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
   const phaseRef = useRef(phase);
   const canvasItemsRef = useRef(canvasItems);
   const stageModeRef = useRef(stageMode);
+  const currentPageRef = useRef(currentPage);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -101,6 +125,7 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
     phaseRef.current = phase;
     canvasItemsRef.current = canvasItems;
     stageModeRef.current = stageMode;
+    currentPageRef.current = currentPage;
   }, [
     sessionId,
     permissions,
@@ -110,6 +135,7 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
     phase,
     canvasItems,
     stageMode,
+    currentPage,
   ]);
 
   const extraDeclarations = useMemo(
@@ -133,6 +159,36 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
     if (continueTimerRef.current) {
       clearTimeout(continueTimerRef.current);
       continueTimerRef.current = null;
+    }
+  }, []);
+
+  const cancelStartWatchdog = useCallback(() => {
+    if (startWatchdogTimerRef.current) {
+      clearTimeout(startWatchdogTimerRef.current);
+      startWatchdogTimerRef.current = null;
+    }
+  }, []);
+
+  const queueSilentContext = useCallback((memo: string) => {
+    const clean = memo.trim();
+    if (!clean) return;
+    pendingContextQueueRef.current.push(clean);
+    if (pendingContextQueueRef.current.length > 6) {
+      pendingContextQueueRef.current.shift();
+    }
+  }, []);
+
+  const sendCueWithContext = useCallback((cue: string) => {
+    const queued = pendingContextQueueRef.current.splice(0);
+    const fullMessage =
+      queued.length > 0 ? `${queued.join("\n\n")}\n\n${cue}` : cue;
+    return liveVoiceRef.current?.sendDirectorCue(fullMessage) ?? false;
+  }, []);
+
+  const setUserStageMode = useCallback((nextMode: LecturerStageMode) => {
+    setStageModeState(nextMode);
+    if (nextMode === "doctor_focus") {
+      setIsDoctorSpotlight(false);
     }
   }, []);
 
@@ -163,7 +219,6 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
           );
         }
       } catch {
-        // Leave graceful visual caption if sketch endpoint fails
         setCanvasItems((prev) =>
           prev.map((item) =>
             item.id === artifactId ? { ...item, status: "ready" } : item
@@ -179,19 +234,42 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
       id: string;
       name: string;
       args: Record<string, unknown>;
-    }): Promise<Record<string, unknown> | null> => {
+    }): Promise<{
+      __scheduling: "SILENT" | "WHEN_IDLE" | "INTERRUPT";
+      output: Record<string, unknown>;
+    } | null> => {
+      hasModelActivityRef.current = true;
+      cancelStartWatchdog();
       const { name, args } = call;
 
       if (name === "set_lecturer_stage") {
         const requestedMode =
           args.mode === "canvas_focus" ? "canvas_focus" : "doctor_focus";
-        setStageMode(requestedMode);
         if (typeof args.mood === "string") {
           setDoctorMood(args.mood as DoctorMood);
         }
+
+        // Preserve Canvas visibility once visuals exist; spotlight Dr. Ascleon PiP instead of hiding cards
+        if (requestedMode === "doctor_focus" && canvasItemsRef.current.length > 0) {
+          setIsDoctorSpotlight(true);
+          return {
+            __scheduling: "SILENT",
+            output: {
+              ok: true,
+              stageMode: "canvas_focus",
+              spotlight: true,
+            },
+          };
+        }
+
+        setIsDoctorSpotlight(false);
+        setStageModeState(requestedMode);
         return {
-          ok: true,
-          stageMode: requestedMode,
+          __scheduling: "SILENT",
+          output: {
+            ok: true,
+            stageMode: requestedMode,
+          },
         };
       }
 
@@ -203,7 +281,10 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
         if (args.isLectureComplete === true) {
           setIsLectureComplete(true);
         }
-        return { ok: true };
+        return {
+          __scheduling: "SILENT",
+          output: { ok: true },
+        };
       }
 
       if (name === "control_source_study") {
@@ -212,7 +293,7 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
         const pageNumber =
           Number.isFinite(rawPage) && rawPage >= 1
             ? Math.round(rawPage)
-            : currentPage;
+            : currentPageRef.current;
         const noteText =
           typeof args.noteText === "string" ? args.noteText.trim() : "";
         const quote = typeof args.quote === "string" ? args.quote.trim() : "";
@@ -221,7 +302,10 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
           if (permissionsRef.current.syncPdfPages) {
             pdfViewerRef.current?.jumpToPage(pageNumber);
             onNavigateToPage(pageNumber);
-            return { ok: true, applied: true, pageNumber };
+            return {
+              __scheduling: "SILENT",
+              output: { ok: true, applied: true, pageNumber },
+            };
           }
           setPendingStudyPrompt({
             id: `prompt-${Date.now()}`,
@@ -229,14 +313,18 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
             pageNumber,
           });
           return {
-            ok: true,
-            applied: false,
-            requiresPermission: true,
-            message: `Offered 1-click jump reminder for page ${pageNumber}.`,
+            __scheduling: "SILENT",
+            output: {
+              ok: true,
+              applied: false,
+              requiresPermission: true,
+              message: `Offered 1-click jump reminder for page ${pageNumber}.`,
+            },
           };
         }
 
         if (permissionsRef.current.allowAiAnnotations && noteText) {
+          lastAiNoteAtRef.current = Date.now();
           await addAnnotation({
             anchorType: "pdf_page",
             pageNumber,
@@ -245,7 +333,10 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
             author: "ai",
             lectureSessionId: sessionIdRef.current || undefined,
           });
-          return { ok: true, pinned: true, pageNumber };
+          return {
+            __scheduling: "SILENT",
+            output: { ok: true, pinned: true, pageNumber },
+          };
         }
 
         setPendingStudyPrompt({
@@ -256,10 +347,13 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
           quote: quote || undefined,
         });
         return {
-          ok: true,
-          pinned: false,
-          requiresPermission: true,
-          message: `Displayed smart note reminder for page ${pageNumber} so user can approve or edit.`,
+          __scheduling: "SILENT",
+          output: {
+            ok: true,
+            pinned: false,
+            requiresPermission: true,
+            message: `Displayed smart note reminder for page ${pageNumber} so user can approve or edit.`,
+          },
         };
       }
 
@@ -270,23 +364,34 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
         name === "present_visual_illustration" ||
         name === "present_checkpoint_quiz"
       ) {
-        const artifact = materializeArtifactFromToolCall(
+        const rawArtifact = materializeArtifactFromToolCall(
           name,
           args,
           prewarmedBankRef.current
         );
-        if (!artifact) {
-          return { ok: false, error: "Could not materialize visual artifact." };
+        if (!rawArtifact) {
+          return {
+            __scheduling: "SILENT",
+            output: { ok: false, error: "Could not materialize visual artifact." },
+          };
         }
 
-        setCanvasItems((prev) => {
-          const exists = prev.some((p) => p.id === artifact.id);
-          return exists
-            ? prev.map((p) => (p.id === artifact.id ? artifact : p))
-            : [...prev, artifact];
-        });
+        // Prevent duplicate prewarmed assetIds from overwriting earlier items on the Canvas
+        const existingId = canvasItemsRef.current.some(
+          (p) => p.id === rawArtifact.id
+        );
+        const artifact: LiveCanvasArtifact = existingId
+          ? {
+              ...rawArtifact,
+              id: `${rawArtifact.id}-${Date.now().toString(36).slice(-4)}`,
+            }
+          : rawArtifact;
+
+        turnsSinceLastVisualRef.current = 0;
+        setIsDoctorSpotlight(false);
+        setCanvasItems((prev) => [...prev, artifact]);
         setActiveArtifactId(artifact.id);
-        setStageMode("canvas_focus");
+        setStageModeState("canvas_focus");
 
         if (name === "present_whiteboard") setDoctorMood("drawing");
         else if (name === "present_checkpoint_quiz") {
@@ -294,6 +399,46 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
           setAwaitingQuizAnswer(true);
         } else {
           setDoctorMood("explaining");
+        }
+
+        // Auto-sync Source Study PDF page (or show non-blocking jump prompt)
+        const targetPage = artifact.pageAnchor;
+        if (
+          typeof targetPage === "number" &&
+          targetPage >= 1 &&
+          targetPage !== currentPageRef.current
+        ) {
+          if (permissionsRef.current.syncPdfPages) {
+            pdfViewerRef.current?.jumpToPage(targetPage);
+            onNavigateToPage(targetPage);
+          } else {
+            setPendingStudyPrompt((prev) =>
+              prev || {
+                id: `prompt-${Date.now()}`,
+                action: "flip_page",
+                pageNumber: targetPage,
+              }
+            );
+          }
+        }
+
+        // Auto-pin high-yield pearl cards onto Source Study when AI note permission is granted
+        if (
+          artifact.kind === "clinical_card" &&
+          artifact.cardVariant === "pearl" &&
+          permissionsRef.current.allowAiAnnotations &&
+          artifact.summary &&
+          Date.now() - lastAiNoteAtRef.current > 20_000
+        ) {
+          lastAiNoteAtRef.current = Date.now();
+          void addAnnotation({
+            anchorType: "pdf_page",
+            pageNumber: artifact.pageAnchor || currentPageRef.current,
+            quote: artifact.title,
+            content: artifact.summary,
+            author: "ai",
+            lectureSessionId: sessionIdRef.current || undefined,
+          });
         }
 
         if (
@@ -310,19 +455,30 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
         }
 
         return {
-          ok: true,
-          displayedArtifactId: artifact.id,
-          kind: artifact.kind,
-          stageMode: "canvas_focus",
+          __scheduling: "SILENT",
+          output: {
+            ok: true,
+            displayedArtifactId: artifact.id,
+            kind: artifact.kind,
+            stageMode: "canvas_focus",
+          },
         };
       }
 
       return null;
     },
-    [addAnnotation, currentPage, onNavigateToPage, pdfViewerRef, triggerAsyncVisualGeneration]
+    [
+      addAnnotation,
+      cancelStartWatchdog,
+      onNavigateToPage,
+      pdfViewerRef,
+      triggerAsyncVisualGeneration,
+    ]
   );
 
   const handleTurnDrain = useCallback(() => {
+    hasModelActivityRef.current = true;
+    cancelStartWatchdog();
     cancelContinueTimer();
     if (
       phaseRef.current !== "live" ||
@@ -332,6 +488,8 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
     ) {
       return;
     }
+
+    turnsSinceLastVisualRef.current += 1;
 
     continueTimerRef.current = setTimeout(() => {
       continueTimerRef.current = null;
@@ -346,12 +504,28 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
         return;
       }
       if (lv.status === "listening") {
-        lv.sendDirectorCue(
-          "[DIRECTOR_CONTINUE_LECTURE]: Proceed smoothly to the next teaching point or visual demonstration in this lecture, or return to doctor_focus when transitioning to a clinical story."
-        );
+        const needsVisual =
+          canvasItemsRef.current.length === 0 ||
+          turnsSinceLastVisualRef.current >= 2;
+        const syncNoteHint = permissionsRef.current.allowAiAnnotations
+          ? " Also pin a concise high-yield pearl via control_source_study if you haven't recently."
+          : "";
+        const cue = needsVisual
+          ? `[DIRECTOR_CONTINUE_LECTURE]: Now project your next visual teaching board (present_whiteboard, present_clinical_card, present_infographic_chart, present_visual_illustration, or present_checkpoint_quiz) onto the Canvas as you explain the mechanism or clinical criteria.${syncNoteHint}`
+          : `[DIRECTOR_CONTINUE_LECTURE]: Proceed smoothly to the next teaching point or visual demonstration in this lecture.${syncNoteHint}`;
+        sendCueWithContext(cue);
       }
-    }, 1500);
-  }, [cancelContinueTimer]);
+    }, 1100);
+  }, [cancelContinueTimer, cancelStartWatchdog, sendCueWithContext]);
+
+  const handleUserSpeechTurn = useCallback(() => {
+    hasModelActivityRef.current = true;
+    cancelContinueTimer();
+    cancelStartWatchdog();
+    if (awaitingQuizRef.current) {
+      setAwaitingQuizAnswer(false);
+    }
+  }, [cancelContinueTimer, cancelStartWatchdog]);
 
   const liveVoice = useLiveVoice({
     bookId,
@@ -366,105 +540,138 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
       ? `/api/lecturer/sessions/${encodeURIComponent(sessionId)}/live-token`
       : undefined,
     customTokenBody: allTokenEndpointBody,
-    extraToolDeclarations: [
-      ...(VOICE_LIVE_TOOL_DECLARATIONS as ReadonlyArray<Record<string, unknown>>),
-      ...extraDeclarations,
-    ].slice(VOICE_LIVE_TOOL_DECLARATIONS.length),
+    extraToolDeclarations: extraDeclarations,
     onCustomToolCall: handleCustomToolCall,
+    onNavigateToPage,
     allowMicFallback: true,
     onTurnDrain: handleTurnDrain,
+    onUserSpeechTurn: handleUserSpeechTurn,
   });
 
   useEffect(() => {
     liveVoiceRef.current = liveVoice;
   }, [liveVoice]);
 
-  const flushSessionState = useCallback(async () => {
-    const sid = sessionIdRef.current;
-    if (!sid) return;
-    try {
-      await fetch(`/api/lecturer/sessions/${encodeURIComponent(sid)}/state`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          currentSectionIndex: activeBeatIndex,
-          viewport: lecturerViewport,
-          permissions: permissionsRef.current,
-          stageMode: stageModeRef.current,
-          canvasItems: canvasItemsRef.current,
-          status: isCompleteRef.current ? "completed" : "active",
-        }),
-      });
-    } catch {
-      // Best-effort persistence
-    }
-  }, [activeBeatIndex, lecturerViewport]);
+  const flushSessionState = useCallback(
+    async (keepalive = false) => {
+      const sid = sessionIdRef.current;
+      if (!sid) return;
+      try {
+        await fetch(`/api/lecturer/sessions/${encodeURIComponent(sid)}/state`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          keepalive,
+          body: JSON.stringify({
+            currentSectionIndex: activeBeatIndex,
+            viewport: lecturerViewport,
+            permissions: permissionsRef.current,
+            stageMode: stageModeRef.current,
+            canvasItems: canvasItemsRef.current,
+            status: isCompleteRef.current ? "completed" : "active",
+          }),
+        });
+      } catch {
+        // Best-effort persistence
+      }
+    },
+    [activeBeatIndex, lecturerViewport]
+  );
 
-  // Debounced state persistence
+  // Debounced state persistence (300ms so cards/drawings survive fast tab switches)
   useEffect(() => {
     if (!sessionId || phase !== "live") return;
     if (stateSyncTimerRef.current) clearTimeout(stateSyncTimerRef.current);
     stateSyncTimerRef.current = setTimeout(() => {
-      void flushSessionState();
-    }, 1500);
+      void flushSessionState(false);
+    }, 300);
     return () => {
       if (stateSyncTimerRef.current) clearTimeout(stateSyncTimerRef.current);
     };
-  }, [sessionId, phase, canvasItems, stageMode, permissions, activeBeatIndex, lecturerViewport, flushSessionState]);
+  }, [
+    sessionId,
+    phase,
+    canvasItems,
+    stageMode,
+    permissions,
+    activeBeatIndex,
+    lecturerViewport,
+    flushSessionState,
+  ]);
 
   // Cleanup on unmount
   useEffect(() => {
     return () => {
       cancelContinueTimer();
+      cancelStartWatchdog();
       liveVoiceRef.current?.disconnect();
-      void flushSessionState();
+      void flushSessionState(true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const triggerBackgroundPrewarm = useCallback(async (targetSessionId: string) => {
-    try {
-      const res = await fetch(
-        `/api/lecturer/sessions/${encodeURIComponent(targetSessionId)}/prewarm`,
-        { method: "POST" }
-      );
-      if (!res.ok) return;
-      const data = await res.json();
-      const bank = data?.prewarmedAssets as PrewarmedAssetBank | undefined;
-      if (bank) {
-        prewarmedBankRef.current = bank;
-        if (Array.isArray(bank.roadmap) && bank.roadmap.length > 0) {
-          setOutline(bank.roadmap);
-        }
-        liveVoiceRef.current?.sendSilentContextUpdate(
-          `[SILENT ASSET BANK READY]\n${formatPrewarmedManifest(bank)}`
+  const triggerBackgroundPrewarm = useCallback(
+    async (targetSessionId: string) => {
+      try {
+        const res = await fetch(
+          `/api/lecturer/sessions/${encodeURIComponent(targetSessionId)}/prewarm`,
+          { method: "POST" }
         );
+        if (!res.ok) return;
+        const data = await res.json();
+        const bank = data?.prewarmedAssets as PrewarmedAssetBank | undefined;
+        if (bank) {
+          prewarmedBankRef.current = bank;
+          if (Array.isArray(bank.roadmap) && bank.roadmap.length > 0) {
+            setOutline(bank.roadmap);
+          }
+          queueSilentContext(
+            `[SILENT ASSET BANK READY]\n${formatPrewarmedManifest(bank)}`
+          );
+        }
+      } catch {
+        // Ad-hoc tool materialization works even without prewarm
       }
-    } catch {
-      // Ad-hoc tool materialization works even without prewarm
-    }
-  }, []);
+    },
+    [queueSilentContext]
+  );
 
   const startSession = useCallback(
     async (requestedScope?: LectureScope, initialPermissions?: LecturerPermissions) => {
       warmLessonAudioContext();
+      liveVoiceRef.current?.primeOutputAudio();
       cancelContinueTimer();
+      cancelStartWatchdog();
       liveVoiceRef.current?.disconnect();
 
-      pendingConnectRef.current = null;
       sessionIdRef.current = null;
+      pendingContextQueueRef.current = [];
+      turnsSinceLastVisualRef.current = 0;
+      lastAiNoteAtRef.current = 0;
+      hasModelActivityRef.current = false;
+
       setSessionId(null);
       setPhase("bootstrapping");
+      phaseRef.current = "bootstrapping";
       setBillingError(null);
       setErrorMessage(null);
       setPendingStudyPrompt(null);
       setIsPaused(false);
       setAwaitingQuizAnswer(false);
       setIsLectureComplete(false);
+      setIsDoctorSpotlight(false);
       prewarmedBankRef.current = null;
 
       const resolvedPermissions = initialPermissions || permissionsRef.current;
       setPermissions(resolvedPermissions);
+      permissionsRef.current = resolvedPermissions;
+      try {
+        window.localStorage.setItem(
+          PERMS_STORAGE_KEY,
+          JSON.stringify(resolvedPermissions)
+        );
+      } catch {
+        // Ignore storage errors
+      }
 
       try {
         const res = await fetch("/api/lecturer/sessions", {
@@ -473,7 +680,7 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
           body: JSON.stringify({
             bookId,
             scope: requestedScope,
-            currentPage,
+            currentPage: currentPageRef.current,
             language,
             voiceId,
             mode: "live",
@@ -492,6 +699,7 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
             setErrorMessage(errJson.error || "Could not start AI Lecture.");
           }
           setPhase("error");
+          phaseRef.current = "error";
           return;
         }
 
@@ -504,84 +712,118 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
         const priorItems = Array.isArray(sessionDto.canvasItems)
           ? sessionDto.canvasItems
           : [];
-
-        pendingConnectRef.current = {
-          sessionId: sessionDto._id,
-          hasPriorCanvas: priorItems.length > 0,
-          priorCount: priorItems.length,
-          topicTitle: sessionDto.scope.topicTitle || bookTitle,
-        };
+        const initialStage: LecturerStageMode =
+          priorItems.length > 0 ? "canvas_focus" : sessionDto.stageMode || "doctor_focus";
 
         sessionIdRef.current = sessionDto._id;
         setSessionId(sessionDto._id);
         setActiveLectureSessionId(sessionDto._id);
         setScope(sessionDto.scope);
-        setPermissions(sessionDto.permissions || resolvedPermissions);
         setOutline(sessionDto.outline || []);
         setCanvasItems(priorItems);
-        setStageMode(sessionDto.stageMode || "doctor_focus");
+        canvasItemsRef.current = priorItems;
+        setStageModeState(initialStage);
+        stageModeRef.current = initialStage;
         setDoctorMood("explaining");
         if (sessionDto.prewarmedAssets) {
           prewarmedBankRef.current = sessionDto.prewarmedAssets;
         }
 
-        // Kick off background prewarm immediately in parallel with live WebSocket connect
+        // Kick off background prewarm in parallel with live WebSocket connect
         void triggerBackgroundPrewarm(sessionDto._id);
+
+        const ok = await liveVoiceRef.current?.connect({
+          customTokenEndpoint: `/api/lecturer/sessions/${encodeURIComponent(
+            sessionDto._id
+          )}/live-token`,
+          customTokenBody: {
+            voiceName: voiceId,
+            language,
+            permissions: resolvedPermissions,
+          },
+          forceFreshToken: true,
+        });
+
+        if (!ok) {
+          setErrorMessage(
+            liveVoiceRef.current?.getLastError() ||
+              "Could not connect live audio to Dr. Ascleon."
+          );
+          setPhase("error");
+          phaseRef.current = "error";
+          return;
+        }
+
+        phaseRef.current = "live";
+        setPhase("live");
+
+        const topicTitle = sessionDto.scope.topicTitle || bookTitle;
+        if (priorItems.length > 0) {
+          sendCueWithContext(
+            `[DIRECTOR_RESUME_LECTURE]: Welcome the student back briefly and continue teaching "${topicTitle}" seamlessly (${priorItems.length} visual(s) already on canvas).`
+          );
+        } else {
+          sendCueWithContext(
+            `[DIRECTOR_START_LECTURE]: Greet the student warmly in doctor_focus mode and deliver your voice-only opening introduction explaining what "${topicTitle}" is really about before projecting any canvas visuals.`
+          );
+        }
+
+        // Watchdog: if initial audio response hasn't begun within 6s, send one clean nudge
+        startWatchdogTimerRef.current = setTimeout(() => {
+          startWatchdogTimerRef.current = null;
+          if (
+            !hasModelActivityRef.current &&
+            phaseRef.current === "live" &&
+            !isPausedRef.current &&
+            liveVoiceRef.current?.status === "listening"
+          ) {
+            sendCueWithContext(
+              `[DIRECTOR_START_LECTURE]: Begin speaking your opening introduction to "${topicTitle}" aloud now.`
+            );
+          }
+        }, 6000);
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : "Failed to start lecture");
         setPhase("error");
+        phaseRef.current = "error";
       }
     },
     [
       bookId,
       bookTitle,
       cancelContinueTimer,
-      currentPage,
+      cancelStartWatchdog,
       language,
+      sendCueWithContext,
       setActiveLectureSessionId,
       triggerBackgroundPrewarm,
       voiceId,
     ]
   );
 
-  // Connect live WebSocket after React commits sessionId & customTokenEndpoint
-  useEffect(() => {
-    const pending = pendingConnectRef.current;
-    if (!sessionId || !pending || pending.sessionId !== sessionId) return;
-    pendingConnectRef.current = null;
-
-    let cancelled = false;
-    void (async () => {
-      const ok = await liveVoiceRef.current?.connect();
-      if (cancelled) return;
-      if (!ok) {
-        setErrorMessage(
-          liveVoiceRef.current?.errorMessage ||
-            "Could not connect live audio to Dr. Ascleon."
-        );
-        setPhase("error");
-        return;
-      }
-
+  const reconnectLiveVoice = useCallback(async () => {
+    const sid = sessionIdRef.current;
+    if (!sid) return;
+    liveVoiceRef.current?.primeOutputAudio();
+    const ok = await liveVoiceRef.current?.connect({
+      customTokenEndpoint: `/api/lecturer/sessions/${encodeURIComponent(sid)}/live-token`,
+      customTokenBody: {
+        voiceName: voiceId,
+        language,
+        permissions: permissionsRef.current,
+      },
+      forceFreshToken: true,
+    });
+    if (ok) {
+      setErrorMessage(null);
       setPhase("live");
+      phaseRef.current = "live";
+      sendCueWithContext(
+        "[DIRECTOR_RESUME_LECTURE]: Connection restored. Continue explaining smoothly right from where you paused."
+      );
+    }
+  }, [language, sendCueWithContext, voiceId]);
 
-      if (pending.hasPriorCanvas) {
-        liveVoiceRef.current?.sendDirectorCue(
-          `[DIRECTOR_RESUME_LECTURE]: Welcome the student back briefly in doctor_focus mode, recap where we reached (${pending.priorCount} visual(s) already on canvas), and continue smoothly.`
-        );
-      } else {
-        liveVoiceRef.current?.sendDirectorCue(
-          `[DIRECTOR_START_LECTURE]: Greet the student warmly in doctor_focus mode and deliver your voice-only opening introduction explaining what "${pending.topicTitle}" is really about before projecting any canvas visuals.`
-        );
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId]);
-
-  // Connect live session automatically once sessionId changes only when started via startSession
   const togglePause = useCallback(() => {
     setIsPaused((prev) => {
       const next = !prev;
@@ -589,13 +831,13 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
         cancelContinueTimer();
         liveVoiceRef.current?.flushOutputAudio();
       } else {
-        liveVoiceRef.current?.sendDirectorCue(
+        sendCueWithContext(
           "[DIRECTOR_RESUME_FROM_PAUSE]: Continue explaining cleanly from where you paused."
         );
       }
       return next;
     });
-  }, [cancelContinueTimer]);
+  }, [cancelContinueTimer, sendCueWithContext]);
 
   const askTypedQuestion = useCallback(
     (question: string) => {
@@ -603,10 +845,13 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
       if (!clean) return;
       cancelContinueTimer();
       setIsPaused(false);
+      setAwaitingQuizAnswer(false);
       setIsTextDetourOpen(false);
       setDoctorMood("explaining");
       liveVoiceRef.current?.flushOutputAudio();
-      liveVoiceRef.current?.sendTextMessage(clean);
+      const queued = pendingContextQueueRef.current.splice(0);
+      const payload = queued.length > 0 ? `${queued.join("\n\n")}\n\n${clean}` : clean;
+      liveVoiceRef.current?.sendTextMessage(payload);
     },
     [cancelContinueTimer]
   );
@@ -621,18 +866,35 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
         )
       );
       setDoctorMood(isCorrect ? "emphasizing" : "explaining");
-      liveVoiceRef.current?.sendDirectorCue(
+      sendCueWithContext(
         `[STUDENT_ANSWERED_QUIZ]: Student chose "${optionText}" (${
           isCorrect ? "CORRECT" : "INCORRECT"
         }). Acknowledge their answer warmly, explain why briefly, and advance the lecture.`
       );
     },
-    [cancelContinueTimer]
+    [cancelContinueTimer, sendCueWithContext]
   );
 
-  const updatePermissions = useCallback((patch: Partial<LecturerPermissions>) => {
-    setPermissions((prev) => ({ ...prev, ...patch }));
-  }, []);
+  const updatePermissions = useCallback(
+    (patch: Partial<LecturerPermissions>) => {
+      setPermissions((prev) => {
+        const next = { ...prev, ...patch };
+        permissionsRef.current = next;
+        try {
+          window.localStorage.setItem(PERMS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage errors
+        }
+        queueSilentContext(
+          `[PERMISSION UPDATE]: syncPdfPages=${next.syncPdfPages ? "GRANTED" : "OFF"}, allowAiAnnotations=${
+            next.allowAiAnnotations ? "GRANTED" : "OFF"
+          }.`
+        );
+        return next;
+      });
+    },
+    [queueSilentContext]
+  );
 
   const approvePendingStudyPrompt = useCallback(
     async (alwaysAllow = false) => {
@@ -664,43 +926,78 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
   );
 
   const addUserNoteToStudy = useCallback(
-    async (noteContent: string, pageNumber = currentPage) => {
+    async (
+      noteContent: string,
+      pageNumber = currentPage,
+      options?: { canvasNodeId?: string; quote?: string }
+    ) => {
       const clean = noteContent.trim();
       if (!clean) return;
       await addAnnotation({
-        anchorType: "pdf_page",
+        anchorType: options?.canvasNodeId ? "canvas_node" : "pdf_page",
         pageNumber,
+        canvasNodeId: options?.canvasNodeId,
+        quote: options?.quote,
         content: clean,
         author: "user",
         lectureSessionId: sessionIdRef.current || undefined,
       });
       setIsUserNoteOpen(false);
-      liveVoiceRef.current?.sendSilentContextUpdate(
-        `[SILENT STUDENT ACTION]: Student pinned their own note on page ${pageNumber}: "${clean}"`
+      queueSilentContext(
+        `[STUDENT PINNED NOTE on p.${pageNumber}${
+          options?.quote ? ` (${options.quote})` : ""
+        }]: "${clean}"`
       );
     },
-    [addAnnotation, currentPage]
+    [addAnnotation, currentPage, queueSilentContext]
+  );
+
+  const updateArtifactPosition = useCallback(
+    (artifactId: string, position: { x: number; y: number }) => {
+      setCanvasItems((prev) =>
+        prev.map((item) =>
+          item.id === artifactId ? { ...item, position } : item
+        )
+      );
+    },
+    []
+  );
+
+  const updateArtifactInk = useCallback(
+    (artifactId: string, strokes: InkStroke[]) => {
+      setCanvasItems((prev) =>
+        prev.map((item) =>
+          item.id === artifactId ? { ...item, userInkStrokes: strokes } : item
+        )
+      );
+    },
+    []
   );
 
   const resetToTopicPicker = useCallback(() => {
     cancelContinueTimer();
+    cancelStartWatchdog();
     liveVoiceRef.current?.disconnect();
-    void flushSessionState();
+    void flushSessionState(false);
     setPhase("idle");
+    phaseRef.current = "idle";
     setSessionId(null);
     sessionIdRef.current = null;
     setActiveLectureSessionId(null);
     setCanvasItems([]);
+    canvasItemsRef.current = [];
     setOutline([]);
     setPendingStudyPrompt(null);
-  }, [cancelContinueTimer, flushSessionState, setActiveLectureSessionId]);
+    setIsDoctorSpotlight(false);
+  }, [cancelContinueTimer, cancelStartWatchdog, flushSessionState, setActiveLectureSessionId]);
 
   return {
     phase,
     sessionId,
     scope,
     stageMode,
-    setStageMode,
+    setStageMode: setUserStageMode,
+    isDoctorSpotlight,
     doctorMood,
     outline,
     activeBeatIndex,
@@ -721,10 +1018,13 @@ export function useLecturerSession(language: StudyLanguage, voiceId = DEFAULT_LI
     dismissPendingStudyPrompt: () => setPendingStudyPrompt(null),
     approvePendingStudyPrompt,
     addUserNoteToStudy,
+    updateArtifactPosition,
+    updateArtifactInk,
     billingError,
     errorMessage,
     liveVoice,
     startSession,
+    reconnectLiveVoice,
     askTypedQuestion,
     handleQuizAnswer,
     resetToTopicPicker,

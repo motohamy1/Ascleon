@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { Handle, Position } from "@xyflow/react";
-import { CheckCircle2, HelpCircle, XCircle } from "lucide-react";
+import { CheckCircle2, HelpCircle, StickyNote, XCircle } from "lucide-react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import { BiDiText } from "@/components/ui/BiDiText";
 import type { LectureSectionSpec, LiveCanvasArtifact } from "@/types/lecturer";
@@ -15,6 +15,7 @@ interface QuizNodeProps {
     sessionId?: string | null;
     topicTitle?: string;
     isActive?: boolean;
+    onAddNote?: (artifact: LiveCanvasArtifact) => void;
     onSelectOption?: (
       artifactId: string,
       selectedIndex: number,
@@ -63,7 +64,7 @@ export function QuizNode({ data }: QuizNodeProps) {
 
   return (
     <div
-      className={`nodrag nowheel w-[340px] rounded-2xl border-2 bg-[var(--study-surface-solid)] p-3.5 text-[var(--study-text)] shadow-[var(--study-shadow-lg)] ${
+      className={`w-[340px] rounded-2xl border-2 bg-[var(--study-surface-solid)] p-3.5 text-[var(--study-text)] shadow-[var(--study-shadow-lg)] ${
         data.isActive
           ? "border-[color:var(--orange)] ring-2 ring-[color:var(--orange)]/30"
           : "border-[var(--study-border-strong)]"
@@ -83,16 +84,29 @@ export function QuizNode({ data }: QuizNodeProps) {
       <Handle type="source" position={Position.Top} id="top" className="!opacity-0" />
       <Handle type="source" position={Position.Bottom} id="bottom" className="!opacity-0" />
 
-      <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[color:var(--orange)]">
-        <HelpCircle className="size-3.5" />
-        <span>Recall Checkpoint</span>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[color:var(--orange)]">
+          <HelpCircle className="size-3.5" />
+          <span>Recall Checkpoint</span>
+        </span>
+        {data.onAddNote && data.artifact && (
+          <button
+            type="button"
+            onClick={() => data.onAddNote?.(data.artifact!)}
+            className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:border-[color:var(--orange)] hover:bg-[var(--study-glass-hover)]"
+            title="Pin a note on this quiz"
+          >
+            <StickyNote className="size-3 text-[color:var(--orange)]" />
+            <span>Note</span>
+          </button>
+        )}
       </div>
 
       <p className="mb-2.5 text-xs font-semibold leading-snug">
         <BiDiText text={quiz.question} />
       </p>
 
-      <div className="space-y-1.5">
+      <div className="nodrag nowheel space-y-1.5">
         {quiz.options.map((opt, idx) => {
           const picked = selectedIdx === idx;
           const correctChoice = idx === quiz.correctIndex;

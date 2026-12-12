@@ -48,6 +48,8 @@ interface HandwrittenBoardSurfaceProps {
   inkTool?: InkTool;
   inkColor?: string;
   inkWidth?: number;
+  initialInkStrokes?: InkStroke[];
+  onInkStrokesChange?: (strokes: InkStroke[]) => void;
   onNavigateToPage?: (page: number) => void;
   onSelectNode?: (nodeId: string, target3dId?: string) => void;
   onInkHistoryChange?: (state: { canUndo: boolean; canRedo: boolean; count: number }) => void;
@@ -267,6 +269,8 @@ export const HandwrittenBoardSurface = forwardRef<
     inkTool = "none",
     inkColor = "#1D4ED8",
     inkWidth = 3.6,
+    initialInkStrokes,
+    onInkStrokesChange,
     onNavigateToPage,
     onSelectNode,
     onInkHistoryChange,
@@ -288,10 +292,15 @@ export const HandwrittenBoardSurface = forwardRef<
 
   // Freehand Student Ink state with bounded Undo/Redo
   const [inkPast, setInkPast] = useState<InkStroke[][]>([]);
-  const [inkPresent, setInkPresent] = useState<InkStroke[]>([]);
+  const [inkPresent, setInkPresent] = useState<InkStroke[]>(() => initialInkStrokes || []);
   const [inkFuture, setInkFuture] = useState<InkStroke[][]>([]);
   const activeInkRef = useRef<InkStroke | null>(null);
   const isDrawingRef = useRef(false);
+  const onInkStrokesChangeRef = useRef(onInkStrokesChange);
+
+  useEffect(() => {
+    onInkStrokesChangeRef.current = onInkStrokesChange;
+  }, [onInkStrokesChange]);
 
   const clampCamera = useCallback(
     (nextZoom: number, nextPan: { x: number; y: number }) => {
@@ -349,6 +358,7 @@ export const HandwrittenBoardSurface = forwardRef<
         canRedo: future.length > 0,
         count: present.length,
       });
+      onInkStrokesChangeRef.current?.(present);
     },
     [onInkHistoryChange]
   );

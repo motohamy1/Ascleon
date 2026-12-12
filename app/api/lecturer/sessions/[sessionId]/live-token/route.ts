@@ -179,9 +179,12 @@ export async function POST(
     });
 
     const allToolDeclarations = [
-      ...(VOICE_LIVE_TOOL_DECLARATIONS as ReadonlyArray<Record<string, unknown>>),
+      ...(VOICE_LIVE_TOOL_DECLARATIONS as ReadonlyArray<Record<string, unknown>>).filter(
+        (decl) => decl.name !== "navigate_and_teach_visual"
+      ),
       ...(LECTURER_DIRECTOR_TOOL_DECLARATIONS as ReadonlyArray<Record<string, unknown>>),
     ];
+    const geminiToolDeclarations = toGeminiFunctionDeclarations(allToolDeclarations);
 
     const ai = new GoogleGenAI({
       apiKey,
@@ -227,7 +230,7 @@ export async function POST(
       outputAudioTranscription: {},
       tools: [
         {
-          functionDeclarations: toGeminiFunctionDeclarations(allToolDeclarations),
+          functionDeclarations: geminiToolDeclarations,
         },
       ],
     };
@@ -252,7 +255,7 @@ export async function POST(
       language: resolvedLanguage,
       noisyPlace,
       systemInstruction: systemInstructionText,
-      toolDeclarations: allToolDeclarations,
+      toolDeclarations: geminiToolDeclarations,
     });
   } catch (err) {
     return buildSafeErrorResponse("POST /api/lecturer/sessions/[sessionId]/live-token", err, {

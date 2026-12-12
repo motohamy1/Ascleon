@@ -2,9 +2,10 @@
 
 import React, { useMemo, useState } from "react";
 import { Handle, Position } from "@xyflow/react";
-import { Eraser, Maximize2, Pen, PenTool } from "lucide-react";
+import { Eraser, Maximize2, Pen, PenTool, StickyNote } from "lucide-react";
 import { HandwrittenBoardSurface, type InkTool } from "@/components/board/HandwrittenBoardSurface";
 import { layoutBoardOps } from "@/lib/board/ops-layout";
+import type { InkStroke } from "@/lib/board/prng-sketch";
 import type { LessonSection } from "@/types/lesson-board";
 import type { LectureSectionSpec, LiveCanvasArtifact } from "@/types/lecturer";
 
@@ -16,7 +17,10 @@ interface WhiteboardNodeProps {
     isActive?: boolean;
     fraction?: number;
     isPlaying?: boolean;
+    isFocusedInModal?: boolean;
     onExpandFocusStage?: (idOrIdx: string | number) => void;
+    onAddNote?: (artifact: LiveCanvasArtifact) => void;
+    onInkChange?: (artifactId: string, strokes: InkStroke[]) => void;
   };
 }
 
@@ -99,6 +103,16 @@ export function WhiteboardNode({ data }: WhiteboardNodeProps) {
               <Eraser className="size-2.5" />
             </button>
           )}
+          {data.onAddNote && artifact && (
+            <button
+              type="button"
+              onClick={() => data.onAddNote?.(artifact)}
+              className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:border-[color:var(--orange)] hover:bg-[var(--study-glass-hover)]"
+              title="Pin a note on this whiteboard"
+            >
+              <StickyNote className="size-2.5 text-[color:var(--orange)]" />
+            </button>
+          )}
           {data.onExpandFocusStage && (
             <button
               type="button"
@@ -114,10 +128,15 @@ export function WhiteboardNode({ data }: WhiteboardNodeProps) {
 
       <div className="nodrag nowheel aspect-video w-full overflow-hidden rounded-xl border border-[var(--study-border)] bg-[#FCFBF8]">
         <HandwrittenBoardSurface
+          key={`${String(expandKey)}-${data.isFocusedInModal ? "modal" : "inline"}`}
           layout={layout}
           fraction={isActive ? fraction : 1}
           isPlaying={Boolean(isActive && isPlaying)}
           inkTool={inlineTool}
+          initialInkStrokes={artifact?.userInkStrokes as InkStroke[] | undefined}
+          onInkStrokesChange={(strokes) => {
+            if (artifact) data.onInkChange?.(artifact.id, strokes);
+          }}
         />
       </div>
     </div>

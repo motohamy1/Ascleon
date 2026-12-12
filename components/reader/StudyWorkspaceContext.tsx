@@ -58,6 +58,7 @@ interface StudyWorkspaceContextValue {
   annotations: StudyAnnotationRecord[];
   pageAnnotationCounts: Record<number, number>;
   addAnnotation: (input: AddAnnotationInput) => Promise<StudyAnnotationRecord | null>;
+  updateAnnotation: (annotationId: string, content: string) => Promise<void>;
   dismissAnnotation: (annotationId: string) => Promise<void>;
   refreshAnnotations: () => Promise<void>;
   quizAttempts: QuizAttemptRecord[];
@@ -227,6 +228,24 @@ export function StudyWorkspaceProvider({
     }
   }, []);
 
+  const updateAnnotation = useCallback(async (annotationId: string, content: string) => {
+    const clean = content.trim();
+    if (!clean) return;
+    setAnnotations((prev) =>
+      prev.map((a) => (a._id === annotationId ? { ...a, content: clean } : a))
+    );
+    if (annotationId.startsWith("local-")) return;
+    try {
+      await fetch(`/api/annotations/${encodeURIComponent(annotationId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: clean }),
+      });
+    } catch {
+      // Ignore transient failure
+    }
+  }, []);
+
   const recordQuizAttempt = useCallback(
     async (input: RecordQuizAttemptInput): Promise<QuizAttemptRecord | null> => {
       try {
@@ -294,6 +313,7 @@ export function StudyWorkspaceProvider({
       annotations,
       pageAnnotationCounts,
       addAnnotation,
+      updateAnnotation,
       dismissAnnotation,
       refreshAnnotations,
       quizAttempts,
@@ -316,6 +336,7 @@ export function StudyWorkspaceProvider({
       annotations,
       pageAnnotationCounts,
       addAnnotation,
+      updateAnnotation,
       dismissAnnotation,
       refreshAnnotations,
       quizAttempts,

@@ -2,6 +2,7 @@ import z from "zod";
 import type { BoardOp } from "./lesson-board";
 import type { BeatVectorData } from "./whiteboard-video";
 import type { StudyLanguage } from "@/lib/language";
+import type { InkStroke } from "@/lib/board/prng-sketch";
 
 export const LECTURER_LIVE_PIPELINE_VERSION = 3;
 
@@ -181,6 +182,8 @@ export interface LiveCanvasArtifact {
   pageAnchor?: number;
   createdAt: string;
   status?: "loading" | "ready";
+  position?: { x: number; y: number };
+  userInkStrokes?: InkStroke[];
   boardOps?: BoardOp[];
   cardVariant?: "summary" | "comparison" | "pearl";
   summary?: string;

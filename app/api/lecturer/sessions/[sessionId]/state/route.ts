@@ -22,6 +22,50 @@ const PatchStateSchema = z.object({
   status: z.enum(["bootstrapping", "active", "completed", "failed"]).optional(),
 });
 
+export async function GET(
+  _req: NextRequest,
+  context: { params: Promise<{ sessionId: string }> }
+) {
+  try {
+    const { userId } = await auth();
+    if (!userId) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const gate = await getLecturerAccess();
+    if (!gate.allowed) {
+      return NextResponse.json(
+        { error: "AI Lecturer is coming soon.", errorCode: "LECTURER_LOCKED" },
+        { status: 403 }
+      );
+    }
+
+    const { sessionId } = await context.params;
+    await connectToDatabase();
+
+    const doc = await LectureSession.findOne({
+      _id: sessionId,
+      clerkId: userId,
+    }).lean();
+
+    if (!doc) {
+      return NextResponse.json({ error: "Lecture session not found" }, { status: 404 });
+    }
+
+    return NextResponse.json({
+      session: {
+        ...doc,
+        _id: String(doc._id),
+        bookId: String(doc.bookId),
+        lessonBoardId: doc.lessonBoardId ? String(doc.lessonBoardId) : undefined,
+      },
+    });
+  } catch (err) {
+    return buildSafeErrorResponse("GET /api/lecturer/sessions/[sessionId]/state", err, {
+      fallbackMessage: "Failed to load lecture session state",
+    });
+  }
+}
+
 export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ sessionId: string }> }

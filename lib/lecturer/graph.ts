@@ -252,12 +252,13 @@ export function buildLiveCanvasFlowGraph(params: {
   const { items, annotations, activeArtifactId } = params;
   const nodes: FlowNodeSpec[] = [];
   const edges: FlowEdgeSpec[] = [];
+  const itemNodeMap = new Map<string, FlowNodeSpec>();
 
   items.forEach((item, idx) => {
     const col = Math.floor(idx / 2);
     const isLowerRow = idx % 2 === 1;
-    const x = col * 470;
-    const y = isLowerRow ? 340 : 0;
+    const defaultPos = { x: col * 470, y: isLowerRow ? 340 : 0 };
+    const pos = item.position ? { x: item.position.x, y: item.position.y } : defaultPos;
     const isActive = activeArtifactId === item.id || (!activeArtifactId && idx === items.length - 1);
 
     let nodeType: FlowNodeSpec["type"] = "liveClinicalCard";
@@ -267,16 +268,18 @@ export function buildLiveCanvasFlowGraph(params: {
     else if (item.kind === "anatomy_3d") nodeType = "anatomy3d";
     else if (item.kind === "quiz") nodeType = "quiz";
 
-    nodes.push({
+    const node: FlowNodeSpec = {
       id: item.id,
       type: nodeType,
-      position: { x, y },
+      position: pos,
       data: {
         artifact: item,
         index: idx,
         isActive,
       },
-    });
+    };
+    nodes.push(node);
+    itemNodeMap.set(item.id, node);
 
     if (idx > 0) {
       const prev = items[idx - 1];
@@ -289,31 +292,51 @@ export function buildLiveCanvasFlowGraph(params: {
     }
   });
 
-  // Render active (non-dismissed) notes above matching artifacts (or above first slot)
-  const noteCountByCol = new Map<number, number>();
+  // Anchor active (non-dismissed) notes by canvasNodeId, matching pageAnchor, or active artifact
+  const noteCountByAnchor = new Map<string, number>();
+  const fallbackAnchor =
+    (activeArtifactId ? itemNodeMap.get(activeArtifactId) : undefined) ||
+    nodes[nodes.length - 1];
+
   for (const ann of annotations) {
     if (ann.dismissed) continue;
-    let colIdx = 0;
-    if (ann.pageNumber && items.length > 0) {
-      const matchIdx = items.findIndex((it) => it.pageAnchor === ann.pageNumber);
-      if (matchIdx >= 0) colIdx = Math.floor(matchIdx / 2);
+
+    let anchorNode: FlowNodeSpec | undefined;
+    if (ann.canvasNodeId) {
+      anchorNode = itemNodeMap.get(ann.canvasNodeId);
     }
-    const rowOffset = noteCountByCol.get(colIdx) || 0;
-    noteCountByCol.set(colIdx, rowOffset + 1);
+    if (!anchorNode && ann.pageNumber && items.length > 0) {
+      const matchedItem = items.find((it) => it.pageAnchor === ann.pageNumber);
+      if (matchedItem) {
+        anchorNode = itemNodeMap.get(matchedItem.id);
+      }
+    }
+    if (!anchorNode) {
+      anchorNode = fallbackAnchor;
+    }
+
+    const anchorKey = anchorNode ? anchorNode.id : "__root__";
+    const rowOffset = noteCountByAnchor.get(anchorKey) || 0;
+    noteCountByAnchor.set(anchorKey, rowOffset + 1);
+
+    const baseX = anchorNode ? anchorNode.position.x : 0;
+    const baseY = anchorNode ? anchorNode.position.y - 215 : -rowOffset * 165;
 
     const noteId = `note-${ann._id}`;
     nodes.push({
       id: noteId,
       type: "note",
-      position: { x: colIdx * 470 + rowOffset * 240, y: -250 },
+      position: {
+        x: anchorNode ? baseX + rowOffset * 245 : 0,
+        y: baseY,
+      },
       data: { annotation: ann },
     });
 
-    const anchorItem = items[colIdx * 2] || items[0];
-    if (anchorItem) {
+    if (anchorNode) {
       edges.push({
         id: `live-note-edge-${ann._id}`,
-        source: anchorItem.id,
+        source: anchorNode.id,
         sourceHandle: "top",
         target: noteId,
         style: { strokeDasharray: "3 3" },

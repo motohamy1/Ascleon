@@ -3,7 +3,7 @@
 import React, { useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { Handle, Position } from "@xyflow/react";
-import { Box, Eye } from "lucide-react";
+import { Box, Eye, StickyNote } from "lucide-react";
 import { BiDiText } from "@/components/ui/BiDiText";
 import type { LabSceneDescriptor, LessonSection } from "@/types/lesson-board";
 import type { LiveCanvasArtifact } from "@/types/lecturer";
@@ -17,6 +17,7 @@ interface Anatomy3DNodeProps {
   data: {
     artifact: LiveCanvasArtifact;
     isActive?: boolean;
+    onAddNote?: (artifact: LiveCanvasArtifact) => void;
   };
 }
 
@@ -100,16 +101,29 @@ export function Anatomy3DNode({ data }: Anatomy3DNodeProps) {
           <Box className="size-3" />
           <span>3D Interactive Model · {organKey}</span>
         </span>
-        {!mountLive && (
-          <button
-            type="button"
-            onClick={() => setMountLive(true)}
-            className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:bg-[var(--study-glass-hover)]"
-          >
-            <Eye className="size-3" />
-            <span>Load 3D</span>
-          </button>
-        )}
+        <div className="flex items-center gap-1">
+          {data.onAddNote && (
+            <button
+              type="button"
+              onClick={() => data.onAddNote?.(artifact)}
+              className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:border-[color:var(--orange)] hover:bg-[var(--study-glass-hover)]"
+              title="Pin a note on this 3D model"
+            >
+              <StickyNote className="size-3 text-[color:var(--orange)]" />
+              <span>Note</span>
+            </button>
+          )}
+          {!mountLive && (
+            <button
+              type="button"
+              onClick={() => setMountLive(true)}
+              className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:bg-[var(--study-glass-hover)]"
+            >
+              <Eye className="size-3" />
+              <span>Load 3D</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <h3 className="mb-2 text-sm font-bold leading-snug">

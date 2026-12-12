@@ -40,6 +40,7 @@ import {
 } from "@/components/reader/SourceSelectionToolbar";
 import OriginalPdfViewer, { type OriginalPdfViewerHandle } from "./OriginalPdfViewer";
 import { StudyWorkspaceProvider } from "./StudyWorkspaceContext";
+import { SourceStudyNotesBar } from "./SourceStudyNotesBar";
 import { ChapterJumpBanner } from "./ChapterJumpBanner";
 import { LecturerCanvasShell } from "@/components/lecturer/LecturerCanvasShell";
 import type { LectureScope } from "@/types/lecturer";
@@ -2283,6 +2284,9 @@ export default function LivingReader({
                 />
               )}
 
+            {/* Source Study Notes & Dr. Ascleon AI Highlights Bar */}
+            <SourceStudyNotesBar />
+
             {/* Left Panel Body: Authentic PDF Viewer */}
             {book.fileURL ? (
               <div className="relative flex flex-1 overflow-hidden">
@@ -3111,30 +3115,38 @@ export default function LivingReader({
               </div>
             </div>
 
-            {/* RIGHT PANEL BODY: UNMOUNT INACTIVE VIEW TO PRESERVE GPU/MEMORY */}
-            {activeRightPanelTab === "lecturer" && lecturerAccess.allowed ? (
-              <div className="relative flex flex-1 min-h-0 flex-col">
-                {lecturerAccess.mode === "admin-preview" && (
-                  <div className="mx-4 sm:mx-6 mb-1.5 flex shrink-0 items-center justify-between rounded-xl border border-[var(--study-amber-border)] bg-[var(--study-amber-bg)] px-3 py-1 text-[11px] font-bold text-[var(--study-amber-text)]">
-                    <span>Admin Preview · Hidden from public users</span>
-                    <span className="rounded-full border border-[var(--study-amber-border)] px-2 py-0.5 text-[10px] uppercase tracking-wider">
-                      Locked in Production
-                    </span>
+            {/* RIGHT PANEL BODY: Preserve active AI Lecturer session across Studio tab switches */}
+            {lecturerAccess.allowed &&
+              (activeRightPanelTab === "lecturer" || activeLectureSessionId !== null) && (
+                <div
+                  className={cn(
+                    "relative flex flex-1 min-h-0 flex-col",
+                    activeRightPanelTab !== "lecturer" && "hidden"
+                  )}
+                >
+                  {lecturerAccess.mode === "admin-preview" && (
+                    <div className="mx-4 sm:mx-6 mb-1.5 flex shrink-0 items-center justify-between rounded-xl border border-[var(--study-amber-border)] bg-[var(--study-amber-bg)] px-3 py-1 text-[11px] font-bold text-[var(--study-amber-text)]">
+                      <span>Admin Preview · Hidden from public users</span>
+                      <span className="rounded-full border border-[var(--study-amber-border)] px-2 py-0.5 text-[10px] uppercase tracking-wider">
+                        Locked in Production
+                      </span>
+                    </div>
+                  )}
+                  <div className="relative flex-1 min-h-0">
+                    <LecturerCanvasShell
+                      language={studyLanguage}
+                      voiceId={liveVoiceName}
+                      blueprint={liveBlueprint}
+                      requestedExternalScope={requestedLecturerScope}
+                      onActiveScopeChange={setLecturerActiveScope}
+                      onLanguageChange={setStudyLanguage}
+                      onVoiceChange={setLiveVoiceName}
+                    />
                   </div>
-                )}
-                <div className="relative flex-1 min-h-0">
-                  <LecturerCanvasShell
-                    language={studyLanguage}
-                    voiceId={liveVoiceName}
-                    blueprint={liveBlueprint}
-                    requestedExternalScope={requestedLecturerScope}
-                    onActiveScopeChange={setLecturerActiveScope}
-                    onLanguageChange={setStudyLanguage}
-                    onVoiceChange={setLiveVoiceName}
-                  />
                 </div>
-              </div>
-            ) : activeRightPanelTab === "lecturer" && !lecturerAccess.allowed ? (
+              )}
+
+            {activeRightPanelTab === "lecturer" && !lecturerAccess.allowed ? (
               <div className="mx-4 sm:mx-6 my-6 flex flex-col items-center justify-center gap-3 rounded-[18px] border-2 border-[var(--study-panel-border)] bg-[var(--study-surface)] backdrop-blur-md py-10 px-5 text-center text-[var(--study-text)] shadow-[var(--study-shadow)]">
                 <span className="rounded-full border border-[var(--study-border)] bg-[color:var(--orange)]/15 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest text-[color:var(--orange)]">
                   Coming Soon
@@ -3151,7 +3163,7 @@ export default function LivingReader({
                   Back to Studio
                 </button>
               </div>
-            ) : (
+            ) : activeRightPanelTab === "studio" ? (
             <>
             {/* PERSISTENT TOGGLEABLE MAIN AI FEATURES BAR (Glassmorphism, Show/Minimize) */}
             {showFeatureBar && (
@@ -4409,7 +4421,7 @@ export default function LivingReader({
               </div>
             )}
             </>
-            )}
+            ) : null}
           </div>
           </VoiceSessionProvider>
         </div>

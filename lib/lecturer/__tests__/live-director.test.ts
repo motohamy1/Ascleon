@@ -16,9 +16,20 @@ import type {
   StudyAnnotationRecord,
 } from "@/types/lecturer";
 
-const { mockAuth, mockGetLecturerAccess } = vi.hoisted(() => ({
+const {
+  mockAuth,
+  mockGetLecturerAccess,
+  mockLectureSessionFindOne,
+  mockBookFindById,
+  mockSegmentFind,
+  mockAuthTokensCreate,
+} = vi.hoisted(() => ({
   mockAuth: vi.fn(),
   mockGetLecturerAccess: vi.fn(),
+  mockLectureSessionFindOne: vi.fn(),
+  mockBookFindById: vi.fn(),
+  mockSegmentFind: vi.fn(),
+  mockAuthTokensCreate: vi.fn(),
 }));
 
 vi.mock("@clerk/nextjs/server", () => ({
@@ -34,29 +45,51 @@ vi.mock("@/database/mongoose", () => ({
 }));
 
 vi.mock("@/database/models/lecture-session.model", () => ({
-  default: { findOne: vi.fn() },
+  default: { findOne: mockLectureSessionFindOne },
 }));
 
 vi.mock("@/database/models/book.model", () => ({
-  default: { findById: vi.fn() },
+  default: { findById: mockBookFindById },
 }));
 
 vi.mock("@/database/models/book-segment.model", () => ({
-  default: { find: vi.fn() },
+  default: { find: mockSegmentFind },
 }));
+
+vi.mock("@/lib/security/rate-limit", () => ({
+  checkRateLimit: vi.fn(() => ({ allowed: true, retryAfterSeconds: 0 })),
+}));
+
+vi.mock("@google/genai", async () => {
+  const actual = await vi.importActual<typeof import("@google/genai")>("@google/genai");
+  return {
+    ...actual,
+    GoogleGenAI: vi.fn().mockImplementation(() => ({
+      authTokens: {
+        create: mockAuthTokensCreate,
+      },
+    })),
+  };
+});
 
 describe("Live 3D Dr. Ascleon Lecturer Architecture", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("constructs 3D Dr. Ascleon rig with great moustache, animates jaw/wings from RMS, and disposes cleanly", () => {
+  it("constructs continuous 3D sculpted head mesh with 4 morph targets, articulated arms, and GreatMoustache", () => {
     const rig = buildDoctorAscleonCharacter();
     expect(rig.root.name).toBe("DrAscleonRoot");
     expect(rig.moustacheGroup.name).toBe("GreatMoustache");
     expect(rig.moustacheLeftWing).toBeDefined();
     expect(rig.moustacheRightWing).toBeDefined();
-    expect(rig.disposables.geometries.length).toBeGreaterThan(10);
+    expect(rig.rightForearm).toBeDefined();
+    expect(rig.leftForearm).toBeDefined();
+
+    // Verify continuous welded head geometry with 4 morph targets (jawOpen, smileWide, lipRound, browRaise)
+    const headPos = rig.headMesh.geometry.getAttribute("position");
+    expect(headPos.count).toBeGreaterThan(1000);
+    expect(rig.headMesh.geometry.morphAttributes.position?.length).toBeGreaterThanOrEqual(4);
 
     // Simulate active speech RMS over several frames
     for (let i = 0; i < 6; i++) {
@@ -71,6 +104,7 @@ describe("Live 3D Dr. Ascleon Lecturer Architecture", () => {
         isPaused: false,
       });
     }
+    expect(rig.headMesh.morphTargetInfluences?.[0]).toBeGreaterThan(0.02);
     expect(rig.jaw.rotation.x).toBeGreaterThan(0.01);
     expect(Math.abs(rig.moustacheLeftWing.rotation.z)).toBeGreaterThan(0.01);
     expect(Math.abs(rig.moustacheRightWing.rotation.z)).toBeGreaterThan(0.01);
@@ -88,6 +122,7 @@ describe("Live 3D Dr. Ascleon Lecturer Architecture", () => {
         isPaused: false,
       });
     }
+    expect(rig.headMesh.morphTargetInfluences?.[0]).toBeLessThan(0.01);
     expect(rig.jaw.rotation.x).toBeLessThan(0.01);
 
     expect(() => disposeDoctorCharacter(rig)).not.toThrow();
@@ -203,10 +238,17 @@ describe("Live 3D Dr. Ascleon Lecturer Architecture", () => {
     expect(quiz?.quizSpec?.correctIndex).toBe(0);
   });
 
-  it("builds staggered non-overlapping Live Canvas nodes and filters dismissed annotations", () => {
+  it("preserves dragged artifact positions, anchors notes by canvasNodeId, and filters dismissed annotations", () => {
     const items: LiveCanvasArtifact[] = [
       { id: "a1", kind: "whiteboard", title: "WB", pageAnchor: 141, createdAt: "t" },
-      { id: "a2", kind: "clinical_card", title: "Card", pageAnchor: 142, createdAt: "t" },
+      {
+        id: "a2",
+        kind: "clinical_card",
+        title: "Card",
+        pageAnchor: 142,
+        createdAt: "t",
+        position: { x: 185, y: 520 },
+      },
       { id: "a3", kind: "quiz", title: "Quiz", pageAnchor: 143, createdAt: "t" },
     ];
     const annotations: StudyAnnotationRecord[] = [
@@ -215,10 +257,11 @@ describe("Live 3D Dr. Ascleon Lecturer Architecture", () => {
         clerkId: "u",
         bookId: "b",
         bookSlug: "s",
-        anchorType: "pdf_page",
+        anchorType: "canvas_node",
+        canvasNodeId: "a2",
         pageNumber: 141,
-        content: "Check K+",
-        author: "ai",
+        content: "Card note",
+        author: "user",
         dismissed: false,
         createdAt: "t",
         updatedAt: "t",
@@ -245,14 +288,17 @@ describe("Live 3D Dr. Ascleon Lecturer Architecture", () => {
     });
 
     expect(nodes.find((n) => n.id === "a1")?.position).toEqual({ x: 0, y: 0 });
-    expect(nodes.find((n) => n.id === "a2")?.position).toEqual({ x: 0, y: 340 });
+    expect(nodes.find((n) => n.id === "a2")?.position).toEqual({ x: 185, y: 520 });
     expect(nodes.find((n) => n.id === "a3")?.position).toEqual({ x: 470, y: 0 });
-    expect(nodes.some((n) => n.id === "note-n1")).toBe(true);
+
+    const noteNode = nodes.find((n) => n.id === "note-n1");
+    expect(noteNode?.position).toEqual({ x: 185, y: 520 - 215 });
+    expect(edges.some((e) => e.source === "a2" && e.target === "note-n1")).toBe(true);
     expect(nodes.some((n) => n.id === "note-n2")).toBe(false);
     expect(edges.some((e) => e.source === "a2" && e.target === "a3")).toBe(true);
   });
 
-  it("enforces auth (401) and feature gate (403) on POST /live-token", async () => {
+  it("enforces auth, filters navigate_and_teach_visual conflict, and returns normalized toolDeclarations on POST /live-token", async () => {
     const { POST } = await import(
       "@/app/api/lecturer/sessions/[sessionId]/live-token/route"
     );
@@ -277,5 +323,57 @@ describe("Live 3D Dr. Ascleon Lecturer Architecture", () => {
       params: Promise.resolve({ sessionId: "507f1f77bcf86cd799439011" }),
     });
     expect(res403.status).toBe(403);
+
+    process.env.GEMINI_API_KEY = "test-gemini-key";
+    mockAuth.mockResolvedValueOnce({ userId: "user_1" });
+    mockGetLecturerAccess.mockResolvedValueOnce({ allowed: true, mode: "dev" });
+    mockLectureSessionFindOne.mockReturnValueOnce({
+      lean: vi.fn().mockResolvedValue({
+        _id: "507f1f77bcf86cd799439011",
+        clerkId: "user_1",
+        bookId: "507f1f77bcf86cd799439012",
+        bookSlug: "davidson",
+        scope: { type: "topic", topicTitle: "DKA", startPage: 140, endPage: 145 },
+        language: "mixed",
+        voiceId: "Puck",
+        permissions: { syncPdfPages: true, allowAiAnnotations: true },
+        prewarmedAssets: null,
+      }),
+    });
+    mockBookFindById.mockReturnValueOnce({
+      select: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ title: "Davidson Medicine", domain: "Internal Medicine" }),
+      }),
+    });
+    mockSegmentFind.mockReturnValueOnce({
+      select: vi.fn().mockReturnValue({
+        sort: vi.fn().mockReturnValue({
+          lean: vi.fn().mockResolvedValue([
+            { pageNumber: 140, content: "DKA triad: hyperglycemia, ketosis, acidosis." },
+          ]),
+        }),
+      }),
+    });
+    mockAuthTokensCreate.mockResolvedValueOnce({ name: "authTokens/mock-token-123" });
+
+    const reqOk = new NextRequest(
+      "http://localhost/api/lecturer/sessions/507f1f77bcf86cd799439011/live-token",
+      {
+        method: "POST",
+        body: JSON.stringify({ language: "mixed", voiceName: "Puck" }),
+      }
+    );
+    const resOk = await POST(reqOk, {
+      params: Promise.resolve({ sessionId: "507f1f77bcf86cd799439011" }),
+    });
+    expect(resOk.status).toBe(200);
+    const body = await resOk.json();
+    expect(body.token).toBe("authTokens/mock-token-123");
+
+    const declNames = (body.toolDeclarations as Array<{ name: string }>).map((d) => d.name);
+    expect(declNames).not.toContain("navigate_and_teach_visual");
+    expect(declNames).toContain("control_source_study");
+    expect(declNames).toContain("present_whiteboard");
+    expect(declNames).toContain("present_clinical_card");
   });
 });

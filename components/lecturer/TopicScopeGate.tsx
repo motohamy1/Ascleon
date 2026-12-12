@@ -15,6 +15,7 @@ interface TopicScopeGateProps {
   language: StudyLanguage;
   voiceId?: string;
   blueprint?: { topicMap?: { topics?: unknown }; chapterMap?: unknown } | null;
+  initialPermissions?: LecturerPermissions;
   isBootstrapping: boolean;
   onLanguageChange?: (lang: StudyLanguage) => void;
   onVoiceChange?: (voiceId: string) => void;
@@ -28,6 +29,7 @@ export function TopicScopeGate({
   language,
   voiceId = DEFAULT_LIVE_VOICE,
   blueprint,
+  initialPermissions,
   isBootstrapping,
   onLanguageChange,
   onVoiceChange,
@@ -56,10 +58,13 @@ export function TopicScopeGate({
       ? Math.min(totalPages, detectedTopic.endPage)
       : Math.min(totalPages, Math.max(1, currentPage) + 11)
   );
-  const [permissions, setPermissions] = useState<LecturerPermissions>({
-    syncPdfPages: false,
-    allowAiAnnotations: false,
-  });
+  const [permissions, setPermissions] = useState<LecturerPermissions>(
+    () =>
+      initialPermissions || {
+        syncPdfPages: true,
+        allowAiAnnotations: true,
+      }
+  );
 
   const clampedSpan = Math.max(1, Math.min(25, endPage - startPage + 1));
   const effectiveEnd = Math.min(totalPages, startPage + clampedSpan - 1);

@@ -18,6 +18,8 @@ interface DoctorAvatar3DProps {
   mood: DoctorMood;
   status: LiveVoiceStatus;
   isPaused: boolean;
+  isSpotlight?: boolean;
+  errorMessage?: string | null;
   getAudioLevels: () => { inputRms: number; outputRms: number };
   currentCaption: string;
   topicTitle: string;
@@ -25,6 +27,7 @@ interface DoctorAvatar3DProps {
   canvasCount: number;
   activeToolStatus?: string | null;
   onSwitchStageMode: (mode: LecturerStageMode) => void;
+  onReconnect?: () => void;
 }
 
 export function DoctorAvatar3D({
@@ -32,6 +35,8 @@ export function DoctorAvatar3D({
   mood,
   status,
   isPaused,
+  isSpotlight = false,
+  errorMessage = null,
   getAudioLevels,
   currentCaption,
   topicTitle,
@@ -39,6 +44,7 @@ export function DoctorAvatar3D({
   canvasCount,
   activeToolStatus,
   onSwitchStageMode,
+  onReconnect,
 }: DoctorAvatar3DProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -57,8 +63,8 @@ export function DoctorAvatar3D({
     const cam = cameraRef.current;
     if (!cam) return;
     const isPip = mode === "canvas_focus";
-    cam.position.set(0, isPip ? 0.16 : 0.12, isPip ? 2.18 : 2.38);
-    cam.lookAt(0, isPip ? 0.04 : -0.04, 0);
+    cam.position.set(0, isPip ? 0.08 : 0.04, isPip ? 1.95 : 2.18);
+    cam.lookAt(0, isPip ? 0.02 : -0.04, 0);
     cam.updateProjectionMatrix();
   }, [mode]);
 
@@ -93,8 +99,8 @@ export function DoctorAvatar3D({
     renderer.setSize(width, height, false);
 
     const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 30);
-    camera.position.set(0, 0.14, 2.38);
-    camera.lookAt(0, -0.02, 0);
+    camera.position.set(0, 0.04, 2.18);
+    camera.lookAt(0, -0.04, 0);
     cameraRef.current = camera;
 
     // Warm studio portrait lighting
@@ -119,14 +125,14 @@ export function DoctorAvatar3D({
     const ro = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
+      if (entry.contentRect.width < 16 || entry.contentRect.height < 16) return;
       const w = Math.max(96, Math.round(entry.contentRect.width));
       const h = Math.max(96, Math.round(entry.contentRect.height));
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
-      // Slightly closer bust crop when docked in PiP mode
       const isPip = livePropsRef.current.mode === "canvas_focus";
-      camera.position.set(0, isPip ? 0.16 : 0.12, isPip ? 2.18 : 2.38);
-      camera.lookAt(0, isPip ? 0.04 : -0.04, 0);
+      camera.position.set(0, isPip ? 0.08 : 0.04, isPip ? 1.95 : 2.18);
+      camera.lookAt(0, isPip ? 0.02 : -0.04, 0);
       camera.updateProjectionMatrix();
     });
     ro.observe(container);
@@ -140,20 +146,22 @@ export function DoctorAvatar3D({
       const timeSec = (now - startTime) / 1000;
       lastTime = now;
 
-      const cur = livePropsRef.current;
-      const levels = cur.getAudioLevels();
-      updateDoctorCharacterAnimation(rig, {
-        timeSec,
-        dt,
-        outputRms: levels.outputRms,
-        inputRms: levels.inputRms,
-        mood: cur.mood,
-        isSpeaking: cur.status === "speaking",
-        isListening: cur.status === "listening" && levels.inputRms > 0.012,
-        isPaused: cur.isPaused,
-      });
+      if (!document.hidden && container.clientWidth >= 16 && container.clientHeight >= 16) {
+        const cur = livePropsRef.current;
+        const levels = cur.getAudioLevels();
+        updateDoctorCharacterAnimation(rig, {
+          timeSec,
+          dt,
+          outputRms: levels.outputRms,
+          inputRms: levels.inputRms,
+          mood: cur.mood,
+          isSpeaking: cur.status === "speaking",
+          isListening: cur.status === "listening" && levels.inputRms > 0.012,
+          isPaused: cur.isPaused,
+        });
 
-      renderer.render(scene, camera);
+        renderer.render(scene, camera);
+      }
       rafId = window.requestAnimationFrame(animate);
     };
 
@@ -189,7 +197,11 @@ export function DoctorAvatar3D({
       className={
         isDoctorFocus
           ? "study-dotted-canvas absolute inset-0 z-20 flex flex-col items-center justify-between px-4 pb-20 pt-4 transition-all duration-300"
-          : "pointer-events-auto absolute left-3 top-3 z-20 flex w-[176px] flex-col overflow-hidden rounded-2xl border-2 border-[var(--study-border-strong)] bg-[var(--study-surface-solid)]/95 shadow-[var(--study-shadow-lg)] backdrop-blur-xl transition-all duration-300"
+          : `pointer-events-auto absolute left-3 top-3 z-20 flex flex-col overflow-hidden rounded-2xl border-2 bg-[var(--study-surface-solid)]/95 shadow-[var(--study-shadow-lg)] backdrop-blur-xl transition-all duration-300 ${
+              isSpotlight
+                ? "w-[244px] border-[color:var(--orange)] ring-2 ring-[color:var(--orange)]/30"
+                : "w-[216px] border-[var(--study-border-strong)]"
+            }`
       }
       style={
         isDoctorFocus
@@ -234,16 +246,14 @@ export function DoctorAvatar3D({
                 p. {activePage}
               </span>
             )}
-            {canvasCount > 0 && (
-              <button
-                type="button"
-                onClick={() => onSwitchStageMode("canvas_focus")}
-                className="flex cursor-pointer items-center gap-1 rounded-full border border-[color:var(--orange)] bg-[color:var(--orange)]/15 px-2.5 py-1 text-[11px] font-bold text-[color:var(--orange)] hover:bg-[color:var(--orange)]/25"
-              >
-                <LayoutGrid className="size-3" />
-                <span>Open Canvas ({canvasCount})</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => onSwitchStageMode("canvas_focus")}
+              className="flex cursor-pointer items-center gap-1 rounded-full border border-[color:var(--orange)] bg-[color:var(--orange)]/15 px-2.5 py-1 text-[11px] font-bold text-[color:var(--orange)] hover:bg-[color:var(--orange)]/25"
+            >
+              <LayoutGrid className="size-3" />
+              <span>{canvasCount > 0 ? `Open Canvas (${canvasCount})` : "Open Canvas"}</span>
+            </button>
           </div>
         ) : (
           <button
@@ -292,6 +302,15 @@ export function DoctorAvatar3D({
       {/* Tool Status / Live Captions */}
       {isDoctorFocus ? (
         <div className="w-full max-w-lg space-y-2 text-center">
+          {(status === "error" || errorMessage) && onReconnect && (
+            <button
+              type="button"
+              onClick={onReconnect}
+              className="mx-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[color:var(--orange)] px-3 py-1 text-[11px] font-bold text-[color:var(--ink)] shadow-xs"
+            >
+              <span>Reconnect Voice</span>
+            </button>
+          )}
           {activeToolStatus && (
             <div className="mx-auto inline-flex items-center gap-1.5 rounded-full border border-[var(--study-active-border)] bg-[var(--study-active-bg)] px-3 py-1 text-[11px] font-semibold text-[var(--study-active-text)]">
               <Volume2 className="size-3 animate-pulse" />
@@ -307,26 +326,45 @@ export function DoctorAvatar3D({
               <span className="flex items-center justify-center gap-1.5 text-[var(--study-text-muted)]">
                 <Mic className="size-3.5 text-[color:var(--orange)]" />
                 <span>
-                  {status === "connecting"
-                    ? "Dr. Ascleon is preparing the opening introduction..."
-                    : "Listening — speak anytime to ask Dr. Ascleon a question"}
+                  {errorMessage
+                    ? errorMessage
+                    : status === "connecting"
+                      ? "Dr. Ascleon is preparing the opening introduction..."
+                      : "Listening — speak anytime to ask Dr. Ascleon a question"}
                 </span>
               </span>
             )}
           </div>
         </div>
       ) : (
-        <div className="flex items-center justify-between gap-1.5 border-t border-[var(--study-border)] px-2.5 py-1.5 text-[10px]">
-          <span className="truncate font-semibold text-[var(--study-text-soft)]">
-            {activeToolStatus || statusLabel}
-          </span>
-          <button
-            type="button"
-            onClick={() => onSwitchStageMode("doctor_focus")}
-            className="shrink-0 cursor-pointer font-bold text-[color:var(--orange)] hover:underline"
-          >
-            Focus
-          </button>
+        <div className="flex flex-col gap-1 border-t border-[var(--study-border)] px-2.5 py-1.5 text-[10px]">
+          {currentCaption && (
+            <div className="line-clamp-2 leading-snug text-[var(--study-text)]">
+              <BiDiText text={currentCaption} />
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="truncate font-semibold text-[var(--study-text-soft)]">
+              {activeToolStatus || (errorMessage ? "Voice disconnected" : statusLabel)}
+            </span>
+            {(status === "error" || errorMessage) && onReconnect ? (
+              <button
+                type="button"
+                onClick={onReconnect}
+                className="shrink-0 cursor-pointer font-bold text-[color:var(--orange)] hover:underline"
+              >
+                Reconnect
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onSwitchStageMode("doctor_focus")}
+                className="shrink-0 cursor-pointer font-bold text-[color:var(--orange)] hover:underline"
+              >
+                Focus
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

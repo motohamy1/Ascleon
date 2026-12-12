@@ -12,6 +12,7 @@ import {
   type Edge,
   type Node,
   type NodeTypes,
+  type OnNodesChange,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
@@ -38,8 +39,9 @@ import { useLecturerSession } from "@/hooks/useLecturerSession";
 import { buildLiveCanvasFlowGraph } from "@/lib/lecturer/graph";
 import { layoutBoardOps } from "@/lib/board/ops-layout";
 import type { StudyLanguage } from "@/lib/language";
+import type { InkStroke } from "@/lib/board/prng-sketch";
 import type { LessonSection } from "@/types/lesson-board";
-import type { LectureScope } from "@/types/lecturer";
+import type { LectureScope, LiveCanvasArtifact } from "@/types/lecturer";
 import { DoctorAvatar3D } from "./DoctorAvatar3D";
 import { Anatomy3DNode } from "./nodes/Anatomy3DNode";
 import { DetourNode } from "./nodes/DetourNode";
@@ -99,10 +101,12 @@ function LecturerCanvasInner({
   const { setCenter, fitView } = useReactFlow();
 
   const [focusArtifactId, setFocusArtifactId] = useState<string | null>(null);
+  const [noteTargetArtifact, setNoteTargetArtifact] = useState<LiveCanvasArtifact | null>(null);
   const [questionDraft, setQuestionDraft] = useState("");
   const [noteDraft, setNoteDraft] = useState("");
   const [inkTool, setInkTool] = useState<InkTool>("pen");
   const focusSurfaceRef = useRef<HandwrittenBoardSurfaceHandle | null>(null);
+  const [dragPositions, setDragPositions] = useState<Record<string, { x: number; y: number }>>({});
 
   useEffect(() => {
     onActiveScopeChange?.(lecturer.scope);
@@ -115,7 +119,24 @@ function LecturerCanvasInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestedExternalScope]);
 
-  const { canvasItems, activeArtifactId, sessionId, scope, handleQuizAnswer } = lecturer;
+  const {
+    canvasItems,
+    activeArtifactId,
+    sessionId,
+    scope,
+    handleQuizAnswer,
+    updateArtifactInk,
+    updateArtifactPosition,
+    setIsUserNoteOpen,
+  } = lecturer;
+
+  const handleOpenNoteForArtifact = useCallback(
+    (artifact: LiveCanvasArtifact) => {
+      setNoteTargetArtifact(artifact);
+      setIsUserNoteOpen(true);
+    },
+    [setIsUserNoteOpen]
+  );
 
   const graph = useMemo(() => {
     const built = buildLiveCanvasFlowGraph({
@@ -125,34 +146,91 @@ function LecturerCanvasInner({
     });
 
     const nodes = built.nodes.map((n) => {
+      const basePosition = dragPositions[n.id] || n.position;
+
       if (n.type === "whiteboard") {
         return {
           ...n,
+          position: basePosition,
           data: {
             ...n.data,
             fraction: 1,
             isPlaying: false,
+            isFocusedInModal: focusArtifactId === n.id,
             onExpandFocusStage: (idOrIdx: string | number) =>
               setFocusArtifactId(String(idOrIdx)),
+            onAddNote: handleOpenNoteForArtifact,
+            onInkChange: updateArtifactInk,
           },
         };
       }
       if (n.type === "quiz") {
         return {
           ...n,
+          position: basePosition,
           data: {
             ...n.data,
             sessionId,
             topicTitle: scope?.topicTitle,
             onSelectOption: handleQuizAnswer,
+            onAddNote: handleOpenNoteForArtifact,
           },
         };
       }
-      return n;
+      if (
+        n.type === "liveClinicalCard" ||
+        n.type === "infographicChart" ||
+        n.type === "visualSketchComic" ||
+        n.type === "anatomy3d"
+      ) {
+        return {
+          ...n,
+          position: basePosition,
+          data: {
+            ...n.data,
+            onAddNote: handleOpenNoteForArtifact,
+          },
+        };
+      }
+      return { ...n, position: basePosition };
     });
 
-    return { nodes, edges: built.edges, rawNodes: built.nodes };
-  }, [canvasItems, annotations, activeArtifactId, sessionId, scope?.topicTitle, handleQuizAnswer]);
+    return { nodes, edges: built.edges, rawNodes: nodes };
+  }, [
+    canvasItems,
+    annotations,
+    activeArtifactId,
+    sessionId,
+    scope?.topicTitle,
+    handleQuizAnswer,
+    handleOpenNoteForArtifact,
+    updateArtifactInk,
+    dragPositions,
+    focusArtifactId,
+  ]);
+
+  const onNodesChange: OnNodesChange<Node> = useCallback(
+    (changes) => {
+      const posChanges = changes.getByType("position");
+      if (posChanges.length === 0) return;
+      const updates: Record<string, { x: number; y: number }> = {};
+      for (const ch of posChanges) {
+        if (ch.position) {
+          updates[ch.id] = { x: ch.position.x, y: ch.position.y };
+          if (!ch.dragging && !ch.id.startsWith("note-")) {
+            updateArtifactPosition(ch.id, {
+              x: ch.position.x,
+              y: ch.position.y,
+            });
+          }
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        setDragPositions((prev) => ({ ...prev, ...updates }));
+      }
+    },
+    [updateArtifactPosition]
+  );
 
   // Auto-center ReactFlow viewport on newly projected artifact in canvas_focus mode
   useEffect(() => {
@@ -215,7 +293,10 @@ function LecturerCanvasInner({
     });
   }, [focusArtifact]);
 
-  if (lecturer.phase === "idle") {
+  if (
+    lecturer.phase === "idle" ||
+    (lecturer.phase === "bootstrapping" && !lecturer.sessionId)
+  ) {
     return (
       <TopicScopeGate
         bookTitle={bookTitle}
@@ -224,7 +305,8 @@ function LecturerCanvasInner({
         language={language}
         voiceId={voiceId}
         blueprint={blueprint}
-        isBootstrapping={false}
+        initialPermissions={lecturer.permissions}
+        isBootstrapping={lecturer.phase === "bootstrapping"}
         onLanguageChange={onLanguageChange}
         onVoiceChange={onVoiceChange}
         onStart={(sc, perms) => void lecturer.startSession(sc, perms)}
@@ -294,6 +376,8 @@ function LecturerCanvasInner({
         nodes={graph.nodes as unknown as Node[]}
         edges={graph.edges as unknown as Edge[]}
         nodeTypes={NODE_TYPES}
+        onNodesChange={onNodesChange}
+        nodesDraggable
         defaultViewport={lecturerViewport}
         minZoom={0.25}
         maxZoom={1.75}
@@ -327,6 +411,8 @@ function LecturerCanvasInner({
         mood={lecturer.doctorMood}
         status={lecturer.liveVoice.status}
         isPaused={lecturer.isPaused}
+        isSpotlight={lecturer.isDoctorSpotlight}
+        errorMessage={lecturer.liveVoice.errorMessage}
         getAudioLevels={lecturer.liveVoice.getAudioLevels}
         currentCaption={lecturer.liveVoice.currentCaption}
         topicTitle={lecturer.scope?.topicTitle || bookTitle}
@@ -334,6 +420,7 @@ function LecturerCanvasInner({
         canvasCount={lecturer.canvasItems.length}
         activeToolStatus={lecturer.liveVoice.activeToolStatus}
         onSwitchStageMode={(nextMode) => lecturer.setStageMode(nextMode)}
+        onReconnect={() => void lecturer.reconnectLiveVoice()}
       />
 
       {lecturer.stageMode === "canvas_focus" && !lecturer.isFollowing && (
@@ -449,26 +536,39 @@ function LecturerCanvasInner({
         </form>
       )}
 
-      {/* Pin Student's Own Note onto Source Study + Canvas */}
+      {/* Pin Student's Own Note onto Explanation Card / Source Study + Canvas */}
       {lecturer.isUserNoteOpen && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
             if (!noteDraft.trim()) return;
             const text = noteDraft;
+            const target = noteTargetArtifact;
             setNoteDraft("");
-            void lecturer.addUserNoteToStudy(text, currentPage);
+            setNoteTargetArtifact(null);
+            void lecturer.addUserNoteToStudy(
+              text,
+              target?.pageAnchor || currentPage,
+              target ? { canvasNodeId: target.id, quote: target.title } : undefined
+            );
           }}
           className="absolute bottom-20 left-1/2 z-30 flex w-[90%] max-w-md -translate-x-1/2 flex-col gap-2 rounded-2xl border-2 border-[color:var(--orange)] bg-[var(--study-surface-solid)] p-3 shadow-[var(--study-shadow-lg)]"
         >
-          <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-xs font-bold">
-              <StickyNote className="size-3.5 text-[color:var(--orange)]" />
-              <span>Add Note to Source Page {currentPage}</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-1.5 text-xs font-bold">
+              <StickyNote className="size-3.5 shrink-0 text-[color:var(--orange)]" />
+              <span className="truncate">
+                {noteTargetArtifact
+                  ? `Add Note on "${noteTargetArtifact.title}"`
+                  : `Add Note to Source Page ${currentPage}`}
+              </span>
             </span>
             <button
               type="button"
-              onClick={() => lecturer.setIsUserNoteOpen(false)}
+              onClick={() => {
+                setNoteTargetArtifact(null);
+                lecturer.setIsUserNoteOpen(false);
+              }}
               className="cursor-pointer rounded p-0.5 text-[var(--study-text-muted)] hover:bg-[var(--study-glass-hover)]"
             >
               <X className="size-4" />
@@ -506,7 +606,10 @@ function LecturerCanvasInner({
         onToggleMicMute={lecturer.liveVoice.toggleMute}
         onSwitchStageMode={(nextMode) => lecturer.setStageMode(nextMode)}
         onOpenTextQuestion={() => lecturer.setIsTextDetourOpen(true)}
-        onOpenUserNote={() => lecturer.setIsUserNoteOpen(true)}
+        onOpenUserNote={() => {
+          setNoteTargetArtifact(null);
+          lecturer.setIsUserNoteOpen(true);
+        }}
         onToggleFollow={() => lecturer.setIsFollowing((prev) => !prev)}
         onFitView={() => {
           lecturer.setStageMode("canvas_focus");
@@ -585,11 +688,16 @@ function LecturerCanvasInner({
           </div>
           <div className="flex-1 overflow-hidden rounded-2xl border-2 border-[var(--study-border-strong)] bg-[#FCFBF8]">
             <HandwrittenBoardSurface
+              key={focusArtifact.id}
               ref={focusSurfaceRef}
               layout={focusLayout}
               fraction={1}
               isPlaying={false}
               inkTool={inkTool}
+              initialInkStrokes={focusArtifact.userInkStrokes as InkStroke[] | undefined}
+              onInkStrokesChange={(strokes) =>
+                lecturer.updateArtifactInk(focusArtifact.id, strokes)
+              }
             />
           </div>
         </div>

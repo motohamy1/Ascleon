@@ -3,7 +3,7 @@
 import React from "react";
 import { Handle, Position } from "@xyflow/react";
 import katex from "katex";
-import { BookOpen, FileText, Sparkles } from "lucide-react";
+import { BookOpen, FileText, Sparkles, StickyNote } from "lucide-react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import { BiDiText } from "@/components/ui/BiDiText";
 import type { LiveCanvasArtifact } from "@/types/lecturer";
@@ -12,6 +12,7 @@ interface LiveClinicalCardNodeProps {
   data: {
     artifact: LiveCanvasArtifact;
     isActive?: boolean;
+    onAddNote?: (artifact: LiveCanvasArtifact) => void;
   };
 }
 
@@ -59,16 +60,29 @@ export function LiveClinicalCardNode({ data }: LiveClinicalCardNodeProps) {
           </span>
         </span>
 
-        {artifact.pageAnchor && (
-          <button
-            type="button"
-            onClick={() => onNavigateToPage(artifact.pageAnchor!)}
-            className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[11px] font-semibold hover:bg-[var(--study-glass-hover)]"
-          >
-            <FileText className="size-3 text-[color:var(--orange)]" />
-            <span>p. {artifact.pageAnchor}</span>
-          </button>
-        )}
+        <div className="flex items-center gap-1">
+          {data.onAddNote && (
+            <button
+              type="button"
+              onClick={() => data.onAddNote?.(artifact)}
+              className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:border-[color:var(--orange)] hover:bg-[var(--study-glass-hover)]"
+              title="Pin a note onto this explanation"
+            >
+              <StickyNote className="size-3 text-[color:var(--orange)]" />
+              <span>Note</span>
+            </button>
+          )}
+          {artifact.pageAnchor && (
+            <button
+              type="button"
+              onClick={() => onNavigateToPage(artifact.pageAnchor!)}
+              className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[11px] font-semibold hover:bg-[var(--study-glass-hover)]"
+            >
+              <FileText className="size-3 text-[color:var(--orange)]" />
+              <span>p. {artifact.pageAnchor}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <h3 className="mb-2 text-sm font-bold leading-snug">
