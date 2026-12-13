@@ -56,6 +56,9 @@ interface StudyWorkspaceContextValue {
   lecturerViewport: LecturerViewport;
   setLecturerViewport: (vp: LecturerViewport) => void;
   annotations: StudyAnnotationRecord[];
+  savingNotes: ReadonlySet<string>;
+  failedNotes: string[];
+  retryNote: (id: string) => void;
   pageAnnotationCounts: Record<number, number>;
   addAnnotation: (input: AddAnnotationInput) => Promise<StudyAnnotationRecord | null>;
   updateAnnotation: (annotationId: string, content: string) => Promise<void>;
@@ -83,7 +86,11 @@ interface StudyWorkspaceProviderProps {
   setActiveLectureSessionId: (id: string | null) => void;
 }
 
-export function StudyWorkspaceProvider({
+export function StudyWorkspaceProvider(props: StudyWorkspaceProviderProps) {
+  return <BookWorkspace key={`${props.bookId}:${props.bookSlug}`} {...props} />;
+}
+
+function BookWorkspace({
   children,
   bookId,
   bookSlug,
@@ -106,40 +113,50 @@ export function StudyWorkspaceProvider({
   const [quizAttempts, setQuizAttempts] = useState<QuizAttemptRecord[]>([]);
   const [weakTopics, setWeakTopics] = useState<WeakTopicSummary[]>([]);
 
+  const [failedNotes, setFailedNotes] = useState<string[]>([]);
+  const pending = React.useRef(new Map<string, AddAnnotationInput>());
+  const saving = React.useRef(new Set<string>());
+  const [savingNotes, setSavingNotes] = useState<ReadonlySet<string>>(new Set());
+  // Only the latest GET can apply. Protect IDs mutated during its lifetime,
+  // including IDs absent from state because of an optimistic dismissal.
+  const activeRefresh = React.useRef<Set<string> | null>(null);
+
+  const setSaving = useCallback((id: string, busy: boolean) => {
+    if (busy) {
+      saving.current.add(id);
+      activeRefresh.current?.add(id);
+    } else {
+      saving.current.delete(id);
+    }
+    setSavingNotes(new Set(saving.current));
+  }, []);
+
   const refreshAnnotations = useCallback(async () => {
     if (!bookSlug) return;
+    const protectedIds = new Set(saving.current);
+    activeRefresh.current = protectedIds;
     try {
       const res = await fetch(
         `/api/annotations?bookSlug=${encodeURIComponent(bookSlug)}`
       );
       if (!res.ok) return;
       const data = await res.json();
-      if (Array.isArray(data?.annotations)) {
-        setAnnotations(data.annotations);
-      }
+      if (activeRefresh.current !== protectedIds || !Array.isArray(data?.annotations)) return;
+      const incoming: StudyAnnotationRecord[] = data.annotations;
+      setAnnotations(prev => [
+        ...prev.filter(n => n._id.startsWith("local-") || protectedIds.has(n._id)),
+        ...incoming.filter(n => !protectedIds.has(n._id)),
+      ]);
     } catch {
       // Non-fatal in offline/unauthenticated mode
+    } finally {
+      if (activeRefresh.current === protectedIds) activeRefresh.current = null;
     }
   }, [bookSlug]);
 
   useEffect(() => {
     let cancelled = false;
-    if (bookSlug) {
-      void (async () => {
-        try {
-          const res = await fetch(
-            `/api/annotations?bookSlug=${encodeURIComponent(bookSlug)}`
-          );
-          if (!res.ok || cancelled) return;
-          const data = await res.json();
-          if (!cancelled && Array.isArray(data?.annotations)) {
-            setAnnotations(data.annotations);
-          }
-        } catch {
-          // Non-fatal in offline/unauthenticated mode
-        }
-      })();
-    }
+    void refreshAnnotations();
     if (bookId) {
       void (async () => {
         try {
@@ -161,8 +178,35 @@ export function StudyWorkspaceProvider({
     }
     return () => {
       cancelled = true;
+      activeRefresh.current = null;
     };
-  }, [bookSlug, bookId]);
+  }, [bookId, refreshAnnotations]);
+
+  const saveNote = useCallback(async (id: string): Promise<StudyAnnotationRecord | null> => {
+    const input = pending.current.get(id);
+    if (!input || saving.current.has(id)) return null;
+    setSaving(id, true);
+    setFailedNotes(prev => prev.filter(key => key !== id));
+    try {
+      const res = await fetch("/api/annotations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(15000),
+        body: JSON.stringify({ bookId, bookSlug, ...input }),
+      });
+      const saved: StudyAnnotationRecord | undefined = res.ok ? (await res.json()).annotation : undefined;
+      if (!saved?._id) throw new Error("Note not saved");
+      activeRefresh.current?.add(saved._id);
+      pending.current.delete(id);
+      setAnnotations(prev => prev.filter(n => n._id !== saved._id).map(n => n._id === id ? saved : n));
+      return saved;
+    } catch {
+      setFailedNotes(prev => [...prev, id]);
+      return null;
+    } finally {
+      setSaving(id, false);
+    }
+  }, [bookId, bookSlug, setSaving]);
 
   const addAnnotation = useCallback(
     async (input: AddAnnotationInput): Promise<StudyAnnotationRecord | null> => {
@@ -188,63 +232,50 @@ export function StudyWorkspaceProvider({
       };
       setAnnotations((prev) => [optimistic, ...prev]);
 
-      try {
-        const res = await fetch("/api/annotations", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            bookId,
-            bookSlug,
-            ...input,
-          }),
-        });
-        if (!res.ok) return optimistic;
-        const data = await res.json();
-        if (data?.annotation) {
-          setAnnotations((prev) =>
-            prev.map((a) => (a._id === optimisticId ? data.annotation : a))
-          );
-          return data.annotation as StudyAnnotationRecord;
-        }
-      } catch {
-        // Keep optimistic local annotation
-      }
-      return optimistic;
+      pending.current.set(optimisticId, input);
+      return saveNote(optimisticId);
     },
-    [bookId, bookSlug]
+    [bookId, bookSlug, saveNote]
   );
 
-  const dismissAnnotation = useCallback(async (annotationId: string) => {
-    setAnnotations((prev) => prev.filter((a) => a._id !== annotationId));
-    if (annotationId.startsWith("local-")) return;
+  const patchNote = useCallback(async (
+    annotationId: string,
+    changes: { dismissed: true } | { content: string }
+  ) => {
+    setSaving(annotationId, true);
     try {
       await fetch(`/api/annotations/${encodeURIComponent(annotationId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dismissed: true }),
+        body: JSON.stringify(changes),
       });
     } catch {
       // Ignore transient failure
+    } finally {
+      setSaving(annotationId, false);
     }
-  }, []);
+  }, [setSaving]);
+
+  const dismissAnnotation = useCallback(async (annotationId: string) => {
+    if (saving.current.has(annotationId)) return;
+    pending.current.delete(annotationId);
+    setFailedNotes(prev => prev.filter(key => key !== annotationId));
+    setAnnotations((prev) => prev.filter((a) => a._id !== annotationId));
+    if (annotationId.startsWith("local-")) return;
+    await patchNote(annotationId, { dismissed: true });
+  }, [patchNote]);
 
   const updateAnnotation = useCallback(async (annotationId: string, content: string) => {
     const clean = content.trim();
-    if (!clean) return;
+    if (!clean || saving.current.has(annotationId)) return;
+    const draft = pending.current.get(annotationId);
+    if (draft) pending.current.set(annotationId, { ...draft, content: clean });
     setAnnotations((prev) =>
       prev.map((a) => (a._id === annotationId ? { ...a, content: clean } : a))
     );
     if (annotationId.startsWith("local-")) return;
-    try {
-      await fetch(`/api/annotations/${encodeURIComponent(annotationId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: clean }),
-      });
-    } catch {
-      // Ignore transient failure
-    }
-  }, []);
+    await patchNote(annotationId, { content: clean });
+  }, [patchNote]);
 
   const recordQuizAttempt = useCallback(
     async (input: RecordQuizAttemptInput): Promise<QuizAttemptRecord | null> => {
@@ -311,6 +342,9 @@ export function StudyWorkspaceProvider({
       lecturerViewport,
       setLecturerViewport,
       annotations,
+      savingNotes,
+      failedNotes,
+      retryNote: saveNote,
       pageAnnotationCounts,
       addAnnotation,
       updateAnnotation,
@@ -334,6 +368,9 @@ export function StudyWorkspaceProvider({
       setActiveLectureSessionId,
       lecturerViewport,
       annotations,
+      savingNotes,
+      failedNotes,
+      saveNote,
       pageAnnotationCounts,
       addAnnotation,
       updateAnnotation,

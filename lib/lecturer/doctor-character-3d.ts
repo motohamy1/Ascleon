@@ -17,6 +17,7 @@ export interface DoctorCharacterRig {
   eyelidRight: THREE.Mesh;
   eyeGazeGroup: THREE.Group;
   glassesGroup: THREE.Group;
+  grip: THREE.Group;
   rightArm: THREE.Group;
   leftArm: THREE.Group;
   rightForearm: THREE.Group;
@@ -36,6 +37,8 @@ export interface DoctorCharacterRig {
 }
 
 export interface DoctorAnimationParams {
+  /** Target in the portrait camera's XY plane (positive Y is up). */
+  teachingTarget?: { x: number; y: number } | null;
   timeSec: number;
   dt: number;
   outputRms: number;
@@ -75,7 +78,7 @@ function createIrisDataTexture(size = 64): THREE.DataTexture {
       const angle = Math.atan2(dy, dx);
       const idx = (y * size + x) * 4;
 
-      if (r < 0.34) {
+      if (r < 0.49) {
         // Dark pupil with soft edge
         data[idx] = 14;
         data[idx + 1] = 13;
@@ -166,8 +169,8 @@ function buildSculptedLoftTube(params: {
       const b = (i + 1) * ringStride + j;
       const c = (i + 1) * ringStride + (j + 1);
       const d = i * ringStride + (j + 1);
-      indices.push(a, b, d);
-      indices.push(b, c, d);
+      indices.push(a, d, b);
+      indices.push(b, d, c);
     }
   }
 
@@ -300,7 +303,7 @@ function buildSculptedHeadGeometry(): THREE.BufferGeometry {
         const malarL = gaussian2(angX + 0.42, faceY - 0.005, 0.22, 0.055);
         const malarR = gaussian2(angX - 0.42, faceY - 0.005, 0.22, 0.055);
         const malar = (malarL + malarR) * frontMask;
-        z += malar * 0.036;
+        z += malar * 0.019;
         cheekWarmth = clamp(malar * 1.1, 0, 1);
 
         // Nasolabial soft fold & subtle cheek hollow below malar
@@ -321,7 +324,7 @@ function buildSculptedHeadGeometry(): THREE.BufferGeometry {
           (gaussian2(angX + 0.075, faceY + 0.044, 0.034, 0.015) +
             gaussian2(angX - 0.075, faceY + 0.044, 0.034, 0.015)) *
           frontMask;
-        z += noseBridge * 0.068 + noseTip * 0.095 + alae * 0.032 - nostrils * 0.018;
+        z += noseBridge * 0.041 + noseTip * 0.067 + alae * 0.032 - nostrils * 0.018;
         y -= noseTip * 0.008;
         cheekWarmth = Math.max(cheekWarmth, noseTip * 0.55);
 
@@ -329,7 +332,7 @@ function buildSculptedHeadGeometry(): THREE.BufferGeometry {
         const leftSocket = gaussian2(angX + 0.37, faceY - 0.062, 0.175, 0.052);
         const rightSocket = gaussian2(angX - 0.37, faceY - 0.062, 0.175, 0.052);
         const sockets = (leftSocket + rightSocket) * frontMask;
-        z -= sockets * 0.075;
+        z -= sockets * 0.039;
         socketShadow = clamp(sockets * 0.85, 0, 1);
 
         // 5. Supraorbital Brow Ridge & Temporal Hollows
@@ -337,7 +340,7 @@ function buildSculptedHeadGeometry(): THREE.BufferGeometry {
           (gaussian2(angX + 0.34, faceY - 0.135, 0.19, 0.034) +
             gaussian2(angX - 0.34, faceY - 0.135, 0.19, 0.034)) *
           frontMask;
-        z += browRidge * 0.034;
+        z += browRidge * 0.013;
 
         // 6. Sculpted Mouth: Philtrum, Upper Lip Ridge, Lip Parting Groove, Lower Lip
         const upperLip = gaussian2(angX, faceY + 0.088, 0.195, 0.018) * frontMask;
@@ -359,9 +362,9 @@ function buildSculptedHeadGeometry(): THREE.BufferGeometry {
       uvs[pIdx * 2 + 1] = v;
 
       // Subsurface-inspired Vertex Skin Shading (warm olive skin, rose cheeks, vermilion lips)
-      let rC = 0.91;
-      let gC = 0.72;
-      let bC = 0.58;
+      let rC = 0.76;
+      let gC = 0.415;
+      let bC = 0.265;
 
       // Slightly warmer neck shadow near collar
       const neckAo = (1 - smoothstep(0.05, 0.25, v)) * 0.08;
@@ -397,7 +400,7 @@ function buildSculptedHeadGeometry(): THREE.BufferGeometry {
         smoothstep(-0.26, -0.175, y) *
         smoothstep(0.0, 0.28, cosT);
       if (lowerJawMask > 0.001) {
-        const dropAngle = 0.22 * lowerJawMask;
+        const dropAngle = 0.15 * lowerJawMask;
         const dy = y - jawHingeY;
         const dz = z - jawHingeZ;
         const cosA = Math.cos(dropAngle);
@@ -460,6 +463,7 @@ function buildSculptedHeadGeometry(): THREE.BufferGeometry {
   geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(indices);
+  geo.morphTargetsRelative = true;
   geo.morphAttributes.position = [
     new THREE.BufferAttribute(morphJaw, 3),
     new THREE.BufferAttribute(morphSmile, 3),
@@ -829,10 +833,11 @@ export function buildDoctorAscleonCharacter(): DoctorCharacterRig {
     new THREE.MeshPhysicalMaterial({
       color: 0xe0f2fe,
       transparent: true,
-      opacity: 0.2,
+      opacity: 0.085,
+      depthWrite: false,
       roughness: 0.08,
       metalness: 0.05,
-      transmission: 0.65,
+
     })
   );
   const irisTexture = trackTex(createIrisDataTexture(64));
@@ -1044,6 +1049,41 @@ export function buildDoctorAscleonCharacter(): DoctorCharacterRig {
   // ---------------------------------------------------------------------------
   // CONNECTED ARTICULATED ARMS (Shoulder -> Coat Sleeve -> Elbow -> Forearm -> Hand)
   // ---------------------------------------------------------------------------
+  // All fingers and the wand share one pivot, attached to the cuff below.
+  const grip = new THREE.Group();
+  grip.name = "PointerGrip";
+  const sphere = trackGeo(new THREE.SphereGeometry(1, 20, 14));
+  const palm = new THREE.Mesh(sphere, handSkinMat);
+  palm.scale.set(0.066, 0.076, 0.052);
+  palm.position.z = -0.02;
+  grip.add(palm);
+  for (let i = 0; i < 4; i++) {
+    const finger = new THREE.Mesh(sphere, handSkinMat);
+    finger.scale.set(0.046 - i * 0.003, 0.019, 0.026);
+    finger.position.set(0.014, 0.048 - i * 0.031, 0.026);
+    grip.add(finger);
+  }
+  const thumb = new THREE.Mesh(sphere, handSkinMat);
+  thumb.scale.set(0.024, 0.043, 0.025);
+  thumb.position.set(-0.027, 0.018, 0.039);
+  thumb.rotation.z = -0.48;
+  grip.add(thumb);
+  const rod = (bottom: number, top: number, r: number, mat: THREE.Material) => {
+    const part = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(r, r, top - bottom, 16)), mat);
+    part.position.y = (bottom + top) / 2;
+    grip.add(part);
+  };
+  rod(-0.116, 0.106, 0.021, shirtMat);
+  rod(-0.12, -0.103, 0.023, frameGoldMat);
+  rod(0.095, 0.121, 0.022, frameGoldMat);
+  rod(0.12, 0.442, 0.012, stethoscopeTubeMat);
+  rod(0.397, 0.425, 0.014, frameGoldMat);
+  const tip = new THREE.Mesh(sphere, orangePinMat);
+  tip.name = "PointerTip";
+  tip.scale.setScalar(0.031);
+  tip.position.y = 0.45;
+  grip.add(tip);
+
   const buildArmRig = (sign: -1 | 1) => {
     const arm = new THREE.Group();
     arm.position.set(sign * 0.45, 0.34, 0.0);
@@ -1100,8 +1140,14 @@ export function buildDoctorAscleonCharacter(): DoctorCharacterRig {
     );
     wristAnchor.add(cuff);
 
-    const hand = buildSculptedHand(sign, handSkinMat, trackGeo);
-    hand.position.set(0, -0.012, 0);
+    const shoulder = new THREE.Mesh(sphere, coatSolidMat);
+    shoulder.scale.set(0.116, 0.11, 0.11);
+    arm.add(shoulder);
+    const elbow = new THREE.Mesh(sphere, coatSolidMat);
+    elbow.scale.setScalar(0.091);
+    forearm.add(elbow);
+    const hand = sign === 1 ? grip : buildSculptedHand(sign, handSkinMat, trackGeo);
+    hand.position.set(0, sign === 1 ? -0.063 : -0.012, 0);
     hand.rotation.y = sign * 0.35;
     wristAnchor.add(hand);
 
@@ -1158,7 +1204,7 @@ export function buildDoctorAscleonCharacter(): DoctorCharacterRig {
   // EYES (Procedural Hazel Iris + Limbal Ring + Cornea + Eyelids) & SPECTACLES
   // ---------------------------------------------------------------------------
   const eyeGazeGroup = new THREE.Group();
-  eyeGazeGroup.position.set(0, 0.062, 0.248);
+  eyeGazeGroup.position.set(0, 0.062, 0.302);
   head.add(eyeGazeGroup);
 
   const makeEye = (x: number) => {
@@ -1174,9 +1220,10 @@ export function buildDoctorAscleonCharacter(): DoctorCharacterRig {
 
     // Iris textured cap facing forward
     const irisCap = new THREE.Mesh(
-      trackGeo(new THREE.CircleGeometry(0.024, 24)),
+      trackGeo(new THREE.CircleGeometry(0.029, 32)),
       irisMat
     );
+    irisCap.name = "HazelIris";
     irisCap.position.set(0, 0, 0.0415);
     eyeSocket.add(irisCap);
 
@@ -1207,9 +1254,9 @@ export function buildDoctorAscleonCharacter(): DoctorCharacterRig {
   // Tapered Senior Professor Eyebrows sculpted along curved splines
   const makeBrow = (sign: -1 | 1) => {
     const browCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(sign * 0.045, 0.132, 0.305),
-      new THREE.Vector3(sign * 0.112, 0.146, 0.296),
-      new THREE.Vector3(sign * 0.175, 0.132, 0.258),
+      new THREE.Vector3(sign * 0.045, 0.15, 0.38),
+      new THREE.Vector3(sign * 0.112, 0.166, 0.377),
+      new THREE.Vector3(sign * 0.175, 0.143, 0.312),
     ]);
     const browGeo = trackGeo(
       buildSculptedLoftTube({
@@ -1221,7 +1268,7 @@ export function buildDoctorAscleonCharacter(): DoctorCharacterRig {
           ry: 0.009 * (1 - t * 0.35),
         }),
         colorAt: (t) => {
-          const s = 0.2 + t * 0.28;
+          const s = 0.052 + t * 0.09;
           return [s, s + 0.02, s + 0.05];
         },
       })
@@ -1235,7 +1282,7 @@ export function buildDoctorAscleonCharacter(): DoctorCharacterRig {
 
   // Sleek Gold-Titanium Professor Spectacles
   const glassesGroup = new THREE.Group();
-  glassesGroup.position.set(0, 0.058, 0.328);
+  glassesGroup.position.set(0, 0.058, 0.386);
   head.add(glassesGroup);
 
   const rimGeo = trackGeo(new THREE.TorusGeometry(0.064, 0.0068, 10, 32));
@@ -1282,7 +1329,7 @@ export function buildDoctorAscleonCharacter(): DoctorCharacterRig {
   // ---------------------------------------------------------------------------
   const moustacheGroup = new THREE.Group();
   moustacheGroup.name = "GreatMoustache";
-  moustacheGroup.position.set(0, -0.072, 0.305);
+  moustacheGroup.position.set(0, -0.072, 0.35);
   head.add(moustacheGroup);
 
   const centerMustacheGeo = trackGeo(
@@ -1404,6 +1451,7 @@ export function buildDoctorAscleonCharacter(): DoctorCharacterRig {
     eyelidRight,
     eyeGazeGroup,
     glassesGroup,
+    grip,
     rightArm: rightArmBuilt.arm,
     leftArm: leftArmBuilt.arm,
     rightForearm: rightArmBuilt.forearm,
@@ -1532,6 +1580,21 @@ export function updateDoctorCharacterAnimation(
     targetLeftForearmX = -0.24;
   }
 
+  const target = !isPaused && !isListening ? params.teachingTarget : null;
+  const pointing = !isPaused && !isListening && (target || mood === "drawing" || mood === "emphasizing");
+  if (pointing) {
+    const height = clamp(target?.y ?? 0.24, -0.7, 0.65);
+    targetHeadYaw = 0.21;
+    targetHeadPitch = -height * 0.15;
+    targetRightArmX = -0.75 - height * 0.24;
+    targetRightArmZ = 0.23;
+    targetRightForearmX = -1.2 - height * 0.3 - Math.sin(timeSec * 3) * 0.08;
+  } else {
+    targetRightArmX = -0.42;
+    targetRightArmZ = 0;
+    targetRightForearmX = -0.86;
+  }
+
   const poseLerp = Math.min(1, safeDt * 6);
   rig.head.rotation.y += (targetHeadYaw - rig.head.rotation.y) * poseLerp;
   rig.head.rotation.x += (targetHeadPitch - rig.head.rotation.x) * poseLerp;
@@ -1543,6 +1606,17 @@ export function updateDoctorCharacterAnimation(
   rig.leftArm.rotation.x += (targetLeftArmX - rig.leftArm.rotation.x) * poseLerp;
   rig.leftArm.rotation.z += (targetLeftArmZ - rig.leftArm.rotation.z) * poseLerp;
   rig.leftForearm.rotation.x += (targetLeftForearmX - rig.leftForearm.rotation.x) * poseLerp;
+
+  // Cancel the articulated parents' rotations so the pointer tracks the board,
+  // rather than swinging away from it as the shoulder and elbow flex.
+  const wrist = rig.grip.parent!;
+  const origin = rig.grip.getWorldPosition(new THREE.Vector3());
+  const pitch = target
+    ? Math.atan2(target.y - origin.y, target.x - origin.x)
+    : pointing ? 0.64 + Math.sin(timeSec * 2.1) * 0.14 : 1.46;
+  const aim = wrist.getWorldQuaternion(new THREE.Quaternion()).invert();
+  aim.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), pitch - Math.PI / 2));
+  rig.grip.quaternion.slerp(aim, Math.min(1, safeDt * 15));
 
   // 5. Eyebrow Mesh Sync
   const browLift =
@@ -1569,7 +1643,7 @@ export function updateDoctorCharacterAnimation(
       rig.animState.blinkPhase = 0;
     } else {
       const closedAmt = Math.sin(rig.animState.blinkPhase * Math.PI);
-      eyelidPitch = -Math.PI * 0.48 + closedAmt * (Math.PI * 0.45);
+      eyelidPitch = -Math.PI * 0.48 + closedAmt * (Math.PI * 0.96);
     }
   }
   rig.eyelidLeft.rotation.x = eyelidPitch;

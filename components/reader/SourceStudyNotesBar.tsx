@@ -19,6 +19,9 @@ export function SourceStudyNotesBar() {
   const {
     currentPage,
     annotations,
+    savingNotes,
+    failedNotes,
+    retryNote,
     addAnnotation,
     updateAnnotation,
     dismissAnnotation,
@@ -28,6 +31,7 @@ export function SourceStudyNotesBar() {
 
   const [isOpen, setIsOpen] = useState(false);
   const [viewTab, setViewTab] = useState<"page" | "all">("page");
+  const [draftPage, setDraftPage] = useState(currentPage);
   const [isAdding, setIsAdding] = useState(false);
   const [newDraft, setNewDraft] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -56,7 +60,7 @@ export function SourceStudyNotesBar() {
     if (nextAiTotal > prevAiCountRef.current) {
       const showT = window.setTimeout(() => {
         setPulseAi(true);
-        setViewTab("page");
+        setViewTab(visibleNotes.find(n => n.author === "ai")?.pageNumber === currentPage ? "page" : "all");
         setIsOpen(true);
       }, 0);
       const clearT = window.setTimeout(() => {
@@ -69,7 +73,7 @@ export function SourceStudyNotesBar() {
       };
     }
     prevAiCountRef.current = nextAiTotal;
-  }, [visibleNotes]);
+  }, [visibleNotes, currentPage]);
 
   const displayedNotes = viewTab === "page" ? pageNotes : visibleNotes;
 
@@ -83,6 +87,7 @@ export function SourceStudyNotesBar() {
         <button
           type="button"
           onClick={() => {
+            if (!isAdding) setDraftPage(currentPage);
             setIsAdding(true);
             setIsOpen(true);
           }}
@@ -134,6 +139,7 @@ export function SourceStudyNotesBar() {
         <button
           type="button"
           onClick={() => {
+            if (!isAdding) setDraftPage(currentPage);
             setIsAdding(true);
             setIsOpen(true);
           }}
@@ -177,11 +183,12 @@ export function SourceStudyNotesBar() {
                 e.preventDefault();
                 const clean = newDraft.trim();
                 if (!clean) return;
+                if (draftPage !== currentPage) setViewTab("all");
                 setNewDraft("");
                 setIsAdding(false);
                 void addAnnotation({
                   anchorType: "pdf_page",
-                  pageNumber: currentPage,
+                  pageNumber: draftPage,
                   content: clean,
                   author: "user",
                   lectureSessionId: activeLectureSessionId || undefined,
@@ -191,10 +198,11 @@ export function SourceStudyNotesBar() {
             >
               <textarea
                 autoFocus
+                maxLength={4000}
                 rows={2}
                 value={newDraft}
                 onChange={(e) => setNewDraft(e.target.value)}
-                placeholder={`Write a note on Source Page ${currentPage}...`}
+                placeholder={`Write a note on Source Page ${draftPage}...`}
                 className="flex-1 resize-none bg-transparent text-[11px] outline-none"
               />
               <div className="flex flex-col gap-1">
@@ -222,6 +230,7 @@ export function SourceStudyNotesBar() {
           ) : (
             <div className="max-h-[150px] space-y-1.5 overflow-y-auto pr-1">
               {displayedNotes.map((ann) => {
+                const isSaving = savingNotes.has(ann._id);
                 const isAi = ann.author === "ai";
                 const isEditing = editingId === ann._id;
                 return (
@@ -259,6 +268,7 @@ export function SourceStudyNotesBar() {
                             setEditDraft(ann.content);
                           }}
                           className="cursor-pointer rounded p-0.5 opacity-70 hover:opacity-100"
+                          disabled={isSaving}
                           title="Edit note"
                         >
                           <Pencil className="size-3" />
@@ -267,6 +277,7 @@ export function SourceStudyNotesBar() {
                           type="button"
                           onClick={() => void dismissAnnotation(ann._id)}
                           className="cursor-pointer rounded p-0.5 opacity-70 hover:text-rose-500 hover:opacity-100"
+                          disabled={isSaving}
                           title="Delete note"
                         >
                           <Trash2 className="size-3" />
@@ -274,6 +285,9 @@ export function SourceStudyNotesBar() {
                       </div>
                     </div>
 
+                    {failedNotes.includes(ann._id) ? (
+                      <div role="alert" className="text-xs text-rose-600">Not saved · kept in this tab. <button type="button" className="underline" onClick={() => retryNote(ann._id)}>Retry</button></div>
+                    ) : isSaving && <span role="status">Saving…</span>}
                     {ann.quote && (
                       <div className="mb-1 border-l-2 border-[color:var(--orange)] pl-1.5 text-[10px] italic opacity-75">
                         &ldquo;{ann.quote.slice(0, 90)}&rdquo;
@@ -283,6 +297,8 @@ export function SourceStudyNotesBar() {
                     {isEditing ? (
                       <div className="space-y-1">
                         <textarea
+                          disabled={isSaving}
+                          maxLength={4000}
                           rows={2}
                           value={editDraft}
                           onChange={(e) => setEditDraft(e.target.value)}
@@ -299,6 +315,7 @@ export function SourceStudyNotesBar() {
                           </button>
                           <button
                             type="button"
+                            disabled={isSaving}
                             onClick={() => {
                               if (editDraft.trim()) {
                                 void updateAnnotation(ann._id, editDraft);

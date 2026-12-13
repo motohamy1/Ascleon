@@ -14,8 +14,9 @@ interface NoteNodeProps {
 }
 
 export function NoteNode({ data }: NoteNodeProps) {
-  const { dismissAnnotation, updateAnnotation, onNavigateToPage } = useStudyWorkspace();
+  const { savingNotes, dismissAnnotation, updateAnnotation, onNavigateToPage } = useStudyWorkspace();
   const { annotation } = data;
+  const isSaving = savingNotes.has(annotation._id);
   const isAi = annotation.author === "ai";
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState(annotation.content);
@@ -28,7 +29,7 @@ export function NoteNode({ data }: NoteNodeProps) {
   };
 
   return (
-    <div className="w-[238px] rounded-2xl border-2 border-amber-400/60 bg-amber-50/95 p-3 text-zinc-900 shadow-md dark:bg-amber-950/85 dark:text-amber-50">
+    <div className="w-[260px] [overflow-wrap:anywhere] rounded-2xl border-2 border-amber-400/60 bg-amber-50/95 p-3 text-zinc-900 shadow-md dark:bg-amber-950/85 dark:text-amber-50">
       <Handle type="target" position={Position.Bottom} className="!opacity-0" />
       <div className="mb-1.5 flex items-center justify-between gap-1">
         <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">
@@ -43,6 +44,7 @@ export function NoteNode({ data }: NoteNodeProps) {
               setDraft(annotation.content);
               setIsEditing((prev) => !prev);
             }}
+            disabled={isSaving}
             title="Edit note"
             className="cursor-pointer rounded-full p-1 text-zinc-600 hover:bg-black/10 dark:text-amber-200"
           >
@@ -51,6 +53,7 @@ export function NoteNode({ data }: NoteNodeProps) {
           <button
             type="button"
             onClick={() => void dismissAnnotation(annotation._id)}
+            disabled={isSaving}
             title="Undo / Remove note"
             className="cursor-pointer rounded-full p-1 text-zinc-600 hover:bg-black/10 dark:text-amber-200"
           >
@@ -66,9 +69,12 @@ export function NoteNode({ data }: NoteNodeProps) {
       )}
 
       {isEditing ? (
-        <div className="nodrag nowheel space-y-1.5">
+        <div className="nodrag nopan nowheel space-y-1.5">
           <textarea
-            rows={2}
+            disabled={isSaving}
+            autoFocus
+            aria-label="Edit note text"
+            rows={4}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             className="w-full resize-none rounded-lg border border-amber-400/70 bg-white/90 p-1.5 text-[11px] text-zinc-900 outline-none dark:bg-zinc-900 dark:text-amber-50"
@@ -84,6 +90,7 @@ export function NoteNode({ data }: NoteNodeProps) {
             </button>
             <button
               type="button"
+              disabled={isSaving || !draft.trim()}
               onClick={handleSave}
               className="flex cursor-pointer items-center gap-0.5 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-zinc-950"
             >
@@ -93,7 +100,7 @@ export function NoteNode({ data }: NoteNodeProps) {
           </div>
         </div>
       ) : (
-        <p className="text-[11px] leading-snug">
+        <p className="nodrag nopan nowheel max-h-64 select-text overflow-y-auto whitespace-pre-wrap text-sm leading-relaxed">
           <BiDiText text={annotation.content} />
         </p>
       )}

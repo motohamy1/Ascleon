@@ -79,13 +79,14 @@ export function WhiteboardNode({ data }: WhiteboardNodeProps) {
         <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
-            onClick={() => setInlineTool((t) => (t === "pen" ? "none" : "pen"))}
+            onClick={() => setInlineTool((t) => (t !== "none" ? "none" : "pen"))}
             className={`nodrag flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-              inlineTool === "pen"
+              inlineTool !== "none"
                 ? "border-[color:var(--orange)] bg-[color:var(--orange)]/15 text-[color:var(--orange)]"
                 : "border-[var(--study-border)] hover:bg-[var(--study-glass-hover)]"
             }`}
-            title="Draw directly on board"
+            title={inlineTool === "none" ? "Draw directly on board" : "Stop drawing"}
+            aria-pressed={inlineTool !== "none"}
           >
             <Pen className="size-2.5" />
           </button>
@@ -126,7 +127,7 @@ export function WhiteboardNode({ data }: WhiteboardNodeProps) {
         </div>
       </div>
 
-      <div className="nodrag nowheel aspect-video w-full overflow-hidden rounded-xl border border-[var(--study-border)] bg-[#FCFBF8]">
+      <div className="nodrag nopan nowheel aspect-[8/5] w-full overflow-hidden rounded-xl border border-[var(--study-border)] bg-[#FCFBF8]">
         <HandwrittenBoardSurface
           key={`${String(expandKey)}-${data.isFocusedInModal ? "modal" : "inline"}`}
           layout={layout}
@@ -135,7 +136,7 @@ export function WhiteboardNode({ data }: WhiteboardNodeProps) {
           inkTool={inlineTool}
           initialInkStrokes={artifact?.userInkStrokes as InkStroke[] | undefined}
           onInkStrokesChange={(strokes) => {
-            if (artifact) data.onInkChange?.(artifact.id, strokes);
+            if (artifact) queueMicrotask(() => data.onInkChange?.(artifact.id, strokes));
           }}
         />
       </div>

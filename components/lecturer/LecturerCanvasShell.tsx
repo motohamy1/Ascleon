@@ -4,8 +4,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Background,
   BackgroundVariant,
-  Controls,
-  MiniMap,
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
@@ -18,7 +16,8 @@ import "@xyflow/react/dist/style.css";
 import {
   ArrowRight,
   BookmarkPlus,
-  Compass,
+  Minus,
+  Plus,
   Eraser,
   FileText,
   Highlighter,
@@ -26,6 +25,7 @@ import {
   Send,
   StickyNote,
   Undo2,
+  Redo2,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -36,6 +36,7 @@ import {
   type InkTool,
 } from "@/components/board/HandwrittenBoardSurface";
 import { useLecturerSession } from "@/hooks/useLecturerSession";
+import { focusViewport, type Point, type Size } from "@/lib/lecturer/canvas-layout";
 import { buildLiveCanvasFlowGraph } from "@/lib/lecturer/graph";
 import { layoutBoardOps } from "@/lib/board/ops-layout";
 import type { StudyLanguage } from "@/lib/language";
@@ -98,7 +99,14 @@ function LecturerCanvasInner({
   } = useStudyWorkspace();
 
   const lecturer = useLecturerSession(language, voiceId);
-  const { setCenter, fitView } = useReactFlow();
+  const { setViewport, viewportInitialized, zoomIn, zoomOut } = useReactFlow();
+  const stage = useRef<HTMLDivElement>(null);
+  const avatar = useRef<HTMLDivElement>(null);
+  const [pane, setPane] = useState({ width: 0, height: 0 });
+  const [doctor, setDoctor] = useState({ width: 0, height: 0 });
+  const [measured, setMeasured] = useState(new Map<string, Size>());
+  const [selection, setSelection] = useState<string | null>(null);
+  const [notePage, setNotePage] = useState<number>();
 
   const [focusArtifactId, setFocusArtifactId] = useState<string | null>(null);
   const [noteTargetArtifact, setNoteTargetArtifact] = useState<LiveCanvasArtifact | null>(null);
@@ -106,7 +114,7 @@ function LecturerCanvasInner({
   const [noteDraft, setNoteDraft] = useState("");
   const [inkTool, setInkTool] = useState<InkTool>("pen");
   const focusSurfaceRef = useRef<HandwrittenBoardSurfaceHandle | null>(null);
-  const [dragPositions, setDragPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [dragPositions, setDragPositions] = useState(new Map<string, Point>());
 
   useEffect(() => {
     onActiveScopeChange?.(lecturer.scope);
@@ -128,30 +136,34 @@ function LecturerCanvasInner({
     updateArtifactInk,
     updateArtifactPosition,
     setIsUserNoteOpen,
+    setIsTextDetourOpen,
   } = lecturer;
 
   const handleOpenNoteForArtifact = useCallback(
     (artifact: LiveCanvasArtifact) => {
+      setIsTextDetourOpen(false);
+      setNotePage(artifact.pageAnchor || currentPage);
       setNoteTargetArtifact(artifact);
       setIsUserNoteOpen(true);
     },
-    [setIsUserNoteOpen]
+    [setIsUserNoteOpen, currentPage, setIsTextDetourOpen]
   );
 
   const graph = useMemo(() => {
     const built = buildLiveCanvasFlowGraph({
       items: canvasItems,
+      measured,
+      positions: dragPositions,
       annotations,
       activeArtifactId,
     });
 
     const nodes = built.nodes.map((n) => {
-      const basePosition = dragPositions[n.id] || n.position;
+      const base = { ...n, measured: measured.get(n.id) };
 
       if (n.type === "whiteboard") {
         return {
-          ...n,
-          position: basePosition,
+          ...base,
           data: {
             ...n.data,
             fraction: 1,
@@ -166,8 +178,7 @@ function LecturerCanvasInner({
       }
       if (n.type === "quiz") {
         return {
-          ...n,
-          position: basePosition,
+          ...base,
           data: {
             ...n.data,
             sessionId,
@@ -184,18 +195,17 @@ function LecturerCanvasInner({
         n.type === "anatomy3d"
       ) {
         return {
-          ...n,
-          position: basePosition,
+          ...base,
           data: {
             ...n.data,
             onAddNote: handleOpenNoteForArtifact,
           },
         };
       }
-      return { ...n, position: basePosition };
+      return base;
     });
 
-    return { nodes, edges: built.edges, rawNodes: nodes };
+    return { nodes, edges: built.edges };
   }, [
     canvasItems,
     annotations,
@@ -205,67 +215,76 @@ function LecturerCanvasInner({
     handleQuizAnswer,
     handleOpenNoteForArtifact,
     updateArtifactInk,
+    measured,
     dragPositions,
     focusArtifactId,
   ]);
 
   const onNodesChange: OnNodesChange<Node> = useCallback(
     (changes) => {
-      const posChanges = changes.getByType("position");
-      if (posChanges.length === 0) return;
-      const updates: Record<string, { x: number; y: number }> = {};
-      for (const ch of posChanges) {
-        if (ch.position) {
-          updates[ch.id] = { x: ch.position.x, y: ch.position.y };
-          if (!ch.dragging && !ch.id.startsWith("note-")) {
-            updateArtifactPosition(ch.id, {
-              x: ch.position.x,
-              y: ch.position.y,
-            });
-          }
+      const sizes = changes.getByType("dimensions");
+      if (sizes.length) setMeasured(prev => {
+        const next = new Map(prev);
+        for (const { id, dimensions } of sizes) {
+          if (dimensions?.width && dimensions.height) next.set(id, dimensions);
         }
-      }
-      if (Object.keys(updates).length > 0) {
-        setDragPositions((prev) => ({ ...prev, ...updates }));
+        return next;
+      });
+      const moves = changes.getByType("position");
+      if (!moves.length) return;
+      setDragPositions(prev => {
+        const next = new Map(prev);
+        for (const { id, position } of moves) if (position) next.set(id, position);
+        return next;
+      });
+      for (const { id, position, dragging } of moves) {
+        if (position && !dragging && !id.startsWith("note-")) updateArtifactPosition(id, position);
       }
     },
     [updateArtifactPosition]
   );
 
-  // Auto-center ReactFlow viewport on newly projected artifact in canvas_focus mode
+  const canvasMode = lecturer.stageMode === "canvas_focus";
   useEffect(() => {
-    if (lecturer.stageMode !== "canvas_focus" || !lecturer.isFollowing) return;
-    if (graph.rawNodes.length === 0) return;
-    const targetNode =
-      (activeArtifactId
-        ? graph.rawNodes.find((n) => n.id === activeArtifactId)
-        : undefined) || graph.rawNodes[graph.rawNodes.length - 1];
-    if (!targetNode) return;
-    void setCenter(targetNode.position.x + 190, targetNode.position.y + 150, {
-      zoom: 0.82,
-      duration: 450,
+    const root = stage.current;
+    const pip = avatar.current?.firstElementChild;
+    if (!root || !pip || !canvasMode) return;
+    const observer = new ResizeObserver(() => {
+      const bounds = root.getBoundingClientRect();
+      const rect = pip.getBoundingClientRect();
+      setPane({ width: bounds.width, height: bounds.height });
+      setDoctor({ width: rect.right - bounds.left, height: rect.bottom - bounds.top });
     });
-  }, [
-    lecturer.stageMode,
-    lecturer.isFollowing,
-    activeArtifactId,
-    graph.rawNodes,
-    setCenter,
-  ]);
+    observer.observe(root);
+    observer.observe(pip);
+    return () => observer.disconnect();
+  }, [canvasMode, lecturer.phase, sessionId]);
 
-  const handleJumpBack = useCallback(() => {
-    lecturer.setIsFollowing(true);
-    const targetNode =
-      (activeArtifactId
-        ? graph.rawNodes.find((n) => n.id === activeArtifactId)
-        : undefined) || graph.rawNodes[graph.rawNodes.length - 1];
-    if (targetNode) {
-      void setCenter(targetNode.position.x + 190, targetNode.position.y + 150, {
-        zoom: 0.82,
-        duration: 450,
-      });
-    }
-  }, [lecturer, activeArtifactId, graph.rawNodes, setCenter]);
+  const active = graph.nodes.find(n => n.data.isActive);
+  const targetId = lecturer.isFollowing ? active?.id : selection;
+  const boxes = graph.nodes.flatMap(node => node.measured && (targetId === "*" || targetId === node.id)
+    ? [{ ...node.position, ...node.measured }] : []);
+  const left = Math.min(...boxes.map(box => box.x));
+  const top = Math.min(...boxes.map(box => box.y));
+  const frame = boxes.length ? focusViewport({
+    x: left, y: top,
+    width: Math.max(...boxes.map(box => box.x + box.width)) - left,
+    height: Math.max(...boxes.map(box => box.y + box.height)) - top,
+  }, pane, doctor) : null;
+  // React Flow v13 returns fresh helper closures. Depend on geometry, not
+  // helper identity or streaming data (captions, ink, quiz state).
+  const applyViewport = React.useEffectEvent(setViewport);
+  const x = frame?.x, y = frame?.y, zoom = frame?.zoom;
+  useEffect(() => {
+    if (!canvasMode || !viewportInitialized || !pane.width || !pane.height ||
+        x == null || y == null || zoom == null) return;
+    void applyViewport({ x, y, zoom });
+  }, [canvasMode, viewportInitialized, pane.width, pane.height, x, y, zoom, targetId]);
+
+  function browse(id: string | null) {
+    lecturer.setIsFollowing(false);
+    setSelection(id);
+  }
 
   const focusArtifact = useMemo(
     () =>
@@ -276,14 +295,14 @@ function LecturerCanvasInner({
   );
 
   const focusLayout = useMemo(() => {
-    if (!focusArtifact?.boardOps) return null;
+    if (focusArtifact?.kind !== "whiteboard") return null;
     const asSection: LessonSection = {
       id: focusArtifact.id,
       title: focusArtifact.title,
       kind: "mechanism",
       nodes: [],
       script: [],
-      ops: focusArtifact.boardOps,
+      ops: focusArtifact.boardOps ?? [],
     };
     return layoutBoardOps({
       lessonId: focusArtifact.id,
@@ -366,10 +385,29 @@ function LecturerCanvasInner({
 
   return (
     <div
-      className="relative h-full w-full overflow-hidden"
+      className="relative flex h-full w-full min-w-0 flex-col overflow-hidden"
       style={{ backgroundColor: "var(--study-canvas-bg)", color: "var(--study-text)" }}
     >
-      {/* Underlying Theme-Matched Interactive Canvas */}
+      {canvasMode && graph.nodes.length > 0 && (
+        <nav aria-label="Canvas navigation" className="flex shrink-0 items-center gap-2 px-2 py-1 text-xs">
+          <select aria-label="Go to card or note" value={targetId ?? ""}
+            className="min-w-0 flex-1 rounded-lg border border-[var(--study-border)] bg-[var(--study-surface-solid)] p-2"
+            onChange={e => browse(e.target.value)}>
+            <option disabled value="">Browse cards and notes</option>
+            <option value="*">All items</option>
+            {graph.nodes.map((node, i) => (
+              <option key={node.id} value={node.id}>
+                {i + 1}. {node.type === "note"
+                  ? `Note: ${String((node.data.annotation as { content: string }).content).slice(0, 60)}`
+                  : canvasItems[i].title}
+              </option>
+            ))}
+          </select>
+          <button type="button" aria-label="Zoom out" className="p-2" onClick={() => { browse(null); void zoomOut(); }}><Minus size={16} /></button>
+          <button type="button" aria-label="Zoom in" className="p-2" onClick={() => { browse(null); void zoomIn(); }}><Plus size={16} /></button>
+        </nav>
+      )}
+      <div ref={stage} className="relative min-h-0 flex-1 overflow-hidden">
       <ReactFlow
         className="lecturer-react-flow"
         style={{ width: "100%", height: "100%", backgroundColor: "var(--study-canvas-bg)" }}
@@ -379,10 +417,12 @@ function LecturerCanvasInner({
         onNodesChange={onNodesChange}
         nodesDraggable
         defaultViewport={lecturerViewport}
-        minZoom={0.25}
+        minZoom={0.1}
+        nodesConnectable={false}
+        onNodeDragStart={() => browse(null)}
         maxZoom={1.75}
-        onMoveStart={() => {
-          if (lecturer.isFollowing) lecturer.setIsFollowing(false);
+        onMoveStart={(event) => {
+          if (event) browse(null);
         }}
         onMoveEnd={(_, vp) => {
           setLecturerViewport(vp);
@@ -395,19 +435,17 @@ function LecturerCanvasInner({
           color="var(--study-canvas-dot)"
           bgColor="var(--study-canvas-bg)"
         />
-        <Controls showInteractive={false} />
-        <MiniMap
-          pannable
-          zoomable
-          bgColor="var(--study-surface-solid)"
-          maskColor="var(--study-surface-muted)"
-          nodeColor="var(--study-border-strong)"
-        />
       </ReactFlow>
 
       {/* Single Persistent 3D Dr. Ascleon Character (Center Stage OR Corner PiP) */}
+      <div ref={avatar} className="contents">
       <DoctorAvatar3D
         mode={lecturer.stageMode}
+        isMicMuted={lecturer.liveVoice.isMuted}
+        teachingTarget={canvasMode && lecturer.isFollowing && frame && boxes[0] ? {
+          x: (frame.x + boxes[0].x * frame.zoom - doctor.width / 2) / Math.max(1, doctor.height),
+          y: (doctor.height / 2 - frame.y - (boxes[0].y + boxes[0].height * 0.35) * frame.zoom) / Math.max(1, doctor.height),
+        } : null}
         mood={lecturer.doctorMood}
         status={lecturer.liveVoice.status}
         isPaused={lecturer.isPaused}
@@ -423,20 +461,12 @@ function LecturerCanvasInner({
         onReconnect={() => void lecturer.reconnectLiveVoice()}
       />
 
-      {lecturer.stageMode === "canvas_focus" && !lecturer.isFollowing && (
-        <button
-          type="button"
-          onClick={handleJumpBack}
-          className="absolute right-4 top-3 z-30 flex cursor-pointer items-center gap-1.5 rounded-full border border-[color:var(--orange)] bg-[var(--study-surface-solid)] px-3 py-1.5 text-xs font-bold text-[color:var(--orange)] shadow-[var(--study-shadow)] hover:bg-[color:var(--orange)]/10"
-        >
-          <Compass className="size-3.5" />
-          <span>Focus Active Item</span>
-        </button>
-      )}
+      </div>
+      </div>
 
       {/* Smart Non-Blocking Source Study Permission Reminder Banner */}
       {pendingPrompt && (
-        <div className="pointer-events-auto absolute right-3 top-14 z-30 w-[300px] rounded-2xl border-2 border-[color:var(--orange)] bg-[var(--study-surface-solid)]/95 p-3 text-xs text-[var(--study-text)] shadow-[var(--study-shadow-lg)] backdrop-blur-xl">
+        <div className="pointer-events-auto absolute right-3 top-14 z-30 max-h-[55%] w-[min(300px,92%)] overflow-auto rounded-2xl border-2 border-[color:var(--orange)] bg-[var(--study-surface-solid)]/95 p-3 text-xs text-[var(--study-text)] shadow-[var(--study-shadow-lg)] backdrop-blur-xl">
           <div className="mb-1 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[color:var(--orange)]">
               {pendingPrompt.action === "flip_page" ? (
@@ -486,6 +516,9 @@ function LecturerCanvasInner({
               <button
                 type="button"
                 onClick={() => {
+                  setNoteTargetArtifact(null);
+                  setNotePage(pendingPrompt.pageNumber);
+                  setIsTextDetourOpen(false);
                   setNoteDraft(pendingPrompt.noteText || "");
                   lecturer.dismissPendingStudyPrompt();
                   lecturer.setIsUserNoteOpen(true);
@@ -509,7 +542,7 @@ function LecturerCanvasInner({
             setQuestionDraft("");
             lecturer.askTypedQuestion(q);
           }}
-          className="absolute bottom-20 left-1/2 z-30 flex w-[90%] max-w-md -translate-x-1/2 items-center gap-2 rounded-2xl border-2 border-[color:var(--magenta)] bg-[var(--study-surface-solid)] p-2 shadow-[var(--study-shadow-lg)]"
+          className="z-30 mx-auto flex max-h-[60%] w-[96%] max-w-md shrink-0 overflow-auto items-center gap-2 rounded-2xl border-2 border-[color:var(--magenta)] bg-[var(--study-surface-solid)] p-2 shadow-[var(--study-shadow-lg)]"
         >
           <input
             autoFocus
@@ -517,7 +550,7 @@ function LecturerCanvasInner({
             value={questionDraft}
             onChange={(e) => setQuestionDraft(e.target.value)}
             placeholder="Ask Dr. Ascleon anything about this lecture..."
-            className="flex-1 bg-transparent px-2 py-1 text-xs outline-none"
+            className="min-w-0 flex-1 bg-transparent px-2 py-1 text-xs outline-none"
           />
           <button
             type="submit"
@@ -548,11 +581,11 @@ function LecturerCanvasInner({
             setNoteTargetArtifact(null);
             void lecturer.addUserNoteToStudy(
               text,
-              target?.pageAnchor || currentPage,
+              notePage ?? currentPage,
               target ? { canvasNodeId: target.id, quote: target.title } : undefined
             );
           }}
-          className="absolute bottom-20 left-1/2 z-30 flex w-[90%] max-w-md -translate-x-1/2 flex-col gap-2 rounded-2xl border-2 border-[color:var(--orange)] bg-[var(--study-surface-solid)] p-3 shadow-[var(--study-shadow-lg)]"
+          className="z-30 mx-auto flex max-h-[60%] w-[96%] max-w-md shrink-0 overflow-auto flex-col gap-2 rounded-2xl border-2 border-[color:var(--orange)] bg-[var(--study-surface-solid)] p-3 shadow-[var(--study-shadow-lg)]"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="flex min-w-0 items-center gap-1.5 text-xs font-bold">
@@ -560,7 +593,7 @@ function LecturerCanvasInner({
               <span className="truncate">
                 {noteTargetArtifact
                   ? `Add Note on "${noteTargetArtifact.title}"`
-                  : `Add Note to Source Page ${currentPage}`}
+                  : `Add Note to Source Page ${notePage ?? currentPage}`}
               </span>
             </span>
             <button
@@ -605,15 +638,17 @@ function LecturerCanvasInner({
         onTogglePause={lecturer.togglePause}
         onToggleMicMute={lecturer.liveVoice.toggleMute}
         onSwitchStageMode={(nextMode) => lecturer.setStageMode(nextMode)}
-        onOpenTextQuestion={() => lecturer.setIsTextDetourOpen(true)}
+        onOpenTextQuestion={() => { setIsUserNoteOpen(false); setIsTextDetourOpen(true); }}
         onOpenUserNote={() => {
+          setIsTextDetourOpen(false);
+          setNotePage(currentPage);
           setNoteTargetArtifact(null);
           lecturer.setIsUserNoteOpen(true);
         }}
-        onToggleFollow={() => lecturer.setIsFollowing((prev) => !prev)}
+        onToggleFollow={() => { setSelection(null); lecturer.setIsFollowing(!lecturer.isFollowing); }}
         onFitView={() => {
           lecturer.setStageMode("canvas_focus");
-          void fitView({ duration: 350 });
+          browse("*");
         }}
         onTogglePermission={(key) =>
           lecturer.updatePermissions({ [key]: !lecturer.permissions[key] })
@@ -624,12 +659,12 @@ function LecturerCanvasInner({
       {/* Fullscreen Interactive Focus & Draw Modal */}
       {focusLayout && focusArtifact && (
         <div className="absolute inset-0 z-40 flex flex-col bg-[var(--study-surface-solid)]/95 p-4 backdrop-blur-xl">
-          <div className="mb-3 flex items-center justify-between gap-2">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <span className="text-[10px] font-bold uppercase text-[color:var(--orange)]">
                 Interactive Whiteboard Focus Stage
               </span>
-              <h3 className="text-sm font-bold">{focusArtifact.title}</h3>
+              <h3 className="line-clamp-2 text-sm font-bold">{focusArtifact.title}</h3>
             </div>
             <div className="flex items-center gap-1.5">
               <button
@@ -676,6 +711,10 @@ function LecturerCanvasInner({
               >
                 <Undo2 className="size-3.5" />
               </button>
+              <button type="button" title="Redo ink" onClick={() => focusSurfaceRef.current?.redoInk()}
+                className="cursor-pointer rounded-full border border-[var(--study-border)] p-1.5">
+                <Redo2 className="size-3.5" />
+              </button>
               <button
                 type="button"
                 onClick={() => setFocusArtifactId(null)}
@@ -686,7 +725,7 @@ function LecturerCanvasInner({
               </button>
             </div>
           </div>
-          <div className="flex-1 overflow-hidden rounded-2xl border-2 border-[var(--study-border-strong)] bg-[#FCFBF8]">
+          <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-2xl [container-type:size] [&>div]:max-w-[160cqh] border-2 border-[var(--study-border-strong)] bg-[#FCFBF8]">
             <HandwrittenBoardSurface
               key={focusArtifact.id}
               ref={focusSurfaceRef}
@@ -696,7 +735,7 @@ function LecturerCanvasInner({
               inkTool={inkTool}
               initialInkStrokes={focusArtifact.userInkStrokes as InkStroke[] | undefined}
               onInkStrokesChange={(strokes) =>
-                lecturer.updateArtifactInk(focusArtifact.id, strokes)
+                queueMicrotask(() => updateArtifactInk(focusArtifact.id, strokes))
               }
             />
           </div>

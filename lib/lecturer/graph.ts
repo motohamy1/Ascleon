@@ -1,3 +1,4 @@
+import { createCanvasLayout, type Point, type Size } from "./canvas-layout";
 import type {
   DetourNodeRecord,
   LectureOutlineItem,
@@ -248,18 +249,26 @@ export function buildLiveCanvasFlowGraph(params: {
   items: LiveCanvasArtifact[];
   annotations: StudyAnnotationRecord[];
   activeArtifactId: string | null;
+  measured?: ReadonlyMap<string, Size>;
+  positions?: ReadonlyMap<string, Point>;
 }): { nodes: FlowNodeSpec[]; edges: FlowEdgeSpec[] } {
   const { items, annotations, activeArtifactId } = params;
   const nodes: FlowNodeSpec[] = [];
   const edges: FlowEdgeSpec[] = [];
   const itemNodeMap = new Map<string, FlowNodeSpec>();
 
+  const place = createCanvasLayout(params.measured);
+  const reserved = new Map<string, Point>();
+  for (const item of items) {
+    const saved = params.positions?.get(item.id) ?? item.position;
+    if (saved) reserved.set(item.id, place(item.id, saved, undefined, item.kind === "whiteboard"));
+  }
+  const activeId = items.some(item => item.id === activeArtifactId)
+    ? activeArtifactId : items.at(-1)?.id;
+
   items.forEach((item, idx) => {
-    const col = Math.floor(idx / 2);
-    const isLowerRow = idx % 2 === 1;
-    const defaultPos = { x: col * 470, y: isLowerRow ? 340 : 0 };
-    const pos = item.position ? { x: item.position.x, y: item.position.y } : defaultPos;
-    const isActive = activeArtifactId === item.id || (!activeArtifactId && idx === items.length - 1);
+    const pos = reserved.get(item.id) ?? place(item.id, undefined, undefined, item.kind === "whiteboard");
+    const isActive = activeId === item.id;
 
     let nodeType: FlowNodeSpec["type"] = "liveClinicalCard";
     if (item.kind === "whiteboard") nodeType = "whiteboard";
@@ -292,12 +301,7 @@ export function buildLiveCanvasFlowGraph(params: {
     }
   });
 
-  // Anchor active (non-dismissed) notes by canvasNodeId, matching pageAnchor, or active artifact
-  const noteCountByAnchor = new Map<string, number>();
-  const fallbackAnchor =
-    (activeArtifactId ? itemNodeMap.get(activeArtifactId) : undefined) ||
-    nodes[nodes.length - 1];
-
+  // Never move unrelated page notes when the instructor changes focus.
   for (const ann of annotations) {
     if (ann.dismissed) continue;
 
@@ -311,25 +315,11 @@ export function buildLiveCanvasFlowGraph(params: {
         anchorNode = itemNodeMap.get(matchedItem.id);
       }
     }
-    if (!anchorNode) {
-      anchorNode = fallbackAnchor;
-    }
-
-    const anchorKey = anchorNode ? anchorNode.id : "__root__";
-    const rowOffset = noteCountByAnchor.get(anchorKey) || 0;
-    noteCountByAnchor.set(anchorKey, rowOffset + 1);
-
-    const baseX = anchorNode ? anchorNode.position.x : 0;
-    const baseY = anchorNode ? anchorNode.position.y - 215 : -rowOffset * 165;
-
     const noteId = `note-${ann._id}`;
     nodes.push({
       id: noteId,
       type: "note",
-      position: {
-        x: anchorNode ? baseX + rowOffset * 245 : 0,
-        y: baseY,
-      },
+      position: reserved.get(noteId) ?? place(noteId, params.positions?.get(noteId), anchorNode?.position ?? { x: 0, y: 0 }),
       data: { annotation: ann },
     });
 

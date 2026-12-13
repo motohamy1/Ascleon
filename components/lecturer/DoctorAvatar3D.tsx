@@ -17,6 +17,8 @@ interface DoctorAvatar3DProps {
   mode: LecturerStageMode;
   mood: DoctorMood;
   status: LiveVoiceStatus;
+  isMicMuted: boolean;
+  teachingTarget?: { x: number; y: number } | null;
   isPaused: boolean;
   isSpotlight?: boolean;
   errorMessage?: string | null;
@@ -35,6 +37,8 @@ export function DoctorAvatar3D({
   mood,
   status,
   isPaused,
+  isMicMuted,
+  teachingTarget,
   isSpotlight = false,
   errorMessage = null,
   getAudioLevels,
@@ -53,17 +57,19 @@ export function DoctorAvatar3D({
     status,
     isPaused,
     getAudioLevels,
+    teachingTarget,
+    isMicMuted,
     mode,
   });
   useEffect(() => {
-    livePropsRef.current = { mood, status, isPaused, getAudioLevels, mode };
-  }, [mood, status, isPaused, getAudioLevels, mode]);
+    livePropsRef.current = { mood, status, isPaused, getAudioLevels, teachingTarget, isMicMuted, mode };
+  }, [mood, status, isPaused, getAudioLevels, teachingTarget, isMicMuted, mode]);
 
   useEffect(() => {
     const cam = cameraRef.current;
     if (!cam) return;
     const isPip = mode === "canvas_focus";
-    cam.position.set(0, isPip ? 0.08 : 0.04, isPip ? 1.95 : 2.18);
+    cam.position.set(0, isPip ? 0.08 : 0.04, isPip ? 2.55 : 2.65);
     cam.lookAt(0, isPip ? 0.02 : -0.04, 0);
     cam.updateProjectionMatrix();
   }, [mode]);
@@ -80,7 +86,8 @@ export function DoctorAvatar3D({
         powerPreference: "high-performance",
       });
     } catch {
-      return;
+      container.textContent = "3D unavailable · Audio and board still active";
+      return () => { container.textContent = ""; };
     }
 
     configureStudioRenderer(renderer);
@@ -131,7 +138,7 @@ export function DoctorAvatar3D({
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
       const isPip = livePropsRef.current.mode === "canvas_focus";
-      camera.position.set(0, isPip ? 0.08 : 0.04, isPip ? 1.95 : 2.18);
+      camera.position.set(0, isPip ? 0.08 : 0.04, isPip ? 2.55 : 2.65);
       camera.lookAt(0, isPip ? 0.02 : -0.04, 0);
       camera.updateProjectionMatrix();
     });
@@ -156,7 +163,8 @@ export function DoctorAvatar3D({
           inputRms: levels.inputRms,
           mood: cur.mood,
           isSpeaking: cur.status === "speaking",
-          isListening: cur.status === "listening" && levels.inputRms > 0.012,
+          teachingTarget: cur.teachingTarget,
+          isListening: !cur.isMicMuted && cur.status === "listening" && levels.inputRms > 0.012,
           isPaused: cur.isPaused,
         });
 
@@ -189,14 +197,14 @@ export function DoctorAvatar3D({
       : status === "speaking"
         ? "Speaking"
         : status === "listening"
-          ? "Listening"
+          ? (isMicMuted ? "Preparing" : "Listening")
           : "Ready";
 
   return (
     <div
       className={
         isDoctorFocus
-          ? "study-dotted-canvas absolute inset-0 z-20 flex flex-col items-center justify-between px-4 pb-20 pt-4 transition-all duration-300"
+          ? "study-dotted-canvas absolute inset-0 z-20 flex flex-col items-center justify-between overflow-y-auto px-4 pb-3 pt-4 transition-all duration-300"
           : `pointer-events-auto absolute left-3 top-3 z-20 flex flex-col overflow-hidden rounded-2xl border-2 bg-[var(--study-surface-solid)]/95 shadow-[var(--study-shadow-lg)] backdrop-blur-xl transition-all duration-300 ${
               isSpotlight
                 ? "w-[244px] border-[color:var(--orange)] ring-2 ring-[color:var(--orange)]/30"
@@ -330,6 +338,7 @@ export function DoctorAvatar3D({
                     ? errorMessage
                     : status === "connecting"
                       ? "Dr. Ascleon is preparing the opening introduction..."
+                      : isMicMuted ? "Mic off · Type a question or unmute to speak"
                       : "Listening — speak anytime to ask Dr. Ascleon a question"}
                 </span>
               </span>

@@ -62,28 +62,15 @@ export function LecturerControlDock({
   onOpenTopics,
 }: LecturerControlDockProps) {
   return (
-    <div className="pointer-events-auto absolute bottom-3 left-1/2 z-30 flex max-w-[96%] -translate-x-1/2 flex-col items-center gap-1.5 rounded-2xl border border-[var(--study-border-strong)] bg-[var(--study-surface-solid)]/95 px-3 py-2 text-[var(--study-text)] shadow-[var(--study-shadow-lg)] backdrop-blur-xl">
+    <div role="group" aria-label="Lecture controls" className="@container relative z-30 shrink-0 border-t border-[var(--study-border)] bg-[var(--study-surface-solid)] p-1 text-[var(--study-text)]">
       {outline.length > 0 && (
-        <div className="flex max-w-full items-center gap-1 overflow-x-auto pb-0.5">
-          {outline.map((item, idx) => (
-            <span
-              key={item.sectionIndex}
-              title={`Beat ${idx + 1}: ${item.title}`}
-              className={`h-1.5 rounded-full transition-all ${
-                idx === activeBeatIndex
-                  ? "w-6 bg-[color:var(--orange)]"
-                  : idx < activeBeatIndex
-                    ? "w-2 bg-emerald-500/75"
-                    : "w-2 bg-[var(--study-border-strong)]"
-              }`}
-            />
-          ))}
-        </div>
+        <progress className="block h-1 w-full accent-[var(--orange)]" aria-label="Lecture progress"
+          max={outline.length} value={activeBeatIndex + 1} title={outline[activeBeatIndex]?.title} />
       )}
-
-      <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] font-semibold">
+      <div className="flex items-center justify-center-safe gap-1 overflow-x-auto whitespace-nowrap py-1 text-xs font-semibold [&>button]:min-h-9 [&>button]:min-w-9 [&>button]:shrink-0 [&>button]:justify-center @max-[740px]:[&_span]:sr-only">
         <button
           type="button"
+          title={isPaused ? "Resume" : "Pause"}
           onClick={onTogglePause}
           className="flex cursor-pointer items-center gap-1 rounded-full bg-[color:var(--orange)] px-3 py-1 font-bold text-[color:var(--ink)] hover:opacity-90"
         >
@@ -93,6 +80,7 @@ export function LecturerControlDock({
 
         <button
           type="button"
+          aria-label={isMicMuted ? "Unmute microphone" : "Mute microphone"}
           onClick={onToggleMicMute}
           className={`flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 ${
             isMicMuted
@@ -157,12 +145,14 @@ export function LecturerControlDock({
             <button
               type="button"
               onClick={onToggleFollow}
+              aria-label="Follow active card"
+              aria-pressed={isFollowing}
               className={`flex cursor-pointer items-center gap-1 rounded-full border px-2 py-1 ${
                 isFollowing
                   ? "border-[color:var(--orange)] bg-[color:var(--orange)]/15 text-[color:var(--orange)]"
                   : "border-[var(--study-border)] hover:bg-[var(--study-glass-hover)]"
               }`}
-              title="Auto-center newly projected items"
+              title={isFollowing ? "Stop following" : "Follow active card"}
             >
               <Compass className="size-3.5" />
             </button>
@@ -180,6 +170,7 @@ export function LecturerControlDock({
 
         <button
           type="button"
+          aria-pressed={permissions.syncPdfPages}
           onClick={() => onTogglePermission("syncPdfPages")}
           className={`flex cursor-pointer items-center gap-1 rounded-full border px-2 py-1 ${
             permissions.syncPdfPages
@@ -189,11 +180,12 @@ export function LecturerControlDock({
           title="Allow Dr. Ascleon to flip Left Panel PDF pages"
         >
           <BookOpen className="size-3.5" />
-          <span className="hidden sm:inline">Sync PDF</span>
+          <span>Sync PDF</span>
         </button>
 
         <button
           type="button"
+          aria-pressed={permissions.allowAiAnnotations}
           onClick={() => onTogglePermission("allowAiAnnotations")}
           className={`flex cursor-pointer items-center gap-1 rounded-full border px-2 py-1 ${
             permissions.allowAiAnnotations
@@ -203,7 +195,7 @@ export function LecturerControlDock({
           title="Allow Dr. Ascleon to add notes directly onto Source Study"
         >
           <BookmarkCheck className="size-3.5" />
-          <span className="hidden sm:inline">AI Notes</span>
+          <span>AI Notes</span>
         </button>
 
         <button
