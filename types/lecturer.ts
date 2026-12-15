@@ -4,7 +4,27 @@ import type { BeatVectorData } from "./whiteboard-video";
 import type { StudyLanguage } from "@/lib/language";
 import type { InkStroke } from "@/lib/board/prng-sketch";
 
-export const LECTURER_LIVE_PIPELINE_VERSION = 3;
+export const LECTURER_LIVE_PIPELINE_VERSION = 5;
+
+export interface ScopedPageDigest {
+  pageNumber: number;
+  headings?: string[];
+  textSnippet?: string;
+  hasVisualHint?: boolean;
+}
+
+export interface ActiveLecturerQuestion {
+  id: string;
+  kind: "quiz" | "oral";
+  artifactId?: string;
+  question: string;
+  hint?: string;
+  options?: string[];
+  correctIndex?: number;
+  rationale?: string;
+  pageAnchor?: number;
+  askedAt: number;
+}
 
 export const LecturerStageModeSchema = z.enum(["doctor_focus", "canvas_focus"]);
 export type LecturerStageMode = z.infer<typeof LecturerStageModeSchema>;

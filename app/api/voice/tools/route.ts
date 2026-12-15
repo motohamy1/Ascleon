@@ -27,6 +27,14 @@ const VoiceToolsRequestSchema = z.object({
   bookTitle: z.string().max(240).optional().default("Study Material"),
   bookTopic: z.string().max(160).optional().default(""),
   activePage: z.number().int().min(1).max(10000).optional().default(1),
+  studyScope: z
+    .object({
+      type: z.enum(["page", "range", "topic"]).optional(),
+      startPage: z.number().int().min(1).max(10000),
+      endPage: z.number().int().min(1).max(10000),
+      topicTitle: z.string().max(240).optional(),
+    })
+    .optional(),
   livePageText: z.string().max(30000).optional().default(""),
   language: z.enum(["en", "ar", "mixed"]).optional().default("en"),
   args: z.record(z.string(), z.unknown()).optional().default({}),
@@ -95,7 +103,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { tool, activePage, language, args } = parsed.data;
+    const { tool, activePage, studyScope, language, args } = parsed.data;
+    const normalizedScope = studyScope
+      ? {
+          type: studyScope.type ?? ("range" as const),
+          startPage: Math.max(1, Math.min(studyScope.startPage, studyScope.endPage)),
+          endPage: Math.max(1, Math.max(studyScope.startPage, studyScope.endPage)),
+          topicTitle: studyScope.topicTitle,
+        }
+      : null;
     const bookId = (parsed.data.bookId || "").trim();
     let resolvedBookTitle = sanitizePlainText(parsed.data.bookTitle, 240) || "Study Material";
     let resolvedBookTopic = sanitizePlainText(parsed.data.bookTopic, 160) || "";
@@ -140,12 +156,21 @@ export async function POST(req: NextRequest) {
         const ragResult = await retrieveFromBookRAG({
           bookId,
           query,
-          scope: {
-            type: "range",
-            startPage: 1,
-            endPage: Math.max(1, book?.totalPages || 500),
-          },
-          activePage,
+          scope: normalizedScope
+            ? {
+                type: normalizedScope.type,
+                startPage: normalizedScope.startPage,
+                endPage: normalizedScope.endPage,
+                topicTitle: normalizedScope.topicTitle,
+              }
+            : {
+                type: "range",
+                startPage: 1,
+                endPage: Math.max(1, book?.totalPages || 500),
+              },
+          activePage: normalizedScope
+            ? Math.max(normalizedScope.startPage, Math.min(normalizedScope.endPage, activePage))
+            : activePage,
           livePageText,
           topK,
         });
@@ -164,8 +189,13 @@ export async function POST(req: NextRequest) {
         const rawStart = Number(args.startPage);
         const rawEnd = Number(args.endPage);
 
-        const candidates = sanitizeTopicCandidates(book?.blueprint?.topicMap?.topics);
-        let matchedTopicTitle = requestedTitle || `Active Topic (Page ${activePage})`;
+        const candidates = sanitizeTopicCandidates(book?.blueprint?.topicMap?.topics).filter(
+          (t) =>
+            !normalizedScope ||
+            (t.endPage >= normalizedScope.startPage && t.startPage <= normalizedScope.endPage)
+        );
+        let matchedTopicTitle =
+          requestedTitle || normalizedScope?.topicTitle || `Active Topic (Page ${activePage})`;
         let startPage = Number.isFinite(rawStart) && rawStart >= 1 ? Math.round(rawStart) : 0;
         let endPage = Number.isFinite(rawEnd) && rawEnd >= 1 ? Math.round(rawEnd) : 0;
 
@@ -185,13 +215,21 @@ export async function POST(req: NextRequest) {
           }
         }
 
-        if (!startPage) startPage = activePage;
-        if (!endPage) endPage = Math.min(startPage + 3, book?.totalPages || startPage + 3);
+        if (!startPage) startPage = normalizedScope ? normalizedScope.startPage : activePage;
+        if (!endPage) {
+          endPage = normalizedScope
+            ? normalizedScope.endPage
+            : Math.min(startPage + 3, book?.totalPages || startPage + 3);
+        }
         if (endPage < startPage) {
           [startPage, endPage] = [endPage, startPage];
         }
         startPage = Math.max(1, startPage);
         endPage = Math.min(startPage + 9, endPage);
+        if (normalizedScope) {
+          startPage = Math.max(normalizedScope.startPage, Math.min(normalizedScope.endPage, startPage));
+          endPage = Math.max(startPage, Math.min(normalizedScope.endPage, endPage));
+        }
 
         const segmentsPromise =
           bookId && mongoose.Types.ObjectId.isValid(bookId)

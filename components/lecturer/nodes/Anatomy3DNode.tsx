@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { Handle, Position } from "@xyflow/react";
-import { Box, Eye, StickyNote } from "lucide-react";
+import { Box, Eye, EyeOff, PenTool, RotateCcw, StickyNote } from "lucide-react";
 import { BiDiText } from "@/components/ui/BiDiText";
 import type { LabSceneDescriptor, LessonSection } from "@/types/lesson-board";
 import type { LiveCanvasArtifact } from "@/types/lecturer";
@@ -18,6 +18,8 @@ interface Anatomy3DNodeProps {
     artifact: LiveCanvasArtifact;
     isActive?: boolean;
     onAddNote?: (artifact: LiveCanvasArtifact) => void;
+    onReexplain?: (artifact: LiveCanvasArtifact) => void;
+    onSummarizeWhiteboard?: (opts: { artifact: LiveCanvasArtifact }) => void;
   };
 }
 
@@ -56,7 +58,15 @@ function buildSceneDescriptor(organKey: string, title: string): LabSceneDescript
 export function Anatomy3DNode({ data }: Anatomy3DNodeProps) {
   const { artifact, isActive } = data;
   const organKey = artifact.anatomy3dSpec?.organKey || "heart";
-  const [mountLive, setMountLive] = useState(Boolean(isActive));
+  const [userPinned3D, setUserPinned3D] = useState(false);
+
+  useEffect(() => {
+    if (!isActive) {
+      setUserPinned3D(false);
+    }
+  }, [isActive]);
+
+  const shouldRenderLive = Boolean(isActive || userPinned3D);
 
   const scene = useMemo(
     () => buildSceneDescriptor(organKey, artifact.title),
@@ -102,6 +112,26 @@ export function Anatomy3DNode({ data }: Anatomy3DNodeProps) {
           <span>3D Interactive Model · {organKey}</span>
         </span>
         <div className="flex items-center gap-1">
+          {data.onReexplain && (
+            <button
+              type="button"
+              onClick={() => data.onReexplain?.(artifact)}
+              className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:border-[color:var(--orange)] hover:bg-[var(--study-glass-hover)]"
+              title="Ask Dr. Ascleon to re-explain this 3D structure"
+            >
+              <RotateCcw className="size-2.5 text-[color:var(--orange)]" />
+            </button>
+          )}
+          {data.onSummarizeWhiteboard && (
+            <button
+              type="button"
+              onClick={() => data.onSummarizeWhiteboard?.({ artifact })}
+              className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:border-[color:var(--orange)] hover:bg-[var(--study-glass-hover)]"
+              title="Summarize onto Whiteboard"
+            >
+              <PenTool className="size-2.5 text-[color:var(--orange)]" />
+            </button>
+          )}
           {data.onAddNote && (
             <button
               type="button"
@@ -113,14 +143,14 @@ export function Anatomy3DNode({ data }: Anatomy3DNodeProps) {
               <span>Note</span>
             </button>
           )}
-          {!mountLive && (
+          {!isActive && (
             <button
               type="button"
-              onClick={() => setMountLive(true)}
+              onClick={() => setUserPinned3D((prev) => !prev)}
               className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:bg-[var(--study-glass-hover)]"
             >
-              <Eye className="size-3" />
-              <span>Load 3D</span>
+              {userPinned3D ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
+              <span>{userPinned3D ? "Pause 3D" : "Interact 3D"}</span>
             </button>
           )}
         </div>
@@ -130,7 +160,7 @@ export function Anatomy3DNode({ data }: Anatomy3DNodeProps) {
         <BiDiText text={artifact.title} />
       </h3>
 
-      {mountLive || isActive ? (
+      {shouldRenderLive ? (
         <div className="nodrag nowheel h-[220px] w-full overflow-hidden rounded-xl border border-[var(--study-border)] bg-[#0c0d12]">
           <LabScene3D scene={scene} section={section} links={[]} />
         </div>
@@ -140,10 +170,10 @@ export function Anatomy3DNode({ data }: Anatomy3DNodeProps) {
           <span>Interactive 3D view paused offscreen to save GPU memory.</span>
           <button
             type="button"
-            onClick={() => setMountLive(true)}
+            onClick={() => setUserPinned3D(true)}
             className="nodrag cursor-pointer rounded-full bg-[color:var(--orange)] px-3 py-1 text-[11px] font-bold text-[color:var(--ink)]"
           >
-            Activate 3D Model
+            Interact 3D
           </button>
         </div>
       )}

@@ -6,6 +6,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { OriginalPdfViewerHandle } from "./OriginalPdfViewer";
@@ -54,6 +55,7 @@ interface StudyWorkspaceContextValue {
   activeLectureSessionId: string | null;
   setActiveLectureSessionId: (id: string | null) => void;
   lecturerViewport: LecturerViewport;
+  getLecturerViewport: () => LecturerViewport;
   setLecturerViewport: (vp: LecturerViewport) => void;
   annotations: StudyAnnotationRecord[];
   pageAnnotationCounts: Record<number, number>;
@@ -97,11 +99,20 @@ export function StudyWorkspaceProvider({
   activeLectureSessionId,
   setActiveLectureSessionId,
 }: StudyWorkspaceProviderProps) {
-  const [lecturerViewport, setLecturerViewport] = useState<LecturerViewport>({
+  const [lecturerViewport] = useState<LecturerViewport>({
     x: 0,
     y: 0,
     zoom: 0.85,
   });
+  const lecturerViewportRef = useRef<LecturerViewport>({
+    x: 0,
+    y: 0,
+    zoom: 0.85,
+  });
+  const setLecturerViewport = useCallback((vp: LecturerViewport) => {
+    lecturerViewportRef.current = vp;
+  }, []);
+  const getLecturerViewport = useCallback(() => lecturerViewportRef.current, []);
   const [annotations, setAnnotations] = useState<StudyAnnotationRecord[]>([]);
   const [quizAttempts, setQuizAttempts] = useState<QuizAttemptRecord[]>([]);
   const [weakTopics, setWeakTopics] = useState<WeakTopicSummary[]>([]);
@@ -309,6 +320,7 @@ export function StudyWorkspaceProvider({
       activeLectureSessionId,
       setActiveLectureSessionId,
       lecturerViewport,
+      getLecturerViewport,
       setLecturerViewport,
       annotations,
       pageAnnotationCounts,
@@ -333,6 +345,8 @@ export function StudyWorkspaceProvider({
       activeLectureSessionId,
       setActiveLectureSessionId,
       lecturerViewport,
+      getLecturerViewport,
+      setLecturerViewport,
       annotations,
       pageAnnotationCounts,
       addAnnotation,

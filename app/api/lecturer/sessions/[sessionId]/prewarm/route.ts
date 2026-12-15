@@ -1,14 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import mongoose from "mongoose";
+import z from "zod";
 import { connectToDatabase } from "@/database/mongoose";
 import Book from "@/database/models/book.model";
 import BookSegment from "@/database/models/book-segment.model";
 import LectureSession from "@/database/models/lecture-session.model";
 import { getLecturerAccess } from "@/lib/lecturer/feature-gate";
-import { formatScopedSegmentsForDirector } from "@/lib/lecturer/live-director";
+import {
+  formatScopedSegmentsForDirector,
+  mergeClientScopedPages,
+} from "@/lib/lecturer/live-director";
 import { callStructuredJson } from "@/lib/whiteboard/ai-client";
-import { generateAndVectorizeBeatSketch } from "@/lib/whiteboard/sketch";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
 import type { BoardOp } from "@/types/lesson-board";
 import type {
@@ -19,6 +22,18 @@ import type {
 } from "@/types/lecturer";
 
 export const maxDuration = 60;
+
+const PrewarmRequestSchema = z.object({
+  clientScopedPages: z
+    .array(
+      z.object({
+        pageNumber: z.number().int().min(1).max(10000),
+        content: z.string().max(3000),
+      })
+    )
+    .max(12)
+    .optional(),
+});
 
 const PREWARM_JSON_SCHEMA = {
   type: "object",
@@ -97,7 +112,7 @@ const PREWARM_JSON_SCHEMA = {
 };
 
 export async function POST(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ sessionId: string }> }
 ) {
   try {
@@ -117,6 +132,10 @@ export async function POST(
     if (!sessionId || !mongoose.Types.ObjectId.isValid(sessionId)) {
       return NextResponse.json({ error: "Invalid lecture session ID" }, { status: 400 });
     }
+
+    const rawBody = await req.json().catch(() => ({}));
+    const parsedBody = PrewarmRequestSchema.safeParse(rawBody);
+    const clientScopedPages = parsedBody.success ? parsedBody.data.clientScopedPages : undefined;
 
     await connectToDatabase();
     const session = await LectureSession.findOne({
@@ -151,7 +170,13 @@ export async function POST(
         >(),
     ]);
 
-    const contextText = formatScopedSegmentsForDirector(segments);
+    const mergedSegments = mergeClientScopedPages(
+      segments,
+      clientScopedPages,
+      session.scope.startPage,
+      session.scope.endPage
+    );
+    const contextText = formatScopedSegmentsForDirector(mergedSegments);
     const topicTitle = session.scope?.topicTitle || book?.title || "Study Topic";
 
     const languageNote =
@@ -163,6 +188,7 @@ export async function POST(
 
     const prompt = [
       `Prepare a compact Prewarmed Lecture Asset Bank for Dr. Ascleon teaching "${topicTitle}" (pages ${session.scope.startPage}..${session.scope.endPage}).`,
+      `STRICT SCOPE LOCK: Only use topics, mechanisms, drugs, thresholds, and questions from pages ${session.scope.startPage}..${session.scope.endPage}. Never pull content from pages before ${session.scope.startPage} or after ${session.scope.endPage}. Every pageAnchor must be between ${session.scope.startPage} and ${session.scope.endPage}.`,
       languageNote,
       `Produce: (1) 5-7 clinical roadmap beats, (2) 1 mechanism whiteboard (4-5 causal steps), (3) 1 high-yield clinical summary card, (4) 1 numeric medical comparison chart, (5) 1 visual analogy comic with a clean English visual sketchPrompt (no embedded text), and (6) 1 board-style recall quiz.`,
       `Source Content:\n${contextText || "General clinical framing of " + topicTitle}`,
@@ -265,18 +291,7 @@ export async function POST(
         : { t: "bullets", items: wbSteps.length ? wbSteps : [topicTitle] },
     ];
 
-    let comicVectorData;
-    try {
-      const generated = await generateAndVectorizeBeatSketch({
-        videoId: sessionId,
-        beatIndex: 0,
-        sketchPrompt: data.analogyComic?.sketchPrompt || `Clean medical whiteboard diagram illustrating ${topicTitle}`,
-        accentOrder: "black-blue-red",
-      });
-      comicVectorData = generated.vectorData;
-    } catch {
-      comicVectorData = undefined;
-    }
+    const comicVectorData = undefined;
 
     const chartLabels = (data.comparisonChart?.labels || []).slice(0, 6);
     const chartValues = (data.comparisonChart?.values || []).slice(0, 6);

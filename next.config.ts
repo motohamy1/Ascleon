@@ -12,7 +12,7 @@ const ContentSecurityPolicy = [
   "img-src 'self' data: blob: https://*.clerk.com https://img.clerk.com https://covers.openlibrary.org https://*.public.blob.vercel-storage.com https://*.blob.vercel-storage.com https://*.r2.dev https://*.backblazeb2.com https://res.cloudinary.com",
   "media-src 'self' data: blob: https://*.public.blob.vercel-storage.com https://*.blob.vercel-storage.com https://*.r2.dev https://*.backblazeb2.com https://res.cloudinary.com",
   "worker-src 'self' blob: https://unpkg.com",
-  "connect-src 'self' https://*.clerk.accounts.dev https://*.clerk.com https://clerk.ascleon.app https://challenges.cloudflare.com https://api.vapi.ai wss://*.vapi.ai https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com https://*.public.blob.vercel-storage.com https://*.blob.vercel-storage.com https://*.r2.dev https://*.backblazeb2.com https://res.cloudinary.com https://unpkg.com",
+  "connect-src 'self' blob: https://*.clerk.accounts.dev https://*.clerk.com https://clerk.ascleon.app https://challenges.cloudflare.com https://api.vapi.ai wss://*.vapi.ai https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com https://*.public.blob.vercel-storage.com https://*.blob.vercel-storage.com https://*.r2.dev https://*.backblazeb2.com https://res.cloudinary.com https://unpkg.com",
   "frame-src 'self' https://*.clerk.accounts.dev https://*.clerk.com https://challenges.cloudflare.com",
   "upgrade-insecure-requests",
 ].join("; ");

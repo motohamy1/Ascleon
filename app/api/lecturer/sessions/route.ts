@@ -9,6 +9,7 @@ import LectureSession from "@/database/models/lecture-session.model";
 import { computeScopeHash } from "@/lib/lecturer/hash";
 import { getLecturerAccess } from "@/lib/lecturer/feature-gate";
 import {
+  buildInitialBeatOutlineFromSegments,
   compileLectureOutline,
   compileLectureSection,
   LECTURER_PIPELINE_VERSION,
@@ -17,7 +18,7 @@ import {
 import { checkAndClaimLecturerAccess, refundCredits } from "@/lib/usage.server";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
-import { AVAILABLE_LIVE_VOICES, DEFAULT_LIVE_VOICE } from "@/lib/voice-config";
+import { AVAILABLE_LIVE_VOICES, DEFAULT_LECTURER_VOICE } from "@/lib/voice-config";
 import { DEFAULT_WHITEBOARD_VOICE, isValidWhiteboardVoice } from "@/lib/whiteboard/voices";
 import {
   LECTURER_LIVE_PIPELINE_VERSION,
@@ -135,7 +136,7 @@ export async function POST(req: NextRequest) {
       : isValidWhiteboardVoice(parsed.data.voiceId)
         ? parsed.data.voiceId!
         : mode === "live"
-          ? DEFAULT_LIVE_VOICE
+          ? DEFAULT_LECTURER_VOICE
           : DEFAULT_WHITEBOARD_VOICE;
 
     await connectToDatabase();
@@ -217,21 +218,45 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Fast path for V3 Live Gemini Director sessions (< 1s startup, no blocking TTS)
     if (mode === "live") {
       if (
         existingSession &&
         Number(existingSession.pipelineVersion) === LECTURER_LIVE_PIPELINE_VERSION
       ) {
-        if (parsed.data.permissions) {
-          await LectureSession.updateOne(
-            { _id: existingSession._id },
-            { $set: { permissions: parsed.data.permissions, voiceId } }
-          ).catch(() => {});
+        let resolvedOutline = Array.isArray(existingSession.outline)
+          ? existingSession.outline
+          : [];
+        if (resolvedOutline.length === 0) {
+          const segs = await BookSegment.find({
+            bookId: book._id,
+            pageNumber: { $gte: scope.startPage, $lte: scope.endPage },
+          })
+            .sort({ pageNumber: 1 })
+            .select("pageNumber headings clinicalEntities goldStandards")
+            .lean();
+          resolvedOutline = buildInitialBeatOutlineFromSegments(segs, scope);
         }
+
+        const patch: Record<string, unknown> = { voiceId };
+        if (parsed.data.permissions) {
+          patch.permissions = parsed.data.permissions;
+        }
+        if (
+          resolvedOutline.length > 0 &&
+          (!Array.isArray(existingSession.outline) || existingSession.outline.length === 0)
+        ) {
+          patch.outline = resolvedOutline;
+        }
+
+        await LectureSession.updateOne(
+          { _id: existingSession._id },
+          { $set: patch }
+        ).catch(() => {});
+
         return NextResponse.json({
           session: {
             ...existingSession,
+            outline: resolvedOutline,
             permissions: parsed.data.permissions || existingSession.permissions,
             voiceId,
             _id: String(existingSession._id),
@@ -248,6 +273,15 @@ export async function POST(req: NextRequest) {
         await LectureSession.deleteOne({ _id: existingSession._id }).catch(() => {});
       }
 
+      const initialSegments = await BookSegment.find({
+        bookId: book._id,
+        pageNumber: { $gte: scope.startPage, $lte: scope.endPage },
+      })
+        .sort({ pageNumber: 1 })
+        .select("pageNumber headings clinicalEntities goldStandards")
+        .lean();
+      const initialOutline = buildInitialBeatOutlineFromSegments(initialSegments, scope);
+
       let liveDoc: InstanceType<typeof LectureSession>;
       try {
         liveDoc = await LectureSession.create({
@@ -263,10 +297,10 @@ export async function POST(req: NextRequest) {
           canvasItems: [],
           prewarmedAssets: null,
           permissions: parsed.data.permissions || {
-            syncPdfPages: false,
-            allowAiAnnotations: false,
+            syncPdfPages: true,
+            allowAiAnnotations: true,
           },
-          outline: [],
+          outline: initialOutline,
           isFreeTrial: access.isFreeTrial && !access.isReplay,
           status: "active",
         });

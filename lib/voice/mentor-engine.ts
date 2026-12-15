@@ -172,6 +172,10 @@ export const VOICE_LIVE_TOOL_DECLARATIONS = [
     parameters: {
       type: "OBJECT",
       properties: {
+        pageNumber: {
+          type: "INTEGER",
+          description: "Optional 1-based page number to capture and inspect visually (defaults to active page).",
+        },
         reason: {
           type: "STRING",
           description: "What diagram, figure, table, or equation on the page needs visual inspection.",

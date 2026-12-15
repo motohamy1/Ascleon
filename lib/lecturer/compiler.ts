@@ -1,5 +1,5 @@
 import type { StudyLanguage } from "@/lib/language";
-import { sanitizeTopicCandidates } from "@/lib/ai/rag/topic-resolution";
+import { isGenericTopicTitle } from "@/lib/ai/rag/topic-resolution";
 import { retrieveFromBookRAG } from "@/lib/ai/rag/book-rag-retriever";
 import { callStructuredJson } from "@/lib/whiteboard/ai-client";
 import { synthesizeLessonSectionNarration } from "@/lib/whiteboard/voice";
@@ -18,11 +18,17 @@ import {
   type LectureSectionSpec,
 } from "@/types/lecturer";
 
+export {
+  MAX_LECTURER_PAGE_SPAN,
+  UNINDEXED_FALLBACK_SPAN,
+  buildLecturerTopicCandidates,
+  pickBestTopicForPage,
+  resolveLectureScope,
+} from "./scope";
+
 export const LECTURER_PIPELINE_VERSION = 2;
 export const MAX_DETOURS_PER_SESSION = 10;
 export const MAX_HIGH_YIELD_PER_SECTION = 2;
-export const MAX_LECTURER_PAGE_SPAN = 25;
-export const UNINDEXED_FALLBACK_SPAN = 12;
 
 export interface SegmentSnippet {
   pageNumber: number;
@@ -32,63 +38,81 @@ export interface SegmentSnippet {
   goldStandards?: string[];
 }
 
-export function resolveLectureScope(params: {
-  book:
-    | {
-        title?: string;
-        totalPages?: number;
-        blueprint?: { topicMap?: { topics?: unknown }; chapterMap?: unknown } | null;
-      }
-    | null
-    | undefined;
-  currentPage: number;
-  totalPages: number;
-  requestedScope?: LectureScope;
-}): LectureScope {
-  const { book, currentPage, totalPages, requestedScope } = params;
-  const maxPage = Math.max(1, totalPages || book?.totalPages || 1);
-  const safeCurrent = Math.max(1, Math.min(currentPage || 1, maxPage));
+export function buildInitialBeatOutlineFromSegments(
+  segments: SegmentSnippet[],
+  scope: LectureScope
+): LectureOutlineItem[] {
+  const start = Math.max(1, scope.startPage);
+  const end = Math.max(start, scope.endPage);
+  const span = end - start + 1;
+  const targetCount = Math.max(5, Math.min(8, span >= 5 ? Math.min(8, Math.ceil(span / 2)) : 5));
 
-  if (requestedScope) {
-    const startPage = Math.max(1, Math.min(requestedScope.startPage, maxPage));
-    const rawEnd = Math.max(startPage, Math.min(requestedScope.endPage, maxPage));
-    const endPage = Math.min(rawEnd, startPage + MAX_LECTURER_PAGE_SPAN - 1);
-    return {
-      type: requestedScope.type,
-      topicTitle: requestedScope.topicTitle?.trim() || undefined,
-      startPage,
-      endPage,
-    };
+  const segByPage = new Map<number, SegmentSnippet>();
+  for (const seg of segments) {
+    if (seg && Number.isFinite(seg.pageNumber)) {
+      segByPage.set(seg.pageNumber, seg);
+    }
   }
 
-  const blueprintTopics = book?.blueprint?.topicMap?.topics;
-  const blueprintChapters = book?.blueprint?.chapterMap;
-  const candidates = [
-    ...sanitizeTopicCandidates(blueprintTopics, MAX_LECTURER_PAGE_SPAN),
-    ...sanitizeTopicCandidates(blueprintChapters, MAX_LECTURER_PAGE_SPAN),
-  ];
-
-  const matching = candidates.find(
-    (c) => safeCurrent >= c.startPage && safeCurrent <= c.endPage
-  );
-  if (matching) {
-    return {
-      type: "topic",
-      topicTitle: matching.title,
-      startPage: matching.startPage,
-      endPage: Math.min(maxPage, matching.endPage),
-    };
-  }
-
-  const endPage = Math.min(maxPage, safeCurrent + UNINDEXED_FALLBACK_SPAN - 1);
-  return {
-    type: "range",
-    topicTitle: book?.title
-      ? `${book.title} (pp. ${safeCurrent}-${endPage})`
-      : `Pages ${safeCurrent}-${endPage}`,
-    startPage: safeCurrent,
-    endPage,
+  const phasesForIndex = (idx: number, total: number): ClinicalPhase => {
+    if (idx === 0) return "case_hook";
+    if (idx === total - 1) return "recall_check";
+    if (idx === total - 2 && total >= 5) return "management";
+    if (idx % 2 === 1) return "mechanism";
+    return "clinical_pearl";
   };
+
+  const items: LectureOutlineItem[] = [];
+  for (let idx = 0; idx < targetCount; idx++) {
+    const pageAnchor =
+      span <= 1
+        ? start
+        : Math.min(
+            end,
+            start + Math.floor((idx * (span - 1)) / Math.max(1, targetCount - 1))
+          );
+
+    let matchedSeg = segByPage.get(pageAnchor);
+    if (!matchedSeg) {
+      matchedSeg = segments.find((s) => s.pageNumber >= pageAnchor) || segments[0];
+    }
+
+    const heading = matchedSeg?.headings
+      ?.map((h) => String(h || "").trim())
+      .find((h) => h.length >= 3 && !isGenericTopicTitle(h));
+    const entity = matchedSeg?.clinicalEntities
+      ?.map((e) => String(e || "").trim())
+      .find((e) => e.length >= 3);
+
+    const clinicalPhase = phasesForIndex(idx, targetCount);
+    const phaseDefault =
+      clinicalPhase === "case_hook"
+        ? "Clinical Framing & Hook"
+        : clinicalPhase === "mechanism"
+          ? "Core Mechanism"
+          : clinicalPhase === "clinical_pearl"
+            ? "Clinical Pearls & Diagnosis"
+            : clinicalPhase === "management"
+              ? "Management & Thresholds"
+              : "Active Recall Check";
+
+    const baseTitle = heading || entity || scope.topicTitle || phaseDefault;
+    const title =
+      idx === 0 && scope.topicTitle
+        ? `${scope.topicTitle}: ${phaseDefault}`.slice(0, 120)
+        : idx === targetCount - 1
+          ? `Recall Check: ${baseTitle}`.slice(0, 120)
+          : `${baseTitle} (p. ${pageAnchor})`.slice(0, 120);
+
+    items.push({
+      sectionIndex: idx,
+      title,
+      clinicalPhase,
+      pageAnchor,
+    });
+  }
+
+  return items;
 }
 
 export function buildCuesFromNarration(

@@ -26,8 +26,14 @@ import {
 import { StudyLanguage, DEFAULT_STUDY_LANGUAGE, STUDY_LANGUAGES } from "@/lib/language";
 import {
   AVAILABLE_LIVE_VOICES,
+  DEFAULT_LECTURER_VOICE,
   DEFAULT_LIVE_VOICE,
+  LECTURER_VOICES,
 } from "@/lib/voice-config";
+import {
+  buildLecturerTopicCandidates,
+  pickBestTopicForPage,
+} from "@/lib/lecturer/scope";
 import {
   isGenericTopicTitle,
   sanitizeStudyScope,
@@ -43,7 +49,7 @@ import { StudyWorkspaceProvider } from "./StudyWorkspaceContext";
 import { SourceStudyNotesBar } from "./SourceStudyNotesBar";
 import { ChapterJumpBanner } from "./ChapterJumpBanner";
 import { LecturerCanvasShell } from "@/components/lecturer/LecturerCanvasShell";
-import type { LectureScope } from "@/types/lecturer";
+import type { LectureScope, ScopedPageDigest } from "@/types/lecturer";
 import RichStudyMessage from "./RichStudyMessage";
 import { AscleonLogo } from "@/components/ui/AscleonLogo";
 import Link from "next/link";
@@ -420,6 +426,25 @@ export default function LivingReader({
   const [isMicMuted, setIsMicMuted] = useState(false);
   const [isAgentSoundMuted, setIsAgentSoundMuted] = useState(false);
   const [liveVoiceName, setLiveVoiceName] = useState<string>(DEFAULT_LIVE_VOICE);
+  const [lecturerVoiceName, setLecturerVoiceName] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const saved = window.localStorage.getItem("ascleon_lecturer_voice_v1");
+        if (saved && LECTURER_VOICES.some((v) => v.id === saved)) {
+          return saved;
+        }
+      } catch {
+      }
+    }
+    return DEFAULT_LECTURER_VOICE;
+  });
+  const handleLecturerVoiceChange = useCallback((nextVoice: string) => {
+    setLecturerVoiceName(nextVoice);
+    try {
+      window.localStorage.setItem("ascleon_lecturer_voice_v1", nextVoice);
+    } catch {
+    }
+  }, []);
   const [language, setLanguage] = useState<VoiceLanguage>(
     (book.language as VoiceLanguage) || DEFAULT_VOICE_LANGUAGE,
   );
@@ -2269,15 +2294,36 @@ export default function LivingReader({
                   currentPage={currentPageNumber}
                   activeScope={lecturerActiveScope}
                   onSwitchToCurrentPage={() => {
-                    setRequestedLecturerScope({
-                      type: "range",
-                      topicTitle: `${book.title} (pp. ${currentPageNumber}-${Math.min(
-                        resolvedTotalPages,
-                        currentPageNumber + 11
-                      )})`,
-                      startPage: currentPageNumber,
-                      endPage: Math.min(resolvedTotalPages, currentPageNumber + 11),
+                    const candidates = buildLecturerTopicCandidates({
+                      blueprint: liveBlueprint,
+                      segments: segments.map((s, idx) => ({
+                        pageNumber: s.pageNumber || s.segmentIndex + 1 || idx + 1,
+                        headings: s.headings,
+                      })),
+                      totalPages: resolvedTotalPages,
                     });
+                    const matchedTopic = pickBestTopicForPage(candidates, currentPageNumber);
+                    if (matchedTopic && currentPageNumber - matchedTopic.startPage <= 2) {
+                      setRequestedLecturerScope({
+                        type: "topic",
+                        topicTitle: matchedTopic.title,
+                        startPage: matchedTopic.startPage,
+                        endPage: matchedTopic.endPage,
+                      });
+                    } else {
+                      const endP = matchedTopic
+                        ? Math.max(
+                            currentPageNumber,
+                            Math.min(resolvedTotalPages, matchedTopic.endPage, currentPageNumber + 9)
+                          )
+                        : Math.min(resolvedTotalPages, currentPageNumber + 11);
+                      setRequestedLecturerScope({
+                        type: "range",
+                        topicTitle: `${book.title} (pp. ${currentPageNumber}-${endP})`,
+                        startPage: currentPageNumber,
+                        endPage: endP,
+                      });
+                    }
                     setDismissedChapterBanner(false);
                   }}
                   onDismiss={() => setDismissedChapterBanner(true)}
@@ -3135,12 +3181,31 @@ export default function LivingReader({
                   <div className="relative flex-1 min-h-0">
                     <LecturerCanvasShell
                       language={studyLanguage}
-                      voiceId={liveVoiceName}
+                      voiceId={lecturerVoiceName}
                       blueprint={liveBlueprint}
+                      initialStudyScope={studyScope}
+                      scopedSegments={segments.map((s, idx): ScopedPageDigest => {
+                        const pageNumber = s.pageNumber || s.segmentIndex + 1 || idx + 1;
+                        const isLivePage = pageNumber === currentPageNumber;
+                        const snippetSource =
+                          isLivePage && activePageLiveText
+                            ? activePageLiveText
+                            : String(s.content || "");
+                        const trimmed = snippetSource.slice(0, 1800);
+                        return {
+                          pageNumber,
+                          headings: s.headings,
+                          textSnippet: trimmed,
+                          hasVisualHint:
+                            /\b(fig(?:ure)?\.?\s*\d*|diagram|table\s*\d+|algorithm|pathway|chart|ecg|x-ray|ct\b|mri\b|histology|شريحة|رسم|شكل|جدول)\b/i.test(
+                              trimmed
+                            ) || trimmed.trim().length < 180,
+                        };
+                      })}
                       requestedExternalScope={requestedLecturerScope}
                       onActiveScopeChange={setLecturerActiveScope}
                       onLanguageChange={setStudyLanguage}
-                      onVoiceChange={setLiveVoiceName}
+                      onVoiceChange={handleLecturerVoiceChange}
                     />
                   </div>
                 </div>

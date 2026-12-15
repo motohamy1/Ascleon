@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import {
   buildCuesFromNarration,
+  buildInitialBeatOutlineFromSegments,
+  buildLecturerTopicCandidates,
   compileLectureSection,
   MAX_DETOURS_PER_SESSION,
   MAX_HIGH_YIELD_PER_SECTION,
@@ -191,5 +193,69 @@ describe("Phase 2: Scope Resolution, Compiler & Detour Routes", () => {
     });
     const res429 = await POST(req429, { params: Promise.resolve({ sessionId: "s1" }) });
     expect(res429.status).toBe(429);
+  });
+
+  it("allows up to 60-page lecture ranges without clamping at 25", () => {
+    const scope = resolveLectureScope({
+      book: { title: "Long Lecture Deck", totalPages: 80 },
+      currentPage: 1,
+      totalPages: 80,
+      requestedScope: {
+        type: "range",
+        topicTitle: "Full Deck",
+        startPage: 1,
+        endPage: 45,
+      },
+    });
+    expect(scope.startPage).toBe(1);
+    expect(scope.endPage).toBe(45);
+  });
+
+  it("deduplicates overlapping blueprint topics and falls back to segment headings", () => {
+    const fromBlueprint = buildLecturerTopicCandidates({
+      blueprint: {
+        topicMap: {
+          topics: [
+            { title: "Heart Failure", startPage: 10, endPage: 20 },
+            { title: "Heart Failure Duplicate", startPage: 10, endPage: 20 },
+          ],
+        },
+        chapterMap: [{ title: "Heart Failure", startPage: 10, endPage: 20 }],
+      },
+      totalPages: 50,
+    });
+    expect(fromBlueprint).toHaveLength(1);
+    expect(fromBlueprint[0].title).toBe("Heart Failure");
+
+    const fromSegments = buildLecturerTopicCandidates({
+      blueprint: null,
+      segments: [
+        { pageNumber: 1, headings: ["Shock Pathophysiology"] },
+        { pageNumber: 2, headings: ["Shock Pathophysiology"] },
+        { pageNumber: 3, headings: ["Sepsis Resuscitation"] },
+      ],
+      totalPages: 10,
+    });
+    expect(fromSegments).toHaveLength(2);
+    expect(fromSegments[0]).toEqual({
+      title: "Shock Pathophysiology",
+      startPage: 1,
+      endPage: 2,
+    });
+  });
+
+  it("builds at least 5 ordered beats covering the requested scope", () => {
+    const outline = buildInitialBeatOutlineFromSegments(
+      [
+        { pageNumber: 10, headings: ["Intro"], clinicalEntities: ["DKA"] },
+        { pageNumber: 14, headings: ["Insulin Shift"], clinicalEntities: ["Potassium"] },
+        { pageNumber: 19, headings: ["Bicarbonate Rules"] },
+      ],
+      { type: "range", topicTitle: "DKA", startPage: 10, endPage: 20 }
+    );
+    expect(outline.length).toBeGreaterThanOrEqual(5);
+    expect(outline[0].pageAnchor).toBe(10);
+    expect(outline[outline.length - 1].pageAnchor).toBe(20);
+    expect(outline[outline.length - 1].clinicalPhase).toBe("recall_check");
   });
 });

@@ -1,15 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import {
-  buildDoctorAscleonCharacter,
-  disposeDoctorCharacter,
-  updateDoctorCharacterAnimation,
-} from "@/lib/lecturer/doctor-character-3d";
+  nearestPerch,
+  planEdgeTour,
+  planLeap,
+  pointAnchor,
+  sampleSegment,
+  type RoamAnchor,
+} from "@/lib/lecturer/doctor-roamer";
 import {
   buildDrAscleonSystemInstruction,
+  formatScopedSegmentsForDirector,
+  LECTURER_DIRECTOR_TOOL_DECLARATIONS,
   materializeArtifactFromToolCall,
 } from "@/lib/lecturer/live-director";
 import { buildLiveCanvasFlowGraph } from "@/lib/lecturer/graph";
+import { DEFAULT_LECTURER_VOICE, LECTURER_VOICES } from "@/lib/voice-config";
+import { isValidWhiteboardVoice } from "@/lib/whiteboard/voices";
 import type {
   LiveCanvasArtifact,
   PrewarmedAssetBank,
@@ -77,55 +84,35 @@ describe("Live 3D Dr. Ascleon Lecturer Architecture", () => {
     vi.clearAllMocks();
   });
 
-  it("constructs continuous 3D sculpted head mesh with 4 morph targets, articulated arms, and GreatMoustache", () => {
-    const rig = buildDoctorAscleonCharacter();
-    expect(rig.root.name).toBe("DrAscleonRoot");
-    expect(rig.moustacheGroup.name).toBe("GreatMoustache");
-    expect(rig.moustacheLeftWing).toBeDefined();
-    expect(rig.moustacheRightWing).toBeDefined();
-    expect(rig.rightForearm).toBeDefined();
-    expect(rig.leftForearm).toBeDefined();
+  it("samples a leap that starts and ends on its anchors and arcs above the line", () => {
+    const resolve = (a: RoamAnchor) => (a.kind === "point" ? { x: a.x, y: a.y } : null);
+    const seg = planLeap(pointAnchor(0, 400), pointAnchor(600, 400), 10, 600);
+    const start = sampleSegment(seg, 10, resolve)!;
+    const mid = sampleSegment(seg, 10 + seg.duration * 0.5, resolve)!;
+    const end = sampleSegment(seg, 10 + seg.duration, resolve)!;
+    expect(start.x).toBeCloseTo(0, 0);
+    expect(end.x).toBeCloseTo(600, 0);
+    expect(end.y).toBeCloseTo(400, 0);
+    expect(mid.y).toBeLessThan(400);
+    expect(mid.lift).toBeGreaterThan(20);
+    expect(end.moving).toBe(false);
+  });
 
-    // Verify continuous welded head geometry with 4 morph targets (jawOpen, smileWide, lipRound, browRaise)
-    const headPos = rig.headMesh.geometry.getAttribute("position");
-    expect(headPos.count).toBeGreaterThan(1000);
-    expect(rig.headMesh.geometry.morphAttributes.position?.length).toBeGreaterThanOrEqual(4);
+  it("plans an edge tour that climbs down and back up the card edge", () => {
+    const tour = planEdgeTour(".card", -1, 0, 0.3);
+    expect(tour.map((s) => s.move)).toEqual(["walk", "climb", "climb", "walk"]);
+    expect(tour[1].to).toMatchObject({ kind: "node", u: 0, v: 0.62 });
+    expect(tour[3].to).toMatchObject({ kind: "node", u: 0.3, v: 0 });
+    expect(tour[2].startAt).toBeGreaterThan(tour[1].startAt);
+  });
 
-    // Simulate active speech RMS over several frames
-    for (let i = 0; i < 6; i++) {
-      updateDoctorCharacterAnimation(rig, {
-        timeSec: 1.2 + i * 0.05,
-        dt: 0.05,
-        outputRms: 0.18,
-        inputRms: 0,
-        mood: "emphasizing",
-        isSpeaking: true,
-        isListening: false,
-        isPaused: false,
-      });
-    }
-    expect(rig.headMesh.morphTargetInfluences?.[0]).toBeGreaterThan(0.02);
-    expect(rig.jaw.rotation.x).toBeGreaterThan(0.01);
-    expect(Math.abs(rig.moustacheLeftWing.rotation.z)).toBeGreaterThan(0.01);
-    expect(Math.abs(rig.moustacheRightWing.rotation.z)).toBeGreaterThan(0.01);
-
-    // Simulate silence decay
-    for (let i = 0; i < 30; i++) {
-      updateDoctorCharacterAnimation(rig, {
-        timeSec: 2 + i * 0.05,
-        dt: 0.05,
-        outputRms: 0,
-        inputRms: 0,
-        mood: "explaining",
-        isSpeaking: false,
-        isListening: false,
-        isPaused: false,
-      });
-    }
-    expect(rig.headMesh.morphTargetInfluences?.[0]).toBeLessThan(0.01);
-    expect(rig.jaw.rotation.x).toBeLessThan(0.01);
-
-    expect(() => disposeDoctorCharacter(rig)).not.toThrow();
+  it("picks the nearest card top edge to land on after a drop", () => {
+    const rects = [
+      { selector: "a", rect: { left: 0, top: 300, width: 200, height: 100 } },
+      { selector: "b", rect: { left: 500, top: 100, width: 200, height: 100 } },
+    ];
+    expect(nearestPerch({ x: 520, y: 140 }, rects, 240)?.selector).toBe("b");
+    expect(nearestPerch({ x: 2000, y: 2000 }, rects, 240)).toBeNull();
   });
 
   it("builds mixed Arabic-English Dr. Ascleon instruction enforcing voice-only opening and prewarmed asset manifest", () => {
@@ -375,5 +362,60 @@ describe("Live 3D Dr. Ascleon Lecturer Architecture", () => {
     expect(declNames).toContain("control_source_study");
     expect(declNames).toContain("present_whiteboard");
     expect(declNames).toContain("present_clinical_card");
+  });
+
+  it("curates calm professor voices defaulting to Charon and validates all preview IDs", () => {
+    expect(DEFAULT_LECTURER_VOICE).toBe("Charon");
+    expect(LECTURER_VOICES.length).toBeGreaterThanOrEqual(6);
+    for (const v of LECTURER_VOICES) {
+      expect(isValidWhiteboardVoice(v.id)).toBe(true);
+    }
+  });
+
+  it("formats all pages beyond 12 and tags figure/table pages for visual inspection", () => {
+    const pages = Array.from({ length: 25 }, (_, i) => ({
+      pageNumber: i + 1,
+      content:
+        i === 18
+          ? "Figure 4.2 shows the pressure-volume loop across preload changes."
+          : `Clinical mechanism discussion on page ${i + 1} with sufficient explanatory length for testing.`,
+      goldStandards: i === 20 ? ["Hold insulin if K+ < 3.3"] : [],
+    }));
+    const formatted = formatScopedSegmentsForDirector(pages);
+    expect(formatted).toContain("--- Page 19 ---");
+    expect(formatted).toContain("--- Page 25 ---");
+    expect(formatted).toContain("VISUAL/FIGURE ON PAGE 19");
+    expect(formatted).toContain("HIGH-YIELD EXAM ANCHOR");
+  });
+
+  it("includes ask_student_question tool and encodes mic-aware deep teaching rules", () => {
+    const names = LECTURER_DIRECTOR_TOOL_DECLARATIONS.map((d) => d.name);
+    expect(names).toContain("ask_student_question");
+
+    const mutedInstruction = buildDrAscleonSystemInstruction({
+      bookTitle: "Davidson",
+      scope: { type: "topic", topicTitle: "Shock", startPage: 1, endPage: 15 },
+      language: "mixed",
+      segmentsText: "--- Page 1 ---\nShock overview.",
+      permissions: { syncPdfPages: true, allowAiAnnotations: true },
+      isMicMuted: true,
+    });
+    expect(mutedInstruction).toContain("MUTED");
+    expect(mutedInstruction).toContain("4-LAYER DEEP ATTENDING PEDAGOGY");
+    expect(mutedInstruction).toContain("ask_student_question");
+  });
+
+  it("separates row 0 and row 1 cards without vertical overlap", () => {
+    const items: LiveCanvasArtifact[] = [
+      { id: "r0", kind: "clinical_card", title: "Top", pageAnchor: 1, createdAt: "t" },
+      { id: "r1", kind: "whiteboard", title: "Bottom", pageAnchor: 2, createdAt: "t" },
+    ];
+    const { nodes } = buildLiveCanvasFlowGraph({
+      items,
+      annotations: [],
+      activeArtifactId: "r1",
+    });
+    expect(nodes.find((n) => n.id === "r0")?.position).toEqual({ x: 0, y: 0 });
+    expect(nodes.find((n) => n.id === "r1")?.position).toEqual({ x: 0, y: 520 });
   });
 });

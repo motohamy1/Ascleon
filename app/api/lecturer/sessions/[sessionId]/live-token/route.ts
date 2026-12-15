@@ -22,19 +22,30 @@ import {
   buildDrAscleonSystemInstruction,
   formatScopedSegmentsForDirector,
   LECTURER_DIRECTOR_TOOL_DECLARATIONS,
+  mergeClientScopedPages,
 } from "@/lib/lecturer/live-director";
-import { DEFAULT_LIVE_VOICE, LIVE_VOICE_MODEL } from "@/lib/voice-config";
+import { DEFAULT_LECTURER_VOICE, LIVE_VOICE_MODEL } from "@/lib/voice-config";
 import { VOICE_LIVE_TOOL_DECLARATIONS, VOICE_VAD_CONFIG } from "@/lib/voice/mentor-engine";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
 import type { StudyLanguage } from "@/lib/language";
-import type { PrewarmedAssetBank } from "@/types/lecturer";
+import type { LectureOutlineItem, PrewarmedAssetBank } from "@/types/lecturer";
 
 const LiveTokenRequestSchema = z.object({
   voiceName: z.string().max(80).optional(),
   language: z.enum(["en", "ar", "mixed"]).optional(),
   noisyPlace: z.boolean().optional().default(false),
+  isMicMuted: z.boolean().optional().default(true),
   resumptionHandle: z.string().max(500).nullable().optional().default(null),
+  clientScopedPages: z
+    .array(
+      z.object({
+        pageNumber: z.number().int().min(1).max(10000),
+        content: z.string().max(3000),
+      })
+    )
+    .max(12)
+    .optional(),
   permissions: z
     .object({
       syncPdfPages: z.boolean(),
@@ -42,6 +53,28 @@ const LiveTokenRequestSchema = z.object({
     })
     .optional(),
 });
+
+function formatAuthoritativeRefSummary(rawRefs: unknown): string {
+  if (!Array.isArray(rawRefs) || rawRefs.length === 0) return "";
+  return rawRefs
+    .slice(0, 5)
+    .map((r) => {
+      if (typeof r === "string") return `- ${r.trim()}`;
+      if (r && typeof r === "object") {
+        const obj = r as Record<string, unknown>;
+        const source = String(obj.source || obj.title || "").trim();
+        const excerpt = String(obj.excerpt || "").trim().slice(0, 260);
+        const pearls = Array.isArray(obj.clinicalPearls)
+          ? obj.clinicalPearls.slice(0, 2).map((p) => String(p).trim()).filter(Boolean)
+          : [];
+        if (!source) return "";
+        return `- ${source}${excerpt ? `: ${excerpt}` : ""}${pearls.length ? ` (Pearls: ${pearls.join("; ")})` : ""}`;
+      }
+      return "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
 
 function toGeminiSchema(raw: Record<string, unknown>): Schema {
   const mapped: Record<string, unknown> = { ...raw };
@@ -143,7 +176,10 @@ export async function POST(
           domain?: string;
           subspecialty?: string;
           topic?: string;
-          blueprint?: { primaryField?: string };
+          blueprint?: {
+            primaryField?: string;
+            authoritativeReferences?: unknown[];
+          };
         }>(),
       BookSegment.find({
         bookId: session.bookId,
@@ -163,11 +199,20 @@ export async function POST(
     ]);
 
     const resolvedLanguage = (parsed.data.language || session.language || "en") as StudyLanguage;
-    const resolvedVoice = parsed.data.voiceName || session.voiceId || DEFAULT_LIVE_VOICE;
+    const resolvedVoice = parsed.data.voiceName || session.voiceId || DEFAULT_LECTURER_VOICE;
     const resolvedPermissions = parsed.data.permissions ||
       session.permissions || { syncPdfPages: false, allowAiAnnotations: false };
 
-    const segmentsText = formatScopedSegmentsForDirector(segments);
+    const mergedSegments = mergeClientScopedPages(
+      segments,
+      parsed.data.clientScopedPages,
+      session.scope.startPage,
+      session.scope.endPage
+    );
+    const segmentsText = formatScopedSegmentsForDirector(mergedSegments);
+    const higherAuthorityContext = formatAuthoritativeRefSummary(
+      book?.blueprint?.authoritativeReferences
+    );
     const systemInstructionText = buildDrAscleonSystemInstruction({
       bookTitle: book?.title || session.bookSlug || "Medical Study Document",
       bookTopic: book?.domain || book?.blueprint?.primaryField || book?.topic || "",
@@ -176,6 +221,11 @@ export async function POST(
       segmentsText,
       permissions: resolvedPermissions,
       prewarmedBank: (session.prewarmedAssets || null) as PrewarmedAssetBank | null,
+      outline: Array.isArray(session.outline)
+        ? (session.outline as LectureOutlineItem[])
+        : undefined,
+      higherAuthorityContext,
+      isMicMuted: Boolean(parsed.data.isMicMuted),
     });
 
     const allToolDeclarations = [

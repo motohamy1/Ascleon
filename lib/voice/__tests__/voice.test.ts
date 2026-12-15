@@ -440,4 +440,15 @@ describe("AudioWorklet DSP processors", () => {
     ).length;
     expect(nextStoppedCount).toBeGreaterThan(prevStoppedCount);
   });
+
+  it("pcm-player settles playback_state to playing:false on drain even when queue was already empty", () => {
+    const Player = loadWorkletClass("public/worklets/pcm-player.js");
+    const proc = new Player();
+    const states: Array<{ type: string; playing?: boolean; underruns?: number }> = [];
+    proc.port.postMessage = (d) =>
+      states.push(d as { type: string; playing?: boolean; underruns?: number });
+
+    proc.port.onmessage?.({ data: { command: "drain" } });
+    expect(states.some((s) => s.type === "playback_state" && s.playing === false)).toBe(true);
+  });
 });

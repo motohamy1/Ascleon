@@ -43,7 +43,7 @@ const LectureSessionSchema = new Schema<ILectureSessionDocument>(
     bookId: { type: Schema.Types.ObjectId, ref: "Book", required: true, index: true },
     bookSlug: { type: String, required: true },
     lessonBoardId: { type: Schema.Types.ObjectId, ref: "LessonBoard", required: false },
-    pipelineVersion: { type: Number, default: 3 },
+    pipelineVersion: { type: Number, default: 4 },
     scopeHash: { type: String, required: true },
     scope: { type: Schema.Types.Mixed, required: true },
     language: { type: String, enum: ["en", "ar", "mixed"], default: "en" },

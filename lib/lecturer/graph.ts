@@ -257,7 +257,7 @@ export function buildLiveCanvasFlowGraph(params: {
   items.forEach((item, idx) => {
     const col = Math.floor(idx / 2);
     const isLowerRow = idx % 2 === 1;
-    const defaultPos = { x: col * 470, y: isLowerRow ? 340 : 0 };
+    const defaultPos = { x: col * 470, y: isLowerRow ? 520 : 0 };
     const pos = item.position ? { x: item.position.x, y: item.position.y } : defaultPos;
     const isActive = activeArtifactId === item.id || (!activeArtifactId && idx === items.length - 1);
 
@@ -292,7 +292,6 @@ export function buildLiveCanvasFlowGraph(params: {
     }
   });
 
-  // Anchor active (non-dismissed) notes by canvasNodeId, matching pageAnchor, or active artifact
   const noteCountByAnchor = new Map<string, number>();
   const fallbackAnchor =
     (activeArtifactId ? itemNodeMap.get(activeArtifactId) : undefined) ||
@@ -319,8 +318,23 @@ export function buildLiveCanvasFlowGraph(params: {
     const rowOffset = noteCountByAnchor.get(anchorKey) || 0;
     noteCountByAnchor.set(anchorKey, rowOffset + 1);
 
+    const hasUpperCardAbove = Boolean(
+      anchorNode &&
+        anchorNode.position.y >= 460 &&
+        nodes.some(
+          (n) =>
+            n.id !== anchorNode!.id &&
+            Math.abs(n.position.x - anchorNode!.position.x) < 120 &&
+            n.position.y < anchorNode!.position.y - 260
+        )
+    );
+
     const baseX = anchorNode ? anchorNode.position.x : 0;
-    const baseY = anchorNode ? anchorNode.position.y - 215 : -rowOffset * 165;
+    const baseY = anchorNode
+      ? hasUpperCardAbove
+        ? anchorNode.position.y + 430
+        : anchorNode.position.y - 215
+      : -rowOffset * 165;
 
     const noteId = `note-${ann._id}`;
     nodes.push({
@@ -337,7 +351,7 @@ export function buildLiveCanvasFlowGraph(params: {
       edges.push({
         id: `live-note-edge-${ann._id}`,
         source: anchorNode.id,
-        sourceHandle: "top",
+        sourceHandle: hasUpperCardAbove ? "bottom" : "top",
         target: noteId,
         style: { strokeDasharray: "3 3" },
       });

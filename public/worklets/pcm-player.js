@@ -48,15 +48,13 @@ class PcmPlayerProcessor extends AudioWorkletProcessor {
           this.isDraining = false;
           this.isBuffering = true;
           this.prebufferSamples = this.basePrebufferSamples;
-          if (this.isPlaying) {
-            this.isPlaying = false;
-            this.port.postMessage({
-              type: "playback_state",
-              playing: false,
-              rms: 0,
-              underruns: this.underrunCount,
-            });
-          }
+          this.isPlaying = false;
+          this.port.postMessage({
+            type: "playback_state",
+            playing: false,
+            rms: 0,
+            underruns: this.underrunCount,
+          });
         }
         return;
       }

@@ -3,7 +3,7 @@
 import React from "react";
 import { Handle, Position } from "@xyflow/react";
 import katex from "katex";
-import { BookOpen, FileText, Sparkles, StickyNote } from "lucide-react";
+import { BookOpen, FileText, PenTool, RotateCcw, Sparkles, StickyNote } from "lucide-react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import { BiDiText } from "@/components/ui/BiDiText";
 import type { LiveCanvasArtifact } from "@/types/lecturer";
@@ -13,6 +13,8 @@ interface LiveClinicalCardNodeProps {
     artifact: LiveCanvasArtifact;
     isActive?: boolean;
     onAddNote?: (artifact: LiveCanvasArtifact) => void;
+    onReexplain?: (artifact: LiveCanvasArtifact) => void;
+    onSummarizeWhiteboard?: (opts: { artifact: LiveCanvasArtifact }) => void;
   };
 }
 
@@ -61,6 +63,26 @@ export function LiveClinicalCardNode({ data }: LiveClinicalCardNodeProps) {
         </span>
 
         <div className="flex items-center gap-1">
+          {data.onReexplain && (
+            <button
+              type="button"
+              onClick={() => data.onReexplain?.(artifact)}
+              className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:border-[color:var(--orange)] hover:bg-[var(--study-glass-hover)]"
+              title="Ask Dr. Ascleon to re-explain this"
+            >
+              <RotateCcw className="size-2.5 text-[color:var(--orange)]" />
+            </button>
+          )}
+          {data.onSummarizeWhiteboard && (
+            <button
+              type="button"
+              onClick={() => data.onSummarizeWhiteboard?.({ artifact })}
+              className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:border-[color:var(--orange)] hover:bg-[var(--study-glass-hover)]"
+              title="Summarize onto Whiteboard"
+            >
+              <PenTool className="size-2.5 text-[color:var(--orange)]" />
+            </button>
+          )}
           {data.onAddNote && (
             <button
               type="button"

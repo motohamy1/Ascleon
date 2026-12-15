@@ -47,7 +47,7 @@ export interface UseLiveVoiceOptions {
   isMuted?: boolean;
   isOutputMuted?: boolean;
   snippedDiagramUrl?: string | null;
-  onCapturePageVisual?: () => string | null;
+  onCapturePageVisual?: (targetPage?: number) => Promise<string | null> | string | null;
   onNavigateToPage?: (page: number) => void;
   onVisualTrigger?: (event: VisualTriggerEvent) => void;
   customTokenEndpoint?: string;
@@ -60,14 +60,15 @@ export interface UseLiveVoiceOptions {
   }) => Promise<
     | Record<string, unknown>
     | {
-        __scheduling: "SILENT" | "WHEN_IDLE" | "INTERRUPT";
+        __scheduling: "SILENT" | "WHEN_IDLE" | "INTERRUPT" | "AUTO_SPEAK_IF_SILENT";
         output: Record<string, unknown>;
       }
     | null
   >;
   allowMicFallback?: boolean;
-  onTurnDrain?: () => void;
+  onTurnDrain?: (lastMentorText: string) => void;
   onUserSpeechTurn?: (text: string) => void;
+  onInterrupted?: () => void;
 }
 
 export type LiveVoiceStatus =
@@ -187,6 +188,7 @@ export function useLiveVoice({
   allowMicFallback = false,
   onTurnDrain,
   onUserSpeechTurn,
+  onInterrupted,
 }: UseLiveVoiceOptions) {
   const [status, setStatus] = useState<LiveVoiceStatus>("idle");
   const [isMuted, setIsMuted] = useState(Boolean(controlledMuted));
@@ -244,13 +246,16 @@ export function useLiveVoice({
   const latestLanguageRef = useRef<StudyLanguage>(language);
   const latestTeachingModeRef = useRef<VoiceTeachingMode>(teachingMode);
   const snippedDiagramUrlRef = useRef<string | null>(snippedDiagramUrl);
-  const onCapturePageVisualRef = useRef<(() => string | null) | undefined>(onCapturePageVisual);
+  const onCapturePageVisualRef = useRef<
+    ((targetPage?: number) => Promise<string | null> | string | null) | undefined
+  >(onCapturePageVisual);
   const onNavigateToPageRef = useRef<((page: number) => void) | undefined>(onNavigateToPage);
   const onVisualTriggerRef = useRef<((event: VisualTriggerEvent) => void) | undefined>(onVisualTrigger);
   const onCustomToolCallRef = useRef(onCustomToolCall);
   const allowMicFallbackRef = useRef(allowMicFallback);
   const onTurnDrainRef = useRef(onTurnDrain);
   const onUserSpeechTurnRef = useRef(onUserSpeechTurn);
+  const onInterruptedRef = useRef(onInterrupted);
   const latestPageTextRef = useRef<string>(selectedText || pageText || "");
   const latestPageNumRef = useRef<number>(pageNumber);
   const latestBookTitleRef = useRef<string>(bookTitle);
@@ -295,7 +300,8 @@ export function useLiveVoice({
     allowMicFallbackRef.current = allowMicFallback;
     onTurnDrainRef.current = onTurnDrain;
     onUserSpeechTurnRef.current = onUserSpeechTurn;
-  }, [onCustomToolCall, allowMicFallback, onTurnDrain, onUserSpeechTurn]);
+    onInterruptedRef.current = onInterrupted;
+  }, [onCustomToolCall, allowMicFallback, onTurnDrain, onUserSpeechTurn, onInterrupted]);
 
   // Visual level refs updated by worklets, read by rAF loop (zero React re-renders per frame)
   const inputLevelRef = useRef(0);
@@ -489,6 +495,7 @@ export function useLiveVoice({
       window.clearTimeout(drainWatchdogRef.current);
       drainWatchdogRef.current = null;
     }
+    const lastMentorText = outputCaptionAccRef.current.trim();
     isPlayerPlayingRef.current = false;
     turnFinishedOnServerRef.current = false;
     sawAudioInTurnRef.current = false;
@@ -496,7 +503,7 @@ export function useLiveVoice({
     if (statusRef.current === "speaking") {
       updateStatus("listening");
     }
-    onTurnDrainRef.current?.();
+    onTurnDrainRef.current?.(lastMentorText);
   }, [commitMentorCaption, updateStatus]);
 
   const armDrainStallWatchdog = useCallback(
@@ -1021,10 +1028,12 @@ export function useLiveVoice({
                     }
                     isPlayerPlayingRef.current = false;
                     turnFinishedOnServerRef.current = false;
+                    sawAudioInTurnRef.current = false;
                     outputLevelRef.current = 0;
                     commitUserCaption();
                     commitMentorCaption(true);
                     updateStatus("listening");
+                    onInterruptedRef.current?.();
                     return;
                   }
 
@@ -1156,10 +1165,13 @@ export function useLiveVoice({
                           getToolStatusLabel(call.name, latestLanguageRef.current, callArgs)
                         );
                         try {
-                          const img =
-                            snippedDiagramUrlRef.current ||
-                            onCapturePageVisualRef.current?.() ||
-                            null;
+                          const rawTarget = Number(callArgs.pageNumber);
+                          const targetPage =
+                            Number.isFinite(rawTarget) && rawTarget >= 1
+                              ? Math.round(rawTarget)
+                              : undefined;
+                          const captured = await onCapturePageVisualRef.current?.(targetPage);
+                          const img = snippedDiagramUrlRef.current || captured || null;
                           if (img && sendVisualSnapshot(img)) {
                             responses.push({
                               id: call.id,
@@ -1167,8 +1179,8 @@ export function useLiveVoice({
                               response: {
                                 output: {
                                   status: "visual_sent",
-                                  pageNumber: String(latestPageNumRef.current),
-                                  note: "The live image of the active page/diagram has been attached. Inspect it directly and teach what you see.",
+                                  pageNumber: String(targetPage ?? latestPageNumRef.current),
+                                  note: "The live image of the requested page/diagram has been attached. Inspect every visual detail and teach it clearly.",
                                 },
                               },
                             });
@@ -1179,7 +1191,7 @@ export function useLiveVoice({
                               response: {
                                 output: {
                                   status: "no_visual_available",
-                                  pageNumber: String(latestPageNumRef.current),
+                                  pageNumber: String(targetPage ?? latestPageNumRef.current),
                                 },
                               },
                             });
@@ -1207,6 +1219,7 @@ export function useLiveVoice({
                               bookTitle: latestBookTitleRef.current,
                               bookTopic: latestBookTopicRef.current,
                               activePage: latestPageNumRef.current,
+                              studyScope: latestStudyScopeRef.current,
                               livePageText: latestPageTextRef.current.slice(0, 12000),
                               language: latestLanguageRef.current,
                               args: callArgs,
@@ -1253,16 +1266,20 @@ export function useLiveVoice({
                               customOutput.output &&
                               typeof customOutput.output === "object"
                             ) {
+                              const rawSched = customOutput.__scheduling;
+                              const resolvedSched: "SILENT" | "WHEN_IDLE" | "INTERRUPT" =
+                                rawSched === "AUTO_SPEAK_IF_SILENT"
+                                  ? sawAudioInTurnRef.current
+                                    ? "SILENT"
+                                    : "WHEN_IDLE"
+                                  : (rawSched as "SILENT" | "WHEN_IDLE" | "INTERRUPT");
                               responses.push({
                                 id: call.id,
                                 name: call.name,
                                 response: {
                                   output: customOutput.output as Record<string, unknown>,
                                 },
-                                scheduling: customOutput.__scheduling as
-                                  | "SILENT"
-                                  | "WHEN_IDLE"
-                                  | "INTERRUPT",
+                                scheduling: resolvedSched,
                               });
                             } else {
                               responses.push({

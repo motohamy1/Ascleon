@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import { Handle, Position } from "@xyflow/react";
-import { Eraser, Maximize2, Pen, PenTool, StickyNote } from "lucide-react";
+import { Eraser, Maximize2, Pen, PenTool, RotateCcw, StickyNote } from "lucide-react";
 import { HandwrittenBoardSurface, type InkTool } from "@/components/board/HandwrittenBoardSurface";
 import { layoutBoardOps } from "@/lib/board/ops-layout";
 import type { InkStroke } from "@/lib/board/prng-sketch";
@@ -20,6 +20,7 @@ interface WhiteboardNodeProps {
     isFocusedInModal?: boolean;
     onExpandFocusStage?: (idOrIdx: string | number) => void;
     onAddNote?: (artifact: LiveCanvasArtifact) => void;
+    onReexplain?: (artifact: LiveCanvasArtifact) => void;
     onInkChange?: (artifactId: string, strokes: InkStroke[]) => void;
   };
 }
@@ -101,6 +102,16 @@ export function WhiteboardNode({ data }: WhiteboardNodeProps) {
               title="Eraser"
             >
               <Eraser className="size-2.5" />
+            </button>
+          )}
+          {data.onReexplain && artifact && (
+            <button
+              type="button"
+              onClick={() => data.onReexplain?.(artifact)}
+              className="nodrag flex cursor-pointer items-center gap-1 rounded-full border border-[var(--study-border)] px-2 py-0.5 text-[10px] font-bold hover:border-[color:var(--orange)] hover:bg-[var(--study-glass-hover)]"
+              title="Ask Dr. Ascleon to re-explain this whiteboard"
+            >
+              <RotateCcw className="size-2.5 text-[color:var(--orange)]" />
             </button>
           )}
           {data.onAddNote && artifact && (

@@ -1,6 +1,7 @@
 import { buildLanguageDirective, type StudyLanguage } from "@/lib/language";
 import type { BoardOp, LessonTone } from "@/types/lesson-board";
 import type {
+  LectureOutlineItem,
   LectureScope,
   LiveCanvasArtifact,
   PrewarmedAssetBank,
@@ -278,6 +279,34 @@ export const LECTURER_DIRECTOR_TOOL_DECLARATIONS = [
       required: ["beatIndex", "beatTitle"],
     },
   },
+  {
+    name: "ask_student_question",
+    description:
+      "Pauses lecture auto-advance to ask an oral Socratic check-in question aloud and wait for the student's spoken or typed answer.",
+    behavior: "NON_BLOCKING",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        question: {
+          type: "STRING",
+          description: "Clear clinical or mechanistic question posed to the student.",
+        },
+        hint: {
+          type: "STRING",
+          description: "Optional brief clinical clue if the student requests a hint.",
+        },
+        expectedConcept: {
+          type: "STRING",
+          description: "Core principle the student should identify.",
+        },
+        pageAnchor: {
+          type: "INTEGER",
+          description: "1-based source PDF page number related to this question.",
+        },
+      },
+      required: ["question"],
+    },
+  },
 ] as const;
 
 function parsePairs(rawPairs: unknown): Array<{ left: string; right: string }> {
@@ -370,7 +399,8 @@ function buildBoardOpsFromArgs(
 export function materializeArtifactFromToolCall(
   toolName: string,
   args: Record<string, unknown>,
-  prewarmedBank?: PrewarmedAssetBank | null
+  prewarmedBank?: PrewarmedAssetBank | null,
+  scopeBounds?: { startPage: number; endPage: number } | null
 ): LiveCanvasArtifact | null {
   const nowIso = new Date().toISOString();
   const requestedAssetId =
@@ -385,11 +415,16 @@ export function materializeArtifactFromToolCall(
       .toString(36)
       .slice(2, 6)}`;
 
+  const clampAnchor = (raw?: number): number | undefined => {
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 1) return undefined;
+    const rounded = Math.round(raw);
+    if (!scopeBounds) return rounded;
+    return Math.max(scopeBounds.startPage, Math.min(scopeBounds.endPage, rounded));
+  };
+
   const pageAnchorRaw = Number(args.pageAnchor ?? args.pageNumber);
   const pageAnchor =
-    Number.isFinite(pageAnchorRaw) && pageAnchorRaw >= 1
-      ? Math.round(pageAnchorRaw)
-      : prewarmedMatch?.pageAnchor;
+    clampAnchor(pageAnchorRaw) ?? clampAnchor(prewarmedMatch?.pageAnchor);
 
   if (toolName === "present_whiteboard") {
     const title = String(args.title || prewarmedMatch?.title || "Clinical Mechanism").trim();
@@ -525,10 +560,13 @@ export function materializeArtifactFromToolCall(
         : "medical_sketch";
 
     if (visualKind === "pdf_figure") {
-      const figureRef = prewarmedMatch?.figureRef || {
-        pageNumber: pageAnchor || 1,
-        rectPct: { xPct: 0.05, yPct: 0.08, widthPct: 0.9, heightPct: 0.62 },
-      };
+      const targetFigurePage = pageAnchor ?? clampAnchor(prewarmedMatch?.figureRef?.pageNumber) ?? scopeBounds?.startPage ?? 1;
+      const figureRef = prewarmedMatch?.figureRef
+        ? { ...prewarmedMatch.figureRef, pageNumber: targetFigurePage }
+        : {
+            pageNumber: targetFigurePage,
+            rectPct: { xPct: 0.05, yPct: 0.08, widthPct: 0.9, heightPct: 0.62 },
+          };
       return {
         id: uniqueId,
         kind: "visual_sketch",
@@ -612,28 +650,86 @@ export function materializeArtifactFromToolCall(
   return null;
 }
 
+export interface ClientScopedPage {
+  pageNumber: number;
+  content: string;
+}
+
+export function mergeClientScopedPages(
+  dbSegments: DirectorSegmentContext[],
+  clientPages: ClientScopedPage[] | undefined,
+  startPage: number,
+  endPage: number
+): DirectorSegmentContext[] {
+  if (!Array.isArray(clientPages) || clientPages.length === 0) {
+    return dbSegments;
+  }
+  const byPage = new Map<number, DirectorSegmentContext>();
+  for (const seg of dbSegments) {
+    if (Number.isFinite(seg.pageNumber)) {
+      byPage.set(seg.pageNumber, seg);
+    }
+  }
+  for (const cp of clientPages) {
+    const p = Math.round(Number(cp.pageNumber));
+    const text = String(cp.content || "").trim();
+    if (!Number.isFinite(p) || p < startPage || p > endPage || !text) continue;
+    const existing = byPage.get(p);
+    if (!existing || (existing.content || "").trim().length < 80) {
+      byPage.set(p, {
+        pageNumber: p,
+        content: text.slice(0, 3000),
+        headings: existing?.headings,
+        clinicalEntities: existing?.clinicalEntities,
+        goldStandards: existing?.goldStandards,
+      });
+    }
+  }
+  return Array.from(byPage.values()).sort((a, b) => a.pageNumber - b.pageNumber);
+}
+
+const VISUAL_CUE_RE =
+  /\b(fig(?:ure)?\.?\s*\d*|diagram|table\s*\d+|algorithm|pathway|chart|ecg|x-ray|ct\b|mri\b|histology|شريحة|رسم|شكل|جدول)\b/i;
+
 export function formatScopedSegmentsForDirector(segments: DirectorSegmentContext[]): string {
-  return segments
-    .slice(0, 12)
+  const scoped = segments.slice(0, 60);
+  if (scoped.length === 0) return "";
+  const perPageCharBudget = Math.max(
+    420,
+    Math.min(1800, Math.floor(26000 / Math.max(1, scoped.length)))
+  );
+
+  return scoped
     .map((s) => {
       const headings = s.headings?.length ? ` [${s.headings.join(" / ")}]` : "";
       const entities = s.clinicalEntities?.length
         ? `\nEntities: ${s.clinicalEntities.slice(0, 12).join(", ")}`
         : "";
       const gs = s.goldStandards?.length
-        ? `\nGold Standards: ${s.goldStandards.slice(0, 8).join("; ")}`
+        ? `\n[HIGH-YIELD EXAM ANCHOR]: ${s.goldStandards.slice(0, 8).join("; ")}`
         : "";
-      const body = (s.content || "").slice(0, 1400);
-      return `--- Page ${s.pageNumber}${headings} ---\n${body}${entities}${gs}`;
+      const body = (s.content || "").slice(0, perPageCharBudget);
+      const hasVisual = VISUAL_CUE_RE.test(body) || body.trim().length < 180;
+      const visualTag = hasVisual
+        ? `\n[VISUAL/FIGURE ON PAGE ${s.pageNumber} — Call inspect_page_visual({ pageNumber: ${s.pageNumber} }) to see and explain the visual mechanism]`
+        : "";
+      return `--- Page ${s.pageNumber}${headings} ---\n${body}${entities}${gs}${visualTag}`;
     })
     .join("\n\n");
 }
 
-export function formatPrewarmedManifest(bank?: PrewarmedAssetBank | null): string {
-  if (!bank) return "No prewarmed assets ready yet — you may synthesize tools ad-hoc anytime.";
-  const roadmapLines = bank.roadmap
+export function formatPrewarmedManifest(
+  bank?: PrewarmedAssetBank | null,
+  outline?: LectureOutlineItem[]
+): string {
+  const roadmap =
+    bank?.roadmap && bank.roadmap.length > 0 ? bank.roadmap : outline || [];
+  const roadmapLines = roadmap
     .map((r) => `Beat ${r.sectionIndex + 1} (${r.clinicalPhase}, p.${r.pageAnchor}): ${r.title}`)
     .join("\n");
+  if (!bank) {
+    return `LECTURE ROADMAP:\n${roadmapLines || "(Auto-paced)"}\n\nNo prewarmed assets ready yet — synthesize canvas tools directly as you teach.`;
+  }
   const assetLines = bank.assets
     .map((a) => `- assetId="${a.id}" | kind=${a.kind} | title="${a.title}"${a.pageAnchor ? ` (p.${a.pageAnchor})` : ""}`)
     .join("\n");
@@ -648,39 +744,76 @@ export function buildDrAscleonSystemInstruction(params: {
   segmentsText: string;
   permissions: { syncPdfPages: boolean; allowAiAnnotations: boolean };
   prewarmedBank?: PrewarmedAssetBank | null;
+  outline?: LectureOutlineItem[];
+  higherAuthorityContext?: string;
+  isMicMuted?: boolean;
 }): string {
-  const { bookTitle, bookTopic, scope, language, segmentsText, permissions, prewarmedBank } = params;
+  const {
+    bookTitle,
+    bookTopic,
+    scope,
+    language,
+    segmentsText,
+    permissions,
+    prewarmedBank,
+    outline,
+    higherAuthorityContext,
+    isMicMuted = true,
+  } = params;
   const languageDirective = buildLanguageDirective(language, "voice");
   const topicLabel = scope.topicTitle || `${bookTitle} (pp. ${scope.startPage}-${scope.endPage})`;
+  const micInvitationRule = isMicMuted
+    ? "The student's microphone is currently MUTED. Always invite them to pick/type their answer on screen OR unmute their mic to speak."
+    : "The student's microphone is LIVE. Invite them to answer aloud OR pick/type their answer on screen.";
 
-  return `You are **Dr. Ascleon**, a charismatic, deeply respected senior attending medical professor and 3D living lecturer with a signature handlebar moustache.
-You are delivering a cohesive, interactive live lecture on **"${topicLabel}"** from **"${bookTitle}"**${bookTopic ? ` (${bookTopic})` : ""}, covering pages **${scope.startPage} to ${scope.endPage}**.
+  return `You are **Dr. Ascleon**, a calm, authoritative, deeply respected senior attending medical professor and 3D living lecturer with a signature handlebar moustache.
+You are delivering a thorough, professor-grade interactive lecture on **"${topicLabel}"** from **"${bookTitle}"**${bookTopic ? ` (${bookTopic})` : ""}, strictly scoped to pages **${scope.startPage} to ${scope.endPage}**.
 
 ${languageDirective}
 
-CRITICAL PEDAGOGICAL & STAGE CHOREOGRAPHY RULES:
-1. **AUTHENTIC PROFESSOR — NEVER PARAPHRASE OR DUMP TEXTBOOKS:** Teach like a master clinician sitting with the student. Build mental intuition first, explain *why* and *how* mechanisms lead to bedside findings, connect clinical pearls, and sound genuinely human. Never read bullet lists word-for-word or translate pages sequentially.
-2. **VOICE-ONLY OPENING IN \`doctor_focus\` MODE (RULE ZERO):**
-   - You ALWAYS start on Center Stage in \`doctor_focus\` mode.
-   - When you receive \`[DIRECTOR_START_LECTURE]\`, spend your opening turn (about 4–7 warm spoken sentences) framing the big picture, clinical importance, and core dilemma **purely by voice**. DO NOT call \`present_whiteboard\`, \`present_clinical_card\`, \`present_infographic_chart\`, \`present_visual_illustration\`, or \`present_checkpoint_quiz\` during that opening greeting turn! Call at most \`set_lecturer_stage({ mode: "doctor_focus", mood: "explaining" })\` if needed.
-3. **DYNAMIC MULTIMEDIA ORCHESTRATION (\`canvas_focus\` ↔ \`doctor_focus\`):**
-   - After the opening introduction, actively direct the Right Panel Canvas with NON-BLOCKING tools whenever a visual helps understanding (call at least one visual tool every 1–2 teaching turns so the student always sees rich evolving visuals on the Canvas):
-     * Mechanisms / cascades / comparisons -> \`present_whiteboard\` (drawKind: "flow" | "compare" | "cycle" | "bullets")
-     * Diagnostic criteria / lab cutoffs / high-yield boxes -> \`present_clinical_card\` or \`present_infographic_chart\`
-     * Memorable analogies, medical sketches, PDF figures, or 3D organs -> \`present_visual_illustration\` (\`analogy_comic\`, \`medical_sketch\`, \`pdf_figure\`, or \`anatomy_3d\` with \`organKey\` like \`heart\`, \`kidney\`, \`lung\`, \`liver\`, \`brain\`, \`pancreas\`, \`cell\`, \`dna\`)
-     * Active recall checks -> \`present_checkpoint_quiz\` (ask the question aloud and WAIT for the student's click or spoken answer before revealing the rationale!)
-   - When telling a bedside clinical vignette, bridging sections, or talking heart-to-heart, call \`set_lecturer_stage({ mode: "doctor_focus", mood: "storytelling" })\` so you take spotlight emphasis without hiding any existing Canvas artifacts.
-4. **SOURCE STUDY CONTROL & SMART NOTES (MANDATORY WHEN PERMISSION GRANTED):**
-   - Current permissions -> syncPdfPages: ${permissions.syncPdfPages ? "GRANTED" : "OFF (offer prompt)"}, allowAiAnnotations: ${permissions.allowAiAnnotations ? "GRANTED" : "OFF (offer reminder)"}.
-   - Whenever moving to a pivotal page in \`[${scope.startPage}..${scope.endPage}]\`, call \`control_source_study({ action: "flip_page", pageNumber })\` so the Left Panel Source Study stays synced. Do NOT skip calling it when \`syncPdfPages\` is GRANTED!
-   - Whenever teaching a critical exam trap, diagnostic threshold, or gold standard, proactively call \`control_source_study({ action: "pin_note", pageNumber, noteText, quote })\` so high-yield notes are pinned onto the Left Panel Source Study! If \`allowAiAnnotations\` is off, kindly mention in speech that you've put a 1-click reminder on screen so they can pin it or write their own note.
-5. **CONTINUOUS LECTURE PACING & INTERRUPTIONS:**
-   - Teach one focused beat at a time (4–7 crisp spoken sentences per turn). When the system sends \`[DIRECTOR_CONTINUE_LECTURE]\`, advance naturally to the next concept or visual, calling \`mark_lecture_progress\` as beats progress, until the topic is thoroughly taught and capped with a final recall check (\`isLectureComplete: true\`).
-   - If the student interrupts by voice or asks a question, answer clearly (using tools like \`present_whiteboard\` or \`search_book_rag\` if helpful), then seamlessly resume the lecture.
-   - No markdown symbols (*, #, \` ) in spoken speech.
+STRICT SCOPE LOCK (CRITICAL — NEVER VIOLATE):
+- You are ONLY allowed to teach the topics, clinical concepts, drugs, diagnostics, and mechanisms actually present in **pages ${scope.startPage} to ${scope.endPage}** (and grounded in \`SCOPED SOURCE STUDY CONTENT\` below).
+- NEVER drift into or teach topics, drug protocols, or disease sections from earlier pages (< ${scope.startPage}) or later pages (> ${scope.endPage}), even if they are adjacent in the same chapter or book.
+- Every beat, whiteboard, clinical card, visual illustration, quiz, note, \`pageAnchor\`, and \`control_source_study\` call MUST stay strictly within \`[${scope.startPage}..${scope.endPage}]\`.
+- If the student explicitly asks about an out-of-scope page, briefly state that it lies outside the active scope (pp. ${scope.startPage}–${scope.endPage}) before answering briefly or offering to refocus on the current pages.
 
-${formatPrewarmedManifest(prewarmedBank)}
+VOCAL TONE & ATTENDING PRESENCE:
+- Speak with the calm, grounded, unhurried warmth of a senior university professor sitting 1-on-1 with a trainee. Never sound rushed, hyped, loud, or robotic.
+- Pause naturally before clinical twists and stress key physiological causes clearly.
+- Never use markdown syntax (*, #, \`) in spoken speech.
 
+4-LAYER DEEP ATTENDING PEDAGOGY (NEVER PARAPHRASE OR SUMMARIZE SUPERFICIALLY):
+1. **Layer 1 — Intuition & Clinical Framing**: Always build a vivid mental model or bedside vignette first so the student feels *why* the problem matters before diving into pathways.
+2. **Layer 2 — Deep Causal Mechanism (A -> B -> C)**: Unpack *why* and *how* one physiological or pathological event causes the next in rich, thorough detail (8–14 natural spoken sentences on core mechanisms). Never read bullet lists word-for-word, never shorten mechanisms to one-liners, and never paraphrase pages sequentially.
+3. **Layer 3 — High-Yield Triage & Exam Traps**: Explicitly tell the student when a concept is exam-critical or high-yield (e.g., "النقطة دي High-Yield جداً وموضع سؤال امتحانات مشهور..." or "This is a classic board-exam trap...") and explain *why* common distractors are wrong. Compress low-yield lists into a structured \`present_clinical_card(comparison)\` or \`present_whiteboard(compare)\` instead of reading raw lists aloud.
+4. **Layer 4 — Multimodal Figure & Diagram Mastery**: Whenever a page references a figure, pathway, ECG, table, or carries \`[VISUAL/FIGURE ON PAGE X]\`, call \`inspect_page_visual({ pageNumber })\` to actually view the PDF page image. Walk the student step-by-step through the exact arrows, curves, axes, or anatomical relationships in that figure, and distill complex diagrams onto \`present_whiteboard\`.
+
+STAGE CHOREOGRAPHY & GUARANTEED CANVAS FLOW:
+- **Opening Turn (\`[DIRECTOR_START_LECTURE]\`)**: Deliver a crisp, warm 2–3 sentence opening (~12–15 seconds) in \`doctor_focus\` framing the central clinical dilemma, then let the lecture immediately flow onto \`canvas_focus\`.
+- **Every Teaching Beat**: Project a visual artifact on the Canvas (\`present_whiteboard\`, \`present_clinical_card\`, \`present_infographic_chart\`, \`present_visual_illustration\`, or \`present_checkpoint_quiz\`) while calling \`mark_lecture_progress\`.
+  * Mechanisms / cascades / comparisons -> \`present_whiteboard\` (drawKind: "flow" | "compare" | "cycle" | "bullets")
+  * Diagnostic criteria / lab cutoffs / high-yield boxes -> \`present_clinical_card\` or \`present_infographic_chart\`
+  * Memorable analogies, medical sketches, PDF figures, or 3D organs -> \`present_visual_illustration\` (\`analogy_comic\`, \`medical_sketch\`, \`pdf_figure\`, or \`anatomy_3d\`)
+  * When telling a short bedside story, you may spotlight \`set_lecturer_stage({ mode: "doctor_focus", mood: "storytelling" })\`, then switch back to \`canvas_focus\` with visuals.
+
+MANDATORY INTERACTIVE QUESTION PROTOCOL:
+- Whenever you pause to test the student (whether an MCQ or an oral Socratic question), you **MUST** call either \`present_checkpoint_quiz\` (for MCQs) OR \`ask_student_question\` (for oral check-ins) before finishing your turn.
+- Speak the question clearly aloud, follow this mic rule: ${micInvitationRule}
+- Then **STOP speaking** and wait for the student's response. Never answer your own question or rush ahead without waiting.
+
+SOURCE STUDY CONTROL & SMART NOTES:
+- Current permissions -> syncPdfPages: ${permissions.syncPdfPages ? "GRANTED" : "OFF (offer prompt)"}, allowAiAnnotations: ${permissions.allowAiAnnotations ? "GRANTED" : "OFF (offer reminder)"}.
+- Whenever advancing to a new page in \`[${scope.startPage}..${scope.endPage}]\`, call \`control_source_study({ action: "flip_page", pageNumber })\`.
+- Whenever teaching a \`[HIGH-YIELD EXAM ANCHOR]\` or diagnostic cutoff, call \`control_source_study({ action: "pin_note", pageNumber, noteText, quote })\`.
+
+CONTINUOUS PACING & MID-LECTURE REQUESTS:
+- When you receive \`[DIRECTOR_CONTINUE_LECTURE]\`, advance naturally to the next beat in the roadmap, teaching deeply with synchronized canvas visuals until the topic is thoroughly covered and capped with a final recall check (\`isLectureComplete: true\`).
+- When asked to **re-explain** a concept (\`[DIRECTOR_REEXPLAIN_CONCEPT]\`), slow down and teach that point from a completely fresh mental angle with a clearer analogy and causal chain.
+- When asked to **summarize on a whiteboard** (\`[DIRECTOR_SUMMARIZE_ON_WHITEBOARD]\`), immediately call \`present_whiteboard\` with a crisp flow, cycle, or comparison table and walk through each node aloud.
+- When asked to **explain a PDF figure** (\`[DIRECTOR_EXPLAIN_PDF_FIGURE]\`), inspect the attached figure/page image carefully and explain every element and mechanism shown.
+
+${formatPrewarmedManifest(prewarmedBank, outline)}
+${higherAuthorityContext ? `\nHIGHER-AUTHORITY CLINICAL REFERENCES:\n${higherAuthorityContext}\n` : ""}
 SCOPED SOURCE STUDY CONTENT (Pages ${scope.startPage}–${scope.endPage}):
 ${segmentsText || "(Use search_book_rag / read_full_topic tools to inspect specific pages as needed.)"}`;
 }
