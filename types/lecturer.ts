@@ -5,6 +5,13 @@ import type { StudyLanguage } from "@/lib/language";
 import type { InkStroke } from "@/lib/board/prng-sketch";
 
 export const LECTURER_LIVE_PIPELINE_VERSION = 5;
+export const LECTURER_V2_PIPELINE_VERSION = 6;
+export const LECTURER_MIN_PRELOAD_BEATS = 3;
+export const LECTURER_LOOKAHEAD_BEATS = 2;
+export const LECTURER_VISUAL_TIMEOUT_MS = 20_000;
+export const LECTURER_INTERLUDE_SILENCE_MS = 15_000;
+export const LECTURER_INTERLUDE_COUNTDOWN_MS = 5_000;
+export const LECTURER_MAX_INTERLUDES_PER_SESSION = 10;
 
 export interface ScopedPageDigest {
   pageNumber: number;
@@ -127,6 +134,10 @@ export interface LectureSectionSpec {
   audioUrl?: string;
   audioDurationMs?: number;
   cues?: LectureCue[];
+  cueTimeline?: CueTimelineV2;
+  visualExhibit?: VisualExhibitSpecV2;
+  groundingSources?: GroundingSourceRef[];
+  socraticPrompt?: SocraticCheckinSpec;
   status?: "planned" | "compiling" | "ready" | "failed";
 }
 
@@ -271,10 +282,173 @@ export interface LectureSessionDTO {
 
 export function buildScopeCanonicalString(
   bookId: string,
-  scope: Pick<LectureScope, "type" | "topicTitle" | "startPage" | "endPage">
+  scope: Pick<LectureScope, "startPage" | "endPage"> &
+    Partial<Pick<LectureScope, "type" | "topicTitle">>
 ): string {
-  const normalizedTitle = (scope.topicTitle || "").trim().toLowerCase().replace(/\s+/g, " ");
   const start = Math.min(scope.startPage, scope.endPage);
   const end = Math.max(scope.startPage, scope.endPage);
-  return `${bookId}|${scope.type}|${start}|${end}|${normalizedTitle}`;
+  return `${bookId}|${start}|${end}`;
+}
+
+// ---------------------------------------------------------------------------
+// AI Lecturer V2 Contracts (Wayfinder Locked Spec: #10, #11, #12, #15)
+// ---------------------------------------------------------------------------
+
+export const LectureLifecycleStateSchema = z.enum([
+  "PICKING_SCOPE",
+  "PREPARING",
+  "PLAYING",
+  "PAUSED",
+  "INTERLUDE",
+  "COMPLETED",
+  "ERROR",
+]);
+
+export type LectureLifecycleState = z.infer<typeof LectureLifecycleStateSchema>;
+
+export const OculusVisemeSchema = z.enum([
+  "viseme_sil",
+  "viseme_PP",
+  "viseme_FF",
+  "viseme_TH",
+  "viseme_DD",
+  "viseme_kk",
+  "viseme_CH",
+  "viseme_SS",
+  "viseme_nn",
+  "viseme_RR",
+  "viseme_aa",
+  "viseme_E",
+  "viseme_I",
+  "viseme_O",
+  "viseme_U",
+]);
+
+export type OculusViseme = z.infer<typeof OculusVisemeSchema>;
+
+export const ProfessorGestureClipSchema = z.enum([
+  "idle_breath",
+  "explain_gesture",
+  "point_board",
+  "emphasize_beat",
+  "think_chin",
+  "leap_tuck",
+]);
+
+export type ProfessorGestureClip = z.infer<typeof ProfessorGestureClipSchema>;
+
+export interface VisemeCue {
+  startMs: number;
+  endMs: number;
+  viseme: OculusViseme;
+  weight?: number;
+}
+
+export interface GestureCue {
+  atMs: number;
+  clip: ProfessorGestureClip;
+  targetExhibitId?: string;
+}
+
+export interface ExhibitCue {
+  atMs: number;
+  exhibitId: string;
+  op:
+    | "reveal_panel"
+    | "draw_stroke"
+    | "highlight_pin"
+    | "show_bubble"
+    | "reveal_curve";
+  progressMs: number;
+  payloadIndex?: number;
+}
+
+export interface CameraCue {
+  atMs: number;
+  mode: "spotlight" | "podium";
+  focusExhibitId?: string;
+  zoom: number;
+  easeMs: number;
+}
+
+export interface InteractiveCue {
+  atMs: number;
+  type:
+    | "note_toast"
+    | "checkpoint_quiz"
+    | "socratic_checkin"
+    | "micro_recap";
+  artifactId?: string;
+}
+
+export interface CueTimelineV2 {
+  visemeTrack: VisemeCue[];
+  gestureTrack: GestureCue[];
+  exhibitTrack: ExhibitCue[];
+  cameraTrack: CameraCue[];
+  interactiveTrack: InteractiveCue[];
+  sentenceBoundariesMs: number[];
+}
+
+export interface InterludeSnapshot {
+  beatIndex: number;
+  sentenceStartMs: number;
+  cameraState: LecturerViewport;
+  exhibitProgressIndex: number;
+}
+
+export interface InterludeExhibitCard {
+  id: string;
+  parentBeatIndex: number;
+  title: string;
+  summary: string;
+  bullets?: string[];
+  comparisonRows?: Array<{ left: string; right: string }>;
+  createdAt: string;
+}
+
+export type PreparationLobbyPhase =
+  | "analyzing_scope"
+  | "grounding_references"
+  | "generating_media"
+  | "ready";
+
+export interface PreparationLobbyState {
+  phase: PreparationLobbyPhase;
+  readyBeats: number;
+  targetBufferBeats: number;
+  totalBeats: number;
+  canStart: boolean;
+}
+
+export interface GroundingSourceRef {
+  title: string;
+  source: string;
+  year?: string;
+  url?: string;
+  pmid?: string;
+}
+
+export type VisualExhibitKindV2 =
+  | "chalk_diagram"
+  | "analogy_comic"
+  | "medical_illustration"
+  | "physiology_curve"
+  | "comparison_table"
+  | "recap_map";
+
+export interface VisualExhibitSpecV2 {
+  id: string;
+  kind: VisualExhibitKindV2;
+  title: string;
+  imageUrl?: string | null;
+  fallbackMode?: "chalk_svg";
+  calloutPins?: Array<{ xPct: number; yPct: number; label: string }>;
+  speechBubbles?: Array<{ panelIndex: number; speaker?: string; text: string }>;
+}
+
+export interface SocraticCheckinSpec {
+  question: string;
+  quickChips: string[];
+  idealTakeaway: string;
 }

@@ -36,7 +36,7 @@ describe("Phase 1: Lecturer Hash, Pricing & Quota", () => {
     vi.clearAllMocks();
   });
 
-  it("computes deterministic scopeHash and reacts to scope changes", () => {
+  it("computes page-only deterministic scopeHash and ignores topicTitle casing/edits", () => {
     const h1 = computeScopeHash("book_1", {
       type: "topic",
       topicTitle: "  DKA   Management ",
@@ -44,7 +44,7 @@ describe("Phase 1: Lecturer Hash, Pricing & Quota", () => {
       endPage: 25,
     });
     const h2 = computeScopeHash("book_1", {
-      type: "topic",
+      type: "range",
       topicTitle: "dka management",
       startPage: 25,
       endPage: 10,
@@ -55,10 +55,17 @@ describe("Phase 1: Lecturer Hash, Pricing & Quota", () => {
       startPage: 10,
       endPage: 25,
     });
+    const h4 = computeScopeHash("book_1", {
+      type: "topic",
+      topicTitle: "DKA Management",
+      startPage: 10,
+      endPage: 26,
+    });
 
     expect(h1).toBe(h2);
+    expect(h1).toBe(h3);
     expect(h1).toHaveLength(32);
-    expect(h1).not.toBe(h3);
+    expect(h1).not.toBe(h4);
     expect(computeQuestionHash(" Why high K+? ")).toBe(
       computeQuestionHash("why  high k+?")
     );

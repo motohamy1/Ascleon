@@ -9,6 +9,8 @@ import {
   ClinicalPhaseSchema,
   ExplanationCardSpecSchema,
   HighYieldSuggestionSchema,
+  LECTURER_MAX_INTERLUDES_PER_SESSION,
+  LECTURER_V2_PIPELINE_VERSION,
   QuizCheckpointSpecSchema,
   type ClinicalPhase,
   type DetourNodeRecord,
@@ -16,7 +18,14 @@ import {
   type LectureOutlineItem,
   type LectureScope,
   type LectureSectionSpec,
+  type VisualExhibitKindV2,
 } from "@/types/lecturer";
+import { alignNarrationToVisemes, buildCueTimelineV2 } from "./alignment";
+import { fetchAuthoritativeGrounding } from "./medical-grounding";
+import {
+  generateVisualExhibitAsset,
+  selectExhibitKindForBeat,
+} from "./visual-exhibits";
 
 export {
   MAX_LECTURER_PAGE_SPAN,
@@ -26,8 +35,8 @@ export {
   resolveLectureScope,
 } from "./scope";
 
-export const LECTURER_PIPELINE_VERSION = 2;
-export const MAX_DETOURS_PER_SESSION = 10;
+export const LECTURER_PIPELINE_VERSION = LECTURER_V2_PIPELINE_VERSION;
+export const MAX_DETOURS_PER_SESSION = LECTURER_MAX_INTERLUDES_PER_SESSION;
 export const MAX_HIGH_YIELD_PER_SECTION = 2;
 
 export interface SegmentSnippet {
@@ -531,6 +540,9 @@ export async function compileLectureSection(params: {
   voiceId: string;
   preferredModel?: string;
   segments: SegmentSnippet[];
+  scopeHash?: string;
+  previousExhibitKind?: VisualExhibitKindV2;
+  rasterCountSoFar?: number;
 }): Promise<{ section: LectureSectionSpec; ttsModel?: string }> {
   const {
     lessonBoardId,
@@ -542,10 +554,22 @@ export async function compileLectureSection(params: {
     voiceId,
     preferredModel,
     segments,
+    scopeHash,
+    previousExhibitKind,
+    rasterCountSoFar = 0,
   } = params;
 
   const safeVoiceId = isValidWhiteboardVoice(voiceId) ? voiceId : DEFAULT_WHITEBOARD_VOICE;
   const context = buildCanonicalSegmentContext(segments, outlineItem.pageAnchor);
+
+  const entitySample = segments
+    .flatMap((s) => s.clinicalEntities ?? [])
+    .filter(Boolean)
+    .slice(0, 6);
+  const grounding = await fetchAuthoritativeGrounding({
+    topicTitle: scope.topicTitle || outlineItem.title,
+    clinicalEntities: entitySample,
+  });
 
   const prompt = [
     `You are a senior attending physician and master clinical educator teaching Beat ${sectionIndex + 1}: "${outlineItem.title}" (phase: ${outlineItem.clinicalPhase}, anchor page: ${outlineItem.pageAnchor}) from "${bookTitle}".`,
@@ -560,8 +584,11 @@ export async function compileLectureSection(params: {
     `5. In explanationCard, provide a crisp clinical summary, 3 to 5 high-yield bullets, and katexFormulas if any equations/thresholds apply.`,
     `6. Include quizSpec (2 to 4 options) on recall_check beats or whenever a quick clinical checkpoint locks in the concept.`,
     `7. Include at most 2 highYieldSuggestions strictly grounded in Gold Standards or exam-critical thresholds on these pages.`,
+    grounding.promptBlock,
     `Source Material (pages ${scope.startPage}-${scope.endPage}):\n${context}`,
-  ].join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
   const { data } = await callStructuredJson<{
     narrationScript: string;
@@ -655,6 +682,42 @@ export async function compileLectureSection(params: {
     );
   }
 
+  const exhibitId = `exhibit-${sectionIndex}`;
+  const exhibitKind = selectExhibitKindForBeat({
+    sectionIndex,
+    clinicalPhase: outlineItem.clinicalPhase,
+    previousKind: previousExhibitKind,
+    rasterCountSoFar,
+  });
+
+  const [alignment, visualAsset] = await Promise.all([
+    alignNarrationToVisemes({
+      audioUrl,
+      narrationScript: data.narrationScript,
+      durationMs: audioDurationMs,
+    }),
+    generateVisualExhibitAsset({
+      scopeHash: scopeHash || lessonBoardId,
+      sectionIndex,
+      exhibitKind,
+      title: outlineItem.title,
+      visualPrompt: data.explanationCard.summary,
+    }),
+  ]);
+
+  const cueTimeline = buildCueTimelineV2({
+    sectionIndex,
+    clinicalPhase: outlineItem.clinicalPhase,
+    narrationScript: data.narrationScript,
+    durationMs: audioDurationMs,
+    boardOps: data.boardOps,
+    exhibitId,
+    hasQuiz: Boolean(data.quizSpec),
+    hasHighYield: data.highYieldSuggestions.length > 0,
+    visemeTrack: alignment.visemeTrack,
+    sentenceBoundariesMs: alignment.sentenceBoundariesMs,
+  });
+
   const section: LectureSectionSpec = {
     sectionIndex,
     title: outlineItem.title,
@@ -668,6 +731,15 @@ export async function compileLectureSection(params: {
     audioUrl,
     audioDurationMs,
     cues: buildCuesFromNarration(sectionIndex, data.narrationScript, audioDurationMs),
+    cueTimeline,
+    visualExhibit: {
+      id: exhibitId,
+      kind: exhibitKind,
+      title: outlineItem.title,
+      imageUrl: visualAsset.imageUrl,
+      fallbackMode: visualAsset.fallbackMode,
+    },
+    groundingSources: grounding.sources.length > 0 ? grounding.sources : undefined,
     status: "ready",
   };
 
