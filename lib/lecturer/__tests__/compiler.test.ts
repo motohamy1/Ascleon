@@ -195,7 +195,7 @@ describe("Phase 2: Scope Resolution, Compiler & Detour Routes", () => {
     expect(res429.status).toBe(429);
   });
 
-  it("clamps lecture ranges to the 25-page V2 Scope Lock cap", () => {
+  it("allows up to 60-page lecture ranges without clamping at 25", () => {
     const scope = resolveLectureScope({
       book: { title: "Long Lecture Deck", totalPages: 80 },
       currentPage: 1,
@@ -208,7 +208,7 @@ describe("Phase 2: Scope Resolution, Compiler & Detour Routes", () => {
       },
     });
     expect(scope.startPage).toBe(1);
-    expect(scope.endPage).toBe(25);
+    expect(scope.endPage).toBe(45);
   });
 
   it("deduplicates overlapping blueprint topics and falls back to segment headings", () => {

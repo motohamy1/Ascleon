@@ -5,7 +5,7 @@ import {
 } from "@/lib/ai/rag/topic-resolution";
 import type { LectureScope } from "@/types/lecturer";
 
-export const MAX_LECTURER_PAGE_SPAN = 25;
+export const MAX_LECTURER_PAGE_SPAN = 60;
 export const UNINDEXED_FALLBACK_SPAN = 12;
 
 export function buildLecturerTopicCandidates(params: {
