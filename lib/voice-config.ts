@@ -9,11 +9,24 @@ export interface LiveVoice {
 export const LECTURER_VOICES: LiveVoice[] = [
   {
     id: "Charon",
-    name: "Charon",
+    name: "Prof. Kareem",
     gender: "Male",
-    tone: "Calm & Authoritative Attending",
-    description: "Grounded senior clinical consultant resonance for deep, unhurried medical lectures.",
+    tone: "Senior Clinical Attending",
+    description:
+      "Deep, calm, authoritative Egyptian university professor voice with crisp English medical terminology.",
   },
+  {
+    id: "Sulafat",
+    name: "Prof. Salma",
+    gender: "Female",
+    tone: "Senior Academic Professor",
+    description:
+      "Warm, articulate, supportive female medical professor voice across Egyptian Arabic and English clinical terms.",
+  },
+];
+
+export const AVAILABLE_LIVE_VOICES: LiveVoice[] = [
+  ...LECTURER_VOICES,
   {
     id: "Sadaltager",
     name: "Sadaltager",
@@ -36,20 +49,6 @@ export const LECTURER_VOICES: LiveVoice[] = [
     description: "Clean, measured articulation suited for dense multi-step mechanisms.",
   },
   {
-    id: "Schedar",
-    name: "Schedar",
-    gender: "Male",
-    tone: "Steady & Balanced Lecturer",
-    description: "Even, unhurried lecture delivery that keeps long study sessions comfortable.",
-  },
-  {
-    id: "Sulafat",
-    name: "Sulafat",
-    gender: "Female",
-    tone: "Warm & Steady Professor",
-    description: "Calm, supportive academic mentor tone for step-by-step reasoning and exam pearls.",
-  },
-  {
     id: "Aoede",
     name: "Aoede",
     gender: "Female",
@@ -63,10 +62,6 @@ export const LECTURER_VOICES: LiveVoice[] = [
     tone: "Crisp Clinical Explainer",
     description: "Articulate delivery ideal for structured diagnostic case breakdowns.",
   },
-];
-
-export const AVAILABLE_LIVE_VOICES: LiveVoice[] = [
-  ...LECTURER_VOICES,
   {
     id: "Puck",
     name: "Puck",

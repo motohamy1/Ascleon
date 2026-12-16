@@ -2,31 +2,53 @@ import type { StudyLanguage } from "@/lib/language";
 import { isGenericTopicTitle } from "@/lib/ai/rag/topic-resolution";
 import { retrieveFromBookRAG } from "@/lib/ai/rag/book-rag-retriever";
 import { callStructuredJson } from "@/lib/whiteboard/ai-client";
-import { synthesizeLessonSectionNarration } from "@/lib/whiteboard/voice";
-import { DEFAULT_WHITEBOARD_VOICE, isValidWhiteboardVoice } from "@/lib/whiteboard/voices";
 import type { BoardOp } from "@/types/lesson-board";
+import {
+  buildBilingualLanguageDirective,
+  needsBilingualRewrite,
+  resolveProfessorVoiceId,
+  synthesizeLecturerBeatAudio,
+} from "./bilingual-voice";
+import {
+  buildLayeredExhibitForBeat,
+  sanitizeExhibitCallouts,
+} from "./layered-exhibits";
+import {
+  clampPageToScope,
+  computeAdaptiveBeatCount,
+  isPageWithinScope,
+} from "./scope";
 import {
   ClinicalPhaseSchema,
   ExplanationCardSpecSchema,
   HighYieldSuggestionSchema,
   QuizCheckpointSpecSchema,
+  ThoughtWidgetSpecSchema,
   type ClinicalPhase,
   type DetourNodeRecord,
+  type DirectorCueKeyframe,
+  type ExhibitKindV3,
+  type LayeredExhibitCallout,
+  type LayeredExhibitPayload,
   type LectureCue,
   type LectureOutlineItem,
   type LectureScope,
   type LectureSectionSpec,
+  type ThoughtWidgetSpec,
 } from "@/types/lecturer";
 
 export {
   MAX_LECTURER_PAGE_SPAN,
   UNINDEXED_FALLBACK_SPAN,
   buildLecturerTopicCandidates,
+  clampPageToScope,
+  computeAdaptiveBeatCount,
+  isPageWithinScope,
   pickBestTopicForPage,
   resolveLectureScope,
 } from "./scope";
 
-export const LECTURER_PIPELINE_VERSION = 2;
+export const LECTURER_PIPELINE_VERSION = 3;
 export const MAX_DETOURS_PER_SESSION = 10;
 export const MAX_HIGH_YIELD_PER_SECTION = 2;
 
@@ -45,7 +67,7 @@ export function buildInitialBeatOutlineFromSegments(
   const start = Math.max(1, scope.startPage);
   const end = Math.max(start, scope.endPage);
   const span = end - start + 1;
-  const targetCount = Math.max(5, Math.min(8, span >= 5 ? Math.min(8, Math.ceil(span / 2)) : 5));
+  const targetCount = computeAdaptiveBeatCount(span);
 
   const segByPage = new Map<number, SegmentSnippet>();
   for (const seg of segments) {
@@ -149,21 +171,15 @@ export function buildCuesFromNarration(
   });
 }
 
-function formatLanguageDirective(language: StudyLanguage): string {
-  if (language === "ar") {
-    return "Explain in clear Egyptian/Modern Standard Arabic clinical lecturer style while keeping all medical, anatomical, drug, and diagnostic terms in English.";
-  }
-  if (language === "mixed") {
-    return "Explain using natural bilingual Arabic-English clinical lecturer code-switching, keeping all medical, pharmacological, and diagnostic terms in English.";
-  }
-  return "Explain in clear, active medical lecturer English.";
-}
-
 function buildCanonicalSegmentContext(
   segments: SegmentSnippet[],
-  pageAnchor?: number
+  pageAnchor?: number,
+  scope?: Pick<LectureScope, "startPage" | "endPage">
 ): string {
-  const ordered = [...segments].sort((a, b) => {
+  const scoped = scope
+    ? segments.filter((s) => isPageWithinScope(s.pageNumber, scope))
+    : segments;
+  const ordered = [...(scoped.length > 0 ? scoped : segments)].sort((a, b) => {
     if (pageAnchor !== undefined) {
       const da = Math.abs(a.pageNumber - pageAnchor);
       const db = Math.abs(b.pageNumber - pageAnchor);
@@ -222,6 +238,9 @@ export async function compileLectureOutline(params: {
   bookHeadings: string[];
 }): Promise<{ title: string; objective: string; outline: LectureOutlineItem[] }> {
   const { bookId, bookTitle, scope, language, segments, bookHeadings } = params;
+  const scopedSegments = segments.filter((s) => isPageWithinScope(s.pageNumber, scope));
+  const pageSpan = Math.max(1, scope.endPage - scope.startPage + 1);
+  const targetBeatCount = computeAdaptiveBeatCount(pageSpan);
 
   let ragContext = "";
   try {
@@ -237,21 +256,27 @@ export async function compileLectureOutline(params: {
       activePage: scope.startPage,
       topK: 8,
     });
-    ragContext = rag.combinedContext.slice(0, 6000);
+    const inScopeRagSegments = Array.isArray(rag.segments)
+      ? rag.segments.filter((seg) => isPageWithinScope(seg.pageNumber, scope))
+      : [];
+    if (inScopeRagSegments.length > 0) {
+      ragContext = buildCanonicalSegmentContext(inScopeRagSegments, scope.startPage, scope).slice(0, 6000);
+    }
   } catch {
     ragContext = "";
   }
 
-  const canonicalContext = ragContext || buildCanonicalSegmentContext(segments);
+  const canonicalContext =
+    ragContext || buildCanonicalSegmentContext(scopedSegments, scope.startPage, scope);
   const headingsList = bookHeadings.slice(0, 20).join(" | ");
 
   const prompt = [
-    `You are an experienced medical lecturer designing a focused 6-to-9 beat lecture outline from "${bookTitle}".`,
-    `Active scope: ${scope.topicTitle || "Study Range"} (pages ${scope.startPage}..${scope.endPage}).`,
-    `Book outline headings (for cross-reference only): ${headingsList || "None"}.`,
-    formatLanguageDirective(language),
+    `You are an experienced medical lecturer designing a focused ${targetBeatCount}-beat lecture outline from "${bookTitle}".`,
+    `STRICT HARD SCOPE LOCK: Only cover content inside "${scope.topicTitle || "Study Range"}" (pages ${scope.startPage}..${scope.endPage}). Do NOT introduce concepts from outside these pages.`,
+    `Book outline headings (for orientation only): ${headingsList || "None"}.`,
+    buildBilingualLanguageDirective(language),
     `Never paraphrase the textbook sequentially. Structure beats as a clinical arc: case_hook -> mechanism -> clinical_pearl -> management -> recall_check.`,
-    `Every pageAnchor MUST lie within [${scope.startPage}, ${scope.endPage}].`,
+    `Every pageAnchor MUST lie strictly within [${scope.startPage}, ${scope.endPage}].`,
     `Source Material:\n${canonicalContext}`,
   ].join("\n\n");
 
@@ -277,7 +302,7 @@ export async function compileLectureOutline(params: {
           const phase: ClinicalPhase = parsedPhase.success ? parsedPhase.data : "mechanism";
           const rawPage = Number(item.pageAnchor);
           const pageAnchor = Number.isFinite(rawPage)
-            ? Math.max(scope.startPage, Math.min(scope.endPage, Math.round(rawPage)))
+            ? clampPageToScope(rawPage, scope)
             : scope.startPage;
           return {
             sectionIndex: idx,
@@ -437,9 +462,141 @@ const SECTION_JSON_SCHEMA = {
         required: ["pageNumber", "quote", "noteText"],
       },
     },
+    thoughtWidget: {
+      type: "object",
+      properties: {
+        label: { type: "string" },
+        insight: { type: "string" },
+        tone: { type: "string", enum: ["intuition", "trap", "pearl"] },
+      },
+      required: ["label", "insight", "tone"],
+    },
+    exhibitKind: {
+      type: "string",
+      enum: [
+        "whiteboard",
+        "pdf_figure",
+        "layered_illustration",
+        "analogy_comic",
+        "clinical_chart",
+        "anatomy_3d",
+      ],
+    },
+    visualPrompt: { type: "string" },
+    exhibitCallouts: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          xPct: { type: "number" },
+          yPct: { type: "number" },
+          label: { type: "string" },
+          detail: { type: "string" },
+          tone: { type: "string", enum: ["normal", "pathology", "pearl"] },
+        },
+        required: ["xPct", "yPct", "label"],
+      },
+    },
   },
   required: ["narrationScript", "explanationCard", "boardOps"],
 };
+
+const BILINGUAL_REWRITE_SCHEMA = {
+  type: "object",
+  properties: {
+    narrationScript: { type: "string" },
+  },
+  required: ["narrationScript"],
+};
+
+export function buildDirectorTrackForSection(params: {
+  sectionIndex: number;
+  clinicalPhase: ClinicalPhase;
+  hasThoughtWidget: boolean;
+  exhibitKind: ExhibitKindV3;
+  hasQuiz: boolean;
+}): DirectorCueKeyframe[] {
+  const { sectionIndex, clinicalPhase, hasThoughtWidget, exhibitKind, hasQuiz } = params;
+  const track: DirectorCueKeyframe[] = [
+    {
+      atFraction: 0,
+      shot: "doctor_closeup",
+      gesture: clinicalPhase === "case_hook" ? "podium_talk" : "podium_talk",
+      focusTarget: `beat-${sectionIndex}`,
+    },
+  ];
+
+  if (hasThoughtWidget) {
+    track.push({
+      atFraction: 0.16,
+      shot: "thought_idea",
+      gesture: "thinking_bubble",
+      focusTarget: `thought-${sectionIndex}`,
+    });
+  }
+
+  track.push({
+    atFraction: hasThoughtWidget ? 0.34 : 0.22,
+    shot: "board_focus",
+    gesture: "point_board",
+    focusTarget: `board-${sectionIndex}`,
+  });
+
+  if (exhibitKind !== "whiteboard") {
+    track.push({
+      atFraction: 0.64,
+      shot: "exhibit_spotlight",
+      gesture: exhibitKind === "analogy_comic" ? "climb_exhibit" : "perch_card",
+      focusTarget: `exhibit-${sectionIndex}`,
+    });
+  }
+
+  if (hasQuiz || clinicalPhase === "recall_check") {
+    track.push({
+      atFraction: 0.84,
+      shot: "checkpoint_stage",
+      gesture: "ask_student",
+      focusTarget: `quiz-${sectionIndex}`,
+    });
+  }
+
+  return track;
+}
+
+async function ensureEgyptianBilingualNarration(params: {
+  narrationScript: string;
+  language: StudyLanguage;
+  beatTitle: string;
+}): Promise<string> {
+  const { narrationScript, language, beatTitle } = params;
+  if (!needsBilingualRewrite(narrationScript, language)) {
+    return narrationScript;
+  }
+
+  try {
+    const { data } = await callStructuredJson<{ narrationScript: string }>({
+      prompt: [
+        `Rewrite the following medical lecture narration for "${beatTitle}" so it strictly obeys the Egyptian Arabic + English medical code-switching rules.`,
+        buildBilingualLanguageDirective(language),
+        `CRITICAL: Do NOT merely add an Arabic greeting. Every sentence frame, explanation, and reasoning step MUST be in natural Egyptian Arabic, keeping ONLY medical terms, drugs, labs, and anatomical names in English.`,
+        `Original draft to rewrite:\n${narrationScript}`,
+      ].join("\n\n"),
+      schema: BILINGUAL_REWRITE_SCHEMA,
+      timeoutMs: 14_000,
+      validate: (raw: unknown) => {
+        const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+        if (!obj || typeof obj.narrationScript !== "string" || !obj.narrationScript.trim()) {
+          throw new Error("Empty rewrite narration");
+        }
+        return { narrationScript: obj.narrationScript.trim().slice(0, 1800) };
+      },
+    });
+    return data.narrationScript;
+  } catch {
+    return narrationScript;
+  }
+}
 
 function sanitizeBoardOps(
   rawOps: unknown,
@@ -544,22 +701,26 @@ export async function compileLectureSection(params: {
     segments,
   } = params;
 
-  const safeVoiceId = isValidWhiteboardVoice(voiceId) ? voiceId : DEFAULT_WHITEBOARD_VOICE;
-  const context = buildCanonicalSegmentContext(segments, outlineItem.pageAnchor);
+  const safeVoiceId = resolveProfessorVoiceId(voiceId);
+  const clampedAnchor = clampPageToScope(outlineItem.pageAnchor, scope);
+  const context = buildCanonicalSegmentContext(segments, clampedAnchor, scope);
 
   const prompt = [
-    `You are a senior attending physician and master clinical educator teaching Beat ${sectionIndex + 1}: "${outlineItem.title}" (phase: ${outlineItem.clinicalPhase}, anchor page: ${outlineItem.pageAnchor}) from "${bookTitle}".`,
-    formatLanguageDirective(language),
+    `You are Dr. Ascleon, a senior attending physician and master clinical educator teaching Beat ${sectionIndex + 1}: "${outlineItem.title}" (phase: ${outlineItem.clinicalPhase}, anchor page: ${clampedAnchor}) from "${bookTitle}".`,
+    `HARD SCOPE LOCK: Teach strictly from pages ${scope.startPage}..${scope.endPage} provided below. Never invent facts from other chapters.`,
+    buildBilingualLanguageDirective(language),
     `Teaching & Output Rules:`,
     `1. Teach like a real bedside mentor — explain the "why" and "how", clinical traps, and diagnostic/management reasoning. NEVER read or paraphrase the textbook verbatim, and NEVER open with "In this section we will discuss...".`,
     sectionIndex === 0
       ? `2. This is Beat 1 (the opening hook). Open with a vivid, memorable clinical scenario or high-stakes bedside question from the source pages, then immediately anchor the core pathophysiology or diagnostic rule so the student is hooked and oriented.`
       : `2. Connect this beat smoothly to the clinical arc while staying laser-focused on the source pages.`,
-    `3. Write narrationScript (120 to 190 words) strictly for natural spoken human voice: use short rhythmic sentences, conversational transitions ("Now notice why...", "Here is the catch..."), and spell out symbols/abbreviations so TTS never sounds robotic (e.g. write "milligrams per deciliter" instead of "mg/dL", "greater than" instead of ">").`,
-    `4. Provide 2 to 4 rich boardOps for the interactive whiteboard: start with a "title" op, then include at least one visual diagram op such as "flow" (steps: [{label, sub, tone}]), "compare" (leftTitle, rightTitle, rows: [{left, right}]), "cycle" (nodes: [{label, tone}]), "timeline" (events: [{time, label}]), "data_chart", or "formula" (tex), plus "bullets" if helpful.`,
-    `5. In explanationCard, provide a crisp clinical summary, 3 to 5 high-yield bullets, and katexFormulas if any equations/thresholds apply.`,
-    `6. Include quizSpec (2 to 4 options) on recall_check beats or whenever a quick clinical checkpoint locks in the concept.`,
-    `7. Include at most 2 highYieldSuggestions strictly grounded in Gold Standards or exam-critical thresholds on these pages.`,
+    `3. Write narrationScript (120 to 190 words) strictly for natural spoken human voice: short rhythmic sentences, conversational transitions, and readable clinical units.`,
+    `4. Provide 2 to 4 rich boardOps for the interactive whiteboard: start with a "title" op, then include at least one visual diagram op ("flow", "compare", "cycle", "timeline", "data_chart", or "formula"), plus "bullets" if helpful.`,
+    `5. In explanationCard, provide a crisp clinical summary, 3 to 5 high-yield bullets, and katexFormulas if equations/thresholds apply.`,
+    `6. In thoughtWidget, provide ONE short punchy floating intuition, exam trap, or pearl (label <= 30 chars, insight <= 150 chars) that pops out as a thought bubble above Dr. Ascleon.`,
+    `7. Choose exhibitKind ("whiteboard" | "layered_illustration" | "analogy_comic" | "clinical_chart" | "pdf_figure" | "anatomy_3d") and provide a concise zero-text visualPrompt plus 2 to 4 exhibitCallouts ({xPct, yPct, label, detail, tone}) when exhibitKind !== "whiteboard" so accurate medical labels overlay cleanly on top of the visual.`,
+    `8. Include quizSpec (2 to 4 options) on recall_check beats or whenever a quick clinical checkpoint locks in the concept.`,
+    `9. Include at most 2 highYieldSuggestions strictly grounded in Gold Standards or exam-critical thresholds on these pages.`,
     `Source Material (pages ${scope.startPage}-${scope.endPage}):\n${context}`,
   ].join("\n\n");
 
@@ -567,6 +728,10 @@ export async function compileLectureSection(params: {
     narrationScript: string;
     explanationCard: { summary: string; bullets: string[]; katexFormulas?: string[] };
     boardOps: BoardOp[];
+    thoughtWidget?: ThoughtWidgetSpec;
+    exhibitKind?: ExhibitKindV3;
+    visualPrompt?: string;
+    exhibitCallouts?: LayeredExhibitCallout[];
     quizSpec?: { question: string; options: string[]; correctIndex: number; rationale: string };
     highYieldSuggestions: Array<{ pageNumber: number; quote: string; noteText: string }>;
   }>({
@@ -587,6 +752,28 @@ export async function compileLectureSection(params: {
             bullets: [outlineItem.title],
           };
 
+      const thoughtParsed = ThoughtWidgetSpecSchema.safeParse(obj.thoughtWidget);
+      const thoughtWidget = thoughtParsed.success ? thoughtParsed.data : undefined;
+
+      const validExhibitKinds = new Set<ExhibitKindV3>([
+        "whiteboard",
+        "pdf_figure",
+        "layered_illustration",
+        "analogy_comic",
+        "clinical_chart",
+        "anatomy_3d",
+      ]);
+      const exhibitKind: ExhibitKindV3 =
+        typeof obj.exhibitKind === "string" &&
+        validExhibitKinds.has(obj.exhibitKind as ExhibitKindV3)
+          ? (obj.exhibitKind as ExhibitKindV3)
+          : "whiteboard";
+
+      const visualPrompt =
+        typeof obj.visualPrompt === "string" && obj.visualPrompt.trim()
+          ? obj.visualPrompt.trim().slice(0, 600)
+          : undefined;
+
       const quizParsed = QuizCheckpointSpecSchema.safeParse(obj.quizSpec);
       const quizSpec = quizParsed.success
         ? {
@@ -604,9 +791,9 @@ export async function compileLectureSection(params: {
       const highYieldSuggestions = rawSuggestions
         .map((sRaw: unknown) => {
           const s = sRaw && typeof sRaw === "object" ? (sRaw as Record<string, unknown>) : {};
-          const clampedPage = Math.max(
-            scope.startPage,
-            Math.min(scope.endPage, Number(s.pageNumber) || outlineItem.pageAnchor)
+          const clampedPage = clampPageToScope(
+            Number(s.pageNumber) || clampedAnchor,
+            scope
           );
           const parsed = HighYieldSuggestionSchema.safeParse({
             pageNumber: clampedPage,
@@ -622,52 +809,91 @@ export async function compileLectureSection(params: {
         narrationScript: obj.narrationScript.trim().slice(0, 1800),
         explanationCard,
         boardOps: sanitizeBoardOps(obj.boardOps, outlineItem.title, explanationCard.bullets),
+        thoughtWidget,
+        exhibitKind,
+        visualPrompt,
+        exhibitCallouts: sanitizeExhibitCallouts(obj.exhibitCallouts),
         quizSpec,
         highYieldSuggestions,
       };
     },
   });
 
+  const finalNarration = await ensureEgyptianBilingualNarration({
+    narrationScript: data.narrationScript,
+    language,
+    beatTitle: outlineItem.title,
+  });
+
   let audioUrl: string | undefined;
   let audioDurationMs = Math.max(
     6000,
-    Math.round((data.narrationScript.split(/\s+/).filter(Boolean).length / 2.3) * 1000)
+    Math.round((finalNarration.split(/\s+/).filter(Boolean).length / 2.3) * 1000)
   );
   let ttsModel: string | undefined;
 
-  try {
-    const audioResult = await synthesizeLessonSectionNarration({
+  const resolvedExhibitKind = data.exhibitKind ?? "whiteboard";
+  const scopeHashFallback = `${scope.type}-${scope.startPage}-${scope.endPage}`;
+
+  const [audioOutcome, layeredExhibit] = await Promise.all([
+    synthesizeLecturerBeatAudio({
       lessonId: lessonBoardId,
       sectionIndex,
-      narration: data.narrationScript,
+      narration: finalNarration,
       language,
       voiceId: safeVoiceId,
       preferredModel,
       strictPin: Boolean(preferredModel),
-    });
-    audioUrl = audioResult.audioUrl;
-    audioDurationMs = audioResult.audioDurationMs;
-    ttsModel = audioResult.model;
-  } catch (ttsErr) {
-    console.warn(
-      `[Lecturer] TTS synthesis failed for section ${sectionIndex}; falling back to virtual cadence:`,
-      ttsErr instanceof Error ? ttsErr.message : ttsErr
-    );
+    }).catch((ttsErr) => {
+      console.warn(
+        `[Lecturer] TTS synthesis failed for section ${sectionIndex}; falling back to virtual cadence:`,
+        ttsErr instanceof Error ? ttsErr.message : ttsErr
+      );
+      return null;
+    }),
+    buildLayeredExhibitForBeat({
+      scopeHash: scopeHashFallback,
+      sectionIndex,
+      title: outlineItem.title,
+      exhibitKind: resolvedExhibitKind,
+      visualPrompt: data.visualPrompt,
+      callouts: data.exhibitCallouts || [],
+      sourceText: context,
+    }).catch((): LayeredExhibitPayload | undefined => undefined),
+  ]);
+
+  if (audioOutcome) {
+    audioUrl = audioOutcome.audioUrl;
+    audioDurationMs = audioOutcome.audioDurationMs;
+    ttsModel = audioOutcome.model;
   }
+
+  const directorTrack = buildDirectorTrackForSection({
+    sectionIndex,
+    clinicalPhase: outlineItem.clinicalPhase,
+    hasThoughtWidget: Boolean(data.thoughtWidget),
+    exhibitKind: layeredExhibit ? layeredExhibit.kind : "whiteboard",
+    hasQuiz: Boolean(data.quizSpec),
+  });
 
   const section: LectureSectionSpec = {
     sectionIndex,
     title: outlineItem.title,
     clinicalPhase: outlineItem.clinicalPhase,
-    pageAnchor: outlineItem.pageAnchor,
-    narrationScript: data.narrationScript,
+    pageAnchor: clampedAnchor,
+    narrationScript: finalNarration,
     explanationCard: data.explanationCard,
     boardOps: data.boardOps,
+    thoughtWidget: data.thoughtWidget,
+    exhibitKind: resolvedExhibitKind,
+    visualPrompt: data.visualPrompt,
+    layeredExhibit,
+    directorTrack,
     quizSpec: data.quizSpec,
     highYieldSuggestions: data.highYieldSuggestions,
     audioUrl,
     audioDurationMs,
-    cues: buildCuesFromNarration(sectionIndex, data.narrationScript, audioDurationMs),
+    cues: buildCuesFromNarration(sectionIndex, finalNarration, audioDurationMs),
     status: "ready",
   };
 
@@ -696,7 +922,7 @@ export async function compileTextDetour(params: {
 
   const prompt = [
     `A medical student interrupted the lecture during "${beatTitle}" (${beatSummary}) to ask: "${question}".`,
-    formatLanguageDirective(language),
+    buildBilingualLanguageDirective(language),
     `Give a crisp, clinically accurate answer with optional whiteboard ops (no raster images).`,
     pageText ? `Reference Page Context:\n${pageText.slice(0, 2000)}` : "",
   ]

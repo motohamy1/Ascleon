@@ -22,6 +22,12 @@ interface QuizNodeProps {
       isCorrect: boolean,
       optionText: string
     ) => void;
+    onAnswerSectionQuiz?: (payload: {
+      sectionIndex: number;
+      isCorrect: boolean;
+      selectedOption: string;
+      question: string;
+    }) => void;
   };
 }
 
@@ -59,6 +65,14 @@ export function QuizNode({ data }: QuizNodeProps) {
 
     if (data.artifact) {
       data.onSelectOption?.(data.artifact.id, idx, correct, optionText);
+    }
+    if (typeof data.sectionIndex === "number") {
+      data.onAnswerSectionQuiz?.({
+        sectionIndex: data.sectionIndex,
+        isCorrect: correct,
+        selectedOption: optionText,
+        question: quiz.question,
+      });
     }
   };
 

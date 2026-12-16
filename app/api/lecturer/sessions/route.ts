@@ -18,8 +18,7 @@ import {
 import { checkAndClaimLecturerAccess, refundCredits } from "@/lib/usage.server";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
-import { AVAILABLE_LIVE_VOICES, DEFAULT_LECTURER_VOICE } from "@/lib/voice-config";
-import { DEFAULT_WHITEBOARD_VOICE, isValidWhiteboardVoice } from "@/lib/whiteboard/voices";
+import { resolveProfessorVoiceId } from "@/lib/lecturer/bilingual-voice";
 import {
   LECTURER_LIVE_PIPELINE_VERSION,
   LectureScopeSchema,
@@ -130,14 +129,7 @@ export async function POST(req: NextRequest) {
     }
 
     const { bookId, currentPage, language, mode } = parsed.data;
-    const isValidLiveVoice = AVAILABLE_LIVE_VOICES.some((v) => v.id === parsed.data.voiceId);
-    const voiceId = isValidLiveVoice
-      ? parsed.data.voiceId!
-      : isValidWhiteboardVoice(parsed.data.voiceId)
-        ? parsed.data.voiceId!
-        : mode === "live"
-          ? DEFAULT_LECTURER_VOICE
-          : DEFAULT_WHITEBOARD_VOICE;
+    const voiceId = resolveProfessorVoiceId(parsed.data.voiceId);
 
     await connectToDatabase();
 

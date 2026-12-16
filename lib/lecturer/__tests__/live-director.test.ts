@@ -364,9 +364,10 @@ describe("Live 3D Dr. Ascleon Lecturer Architecture", () => {
     expect(declNames).toContain("present_clinical_card");
   });
 
-  it("curates calm professor voices defaulting to Charon and validates all preview IDs", () => {
+  it("curates strictly 2 professor voices (Charon & Sulafat) defaulting to Charon", () => {
     expect(DEFAULT_LECTURER_VOICE).toBe("Charon");
-    expect(LECTURER_VOICES.length).toBeGreaterThanOrEqual(6);
+    expect(LECTURER_VOICES).toHaveLength(2);
+    expect(LECTURER_VOICES.map((v) => v.id)).toEqual(["Charon", "Sulafat"]);
     for (const v of LECTURER_VOICES) {
       expect(isValidWhiteboardVoice(v.id)).toBe(true);
     }

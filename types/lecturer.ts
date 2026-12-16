@@ -102,6 +102,68 @@ export const QuizCheckpointSpecSchema = z.object({
 
 export type QuizCheckpointSpec = z.infer<typeof QuizCheckpointSpecSchema>;
 
+export type CameraShotKind =
+  | "doctor_closeup"
+  | "thought_idea"
+  | "board_focus"
+  | "exhibit_spotlight"
+  | "checkpoint_stage"
+  | "journey_overview";
+
+export type DoctorGestureKind =
+  | "podium_talk"
+  | "thinking_bubble"
+  | "point_board"
+  | "perch_card"
+  | "climb_exhibit"
+  | "ask_student"
+  | "celebrate";
+
+export type ExhibitKindV3 =
+  | "whiteboard"
+  | "pdf_figure"
+  | "layered_illustration"
+  | "analogy_comic"
+  | "clinical_chart"
+  | "anatomy_3d";
+
+export interface DirectorCueKeyframe {
+  atFraction: number;
+  shot: CameraShotKind;
+  gesture: DoctorGestureKind;
+  focusTarget?: string;
+  thoughtText?: string;
+}
+
+export const ThoughtWidgetSpecSchema = z.object({
+  label: z.string().trim().min(1).max(60),
+  insight: z.string().trim().min(1).max(240),
+  tone: z.enum(["intuition", "trap", "pearl"]).default("intuition"),
+});
+
+export type ThoughtWidgetSpec = z.infer<typeof ThoughtWidgetSpecSchema>;
+
+export const LayeredExhibitCalloutSchema = z.object({
+  id: z.string().trim().min(1).max(40),
+  xPct: z.number().min(5).max(95),
+  yPct: z.number().min(5).max(95),
+  label: z.string().trim().min(1).max(60),
+  detail: z.string().trim().max(140).optional(),
+  tone: z.enum(["normal", "pathology", "pearl"]).default("normal"),
+});
+
+export type LayeredExhibitCallout = z.infer<typeof LayeredExhibitCalloutSchema>;
+
+export interface LayeredExhibitPayload {
+  kind: ExhibitKindV3;
+  title: string;
+  caption?: string;
+  imageUrl?: string;
+  callouts: LayeredExhibitCallout[];
+  organKey?: string;
+  fallbackMode?: "board_diagram";
+}
+
 export interface LectureCue {
   segmentId: string;
   nodeId: string | null;
@@ -118,6 +180,11 @@ export interface LectureSectionSpec {
   narrationScript: string;
   explanationCard: ExplanationCardSpec;
   boardOps: BoardOp[];
+  thoughtWidget?: ThoughtWidgetSpec;
+  exhibitKind?: ExhibitKindV3;
+  visualPrompt?: string;
+  layeredExhibit?: LayeredExhibitPayload;
+  directorTrack?: DirectorCueKeyframe[];
   figureRef?: {
     pageNumber: number;
     rectPct: FigureRectPct;

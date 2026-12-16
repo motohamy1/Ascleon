@@ -248,6 +248,10 @@ export function VoiceSessionProvider({
   );
 }
 
+export function useOptionalVoiceSession(): VoiceSessionContextValue | null {
+  return useContext(VoiceSessionContext);
+}
+
 export function useVoiceSession() {
   const ctx = useContext(VoiceSessionContext);
   if (!ctx) {

@@ -24,6 +24,7 @@ import {
   LECTURER_DIRECTOR_TOOL_DECLARATIONS,
   mergeClientScopedPages,
 } from "@/lib/lecturer/live-director";
+import { resolveProfessorVoiceId } from "@/lib/lecturer/bilingual-voice";
 import { DEFAULT_LECTURER_VOICE, LIVE_VOICE_MODEL } from "@/lib/voice-config";
 import { VOICE_LIVE_TOOL_DECLARATIONS, VOICE_VAD_CONFIG } from "@/lib/voice/mentor-engine";
 import { checkRateLimit } from "@/lib/security/rate-limit";
@@ -199,7 +200,9 @@ export async function POST(
     ]);
 
     const resolvedLanguage = (parsed.data.language || session.language || "en") as StudyLanguage;
-    const resolvedVoice = parsed.data.voiceName || session.voiceId || DEFAULT_LECTURER_VOICE;
+    const resolvedVoice = resolveProfessorVoiceId(
+      parsed.data.voiceName || session.voiceId || DEFAULT_LECTURER_VOICE
+    );
     const resolvedPermissions = parsed.data.permissions ||
       session.permissions || { syncPdfPages: false, allowAiAnnotations: false };
 

@@ -5,8 +5,31 @@ import {
 } from "@/lib/ai/rag/topic-resolution";
 import type { LectureScope } from "@/types/lecturer";
 
-export const MAX_LECTURER_PAGE_SPAN = 60;
+export const MAX_LECTURER_PAGE_SPAN = 25;
 export const UNINDEXED_FALLBACK_SPAN = 12;
+
+export function clampPageToScope(page: number, scope: Pick<LectureScope, "startPage" | "endPage">): number {
+  const min = Math.min(scope.startPage, scope.endPage);
+  const max = Math.max(scope.startPage, scope.endPage);
+  const num = Number.isFinite(page) ? Math.round(page) : min;
+  return Math.max(min, Math.min(max, num));
+}
+
+export function isPageWithinScope(page: number, scope: Pick<LectureScope, "startPage" | "endPage">): boolean {
+  if (!Number.isFinite(page)) return false;
+  const min = Math.min(scope.startPage, scope.endPage);
+  const max = Math.max(scope.startPage, scope.endPage);
+  return page >= min && page <= max;
+}
+
+export function computeAdaptiveBeatCount(pageSpan: number): number {
+  const span = Math.max(1, Math.round(pageSpan || 1));
+  if (span === 1) return 3;
+  if (span <= 3) return 4;
+  if (span <= 6) return 5;
+  if (span <= 12) return 7;
+  return Math.min(10, Math.ceil(span / 2) + 2);
+}
 
 export function buildLecturerTopicCandidates(params: {
   blueprint?: { topicMap?: { topics?: unknown }; chapterMap?: unknown } | null;

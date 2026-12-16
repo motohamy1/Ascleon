@@ -12,7 +12,7 @@ import {
 
 const {
   mockCallStructuredJson,
-  mockSynthesizeLessonSectionNarration,
+  mockSynthesizeLecturerBeatAudio,
   mockAuth,
   mockConnectToDatabase,
   mockFindSessionById,
@@ -20,7 +20,7 @@ const {
   mockGetLecturerAccess,
 } = vi.hoisted(() => ({
   mockCallStructuredJson: vi.fn(),
-  mockSynthesizeLessonSectionNarration: vi.fn(),
+  mockSynthesizeLecturerBeatAudio: vi.fn(),
   mockAuth: vi.fn(),
   mockConnectToDatabase: vi.fn().mockResolvedValue(undefined),
   mockFindSessionById: vi.fn(),
@@ -30,11 +30,18 @@ const {
 
 vi.mock("@/lib/whiteboard/ai-client", () => ({
   callStructuredJson: mockCallStructuredJson,
+  callGeminiTtsAudioWithMeta: vi.fn(),
 }));
 
-vi.mock("@/lib/whiteboard/voice", () => ({
-  synthesizeLessonSectionNarration: mockSynthesizeLessonSectionNarration,
-}));
+vi.mock("@/lib/lecturer/bilingual-voice", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/lecturer/bilingual-voice")>(
+    "@/lib/lecturer/bilingual-voice"
+  );
+  return {
+    ...actual,
+    synthesizeLecturerBeatAudio: mockSynthesizeLecturerBeatAudio,
+  };
+});
 
 vi.mock("@/lib/ai/rag/book-rag-retriever", () => ({
   retrieveFromBookRAG: vi.fn().mockResolvedValue({ combinedContext: "" }),
@@ -144,7 +151,7 @@ describe("Phase 2: Scope Resolution, Compiler & Detour Routes", () => {
       return { data: validate(raw), model: "gemini-4-hydrogen" };
     });
 
-    mockSynthesizeLessonSectionNarration.mockRejectedValue(new Error("TTS rate limit"));
+    mockSynthesizeLecturerBeatAudio.mockRejectedValue(new Error("TTS rate limit"));
 
     const result = await compileLectureSection({
       lessonBoardId: "board_1",
@@ -195,7 +202,7 @@ describe("Phase 2: Scope Resolution, Compiler & Detour Routes", () => {
     expect(res429.status).toBe(429);
   });
 
-  it("allows up to 60-page lecture ranges without clamping at 25", () => {
+  it("clamps lecture ranges to MAX_LECTURER_PAGE_SPAN (25) to prevent topic drift", () => {
     const scope = resolveLectureScope({
       book: { title: "Long Lecture Deck", totalPages: 80 },
       currentPage: 1,
@@ -208,7 +215,7 @@ describe("Phase 2: Scope Resolution, Compiler & Detour Routes", () => {
       },
     });
     expect(scope.startPage).toBe(1);
-    expect(scope.endPage).toBe(45);
+    expect(scope.endPage).toBe(25);
   });
 
   it("deduplicates overlapping blueprint topics and falls back to segment headings", () => {

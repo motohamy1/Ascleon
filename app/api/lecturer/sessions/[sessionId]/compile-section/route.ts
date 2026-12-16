@@ -7,6 +7,7 @@ import BookSegment from "@/database/models/book-segment.model";
 import LessonBoard from "@/database/models/lesson-board.model";
 import LectureSession from "@/database/models/lecture-session.model";
 import { compileLectureSection } from "@/lib/lecturer/compiler";
+import { resolveProfessorVoiceId } from "@/lib/lecturer/bilingual-voice";
 import { getLecturerAccess } from "@/lib/lecturer/feature-gate";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
@@ -112,7 +113,7 @@ export async function POST(
       bookTitle: book?.title || board.bookTitle || "Study Source",
       scope: session.scope,
       language: session.language,
-      voiceId: session.voiceId,
+      voiceId: resolveProfessorVoiceId(session.voiceId),
       preferredModel: session.pinnedTtsModel,
       segments,
     });

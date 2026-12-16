@@ -9,6 +9,7 @@ import {
   isSegmentDone,
   moodEnergy,
   nearestPerch,
+  planEdgeTour,
   planLeap,
   pointAnchor,
   sampleSegment,
@@ -18,7 +19,7 @@ import {
   type RoamSegment,
 } from "@/lib/lecturer/doctor-roamer";
 import type { LiveVoiceStatus } from "@/hooks/useLiveVoice";
-import type { DoctorMood, LecturerStageMode } from "@/types/lecturer";
+import type { DoctorGestureKind, DoctorMood, LecturerStageMode } from "@/types/lecturer";
 
 const MODEL_URL = "/models/dr-ascleon.glb";
 const MODEL_HEIGHT = 0.98;
@@ -32,6 +33,8 @@ interface DoctorRoamerProps {
   status: LiveVoiceStatus;
   isPaused: boolean;
   targetNodeId: string | null;
+  gesture?: DoctorGestureKind;
+  pointerFraction?: number;
   getAudioLevels: () => { inputRms: number; outputRms: number };
 }
 
@@ -74,15 +77,39 @@ export function DoctorRoamer({
   status,
   isPaused,
   targetNodeId,
+  gesture = "podium_talk",
+  pointerFraction = 0,
   getAudioLevels,
 }: DoctorRoamerProps) {
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const hitRef = useRef<HTMLDivElement | null>(null);
-  const liveRef = useRef({ mode, mood, status, isPaused, targetNodeId, getAudioLevels });
+  const beamSvgRef = useRef<SVGSVGElement | null>(null);
+  const beamLineRef = useRef<SVGLineElement | null>(null);
+  const beamOriginRef = useRef<SVGCircleElement | null>(null);
+  const beamDotRef = useRef<SVGCircleElement | null>(null);
+  const liveRef = useRef({
+    mode,
+    mood,
+    status,
+    isPaused,
+    targetNodeId,
+    gesture,
+    pointerFraction,
+    getAudioLevels,
+  });
 
   useEffect(() => {
-    liveRef.current = { mode, mood, status, isPaused, targetNodeId, getAudioLevels };
-  }, [mode, mood, status, isPaused, targetNodeId, getAudioLevels]);
+    liveRef.current = {
+      mode,
+      mood,
+      status,
+      isPaused,
+      targetNodeId,
+      gesture,
+      pointerFraction,
+      getAudioLevels,
+    };
+  }, [mode, mood, status, isPaused, targetNodeId, gesture, pointerFraction, getAudioLevels]);
 
   useEffect(() => {
     const overlay = overlayRef.current;
@@ -379,6 +406,19 @@ export function DoctorRoamer({
 
       if (!s.held) {
         planTarget(now);
+        if (
+          !reduceMotion &&
+          live.gesture === "climb_exhibit" &&
+          live.mode !== "doctor_focus" &&
+          s.queue.length === 0 &&
+          s.restNodeSelector &&
+          s.catchSelector === null &&
+          s.wantKey &&
+          s.wantKey !== (s as RoamState & { lastClimbKey?: string }).lastClimbKey
+        ) {
+          (s as RoamState & { lastClimbKey?: string }).lastClimbKey = s.wantKey;
+          s.queue = planEdgeTour(s.restNodeSelector, 1, now, s.restU);
+        }
       }
 
       let pose: RoamPose | null = null;
@@ -469,6 +509,48 @@ export function DoctorRoamer({
       hit.style.height = `${s.size}px`;
       hit.style.transform = `translate(${px - s.size * 0.275}px, ${pose.y - s.size}px)`;
 
+      const beamSvg = beamSvgRef.current;
+      const beamLine = beamLineRef.current;
+      const beamOrigin = beamOriginRef.current;
+      const beamDot = beamDotRef.current;
+      if (beamSvg && beamLine && beamOrigin && beamDot) {
+        const showPointer =
+          live.status === "speaking" &&
+          !live.isPaused &&
+          live.mode !== "doctor_focus" &&
+          Boolean(live.targetNodeId) &&
+          (live.gesture === "point_board" ||
+            live.gesture === "perch_card" ||
+            live.gesture === "climb_exhibit");
+
+        const targetSelector = live.targetNodeId
+          ? `${NODE_SELECTOR}[data-id="${live.targetNodeId.replace(/"/g, '\\"')}"]`
+          : "";
+        const targetRect = showPointer && targetSelector ? rectOf(targetSelector) : null;
+
+        if (showPointer && targetRect) {
+          const frac = Math.max(0, Math.min(1, live.pointerFraction));
+          const sweepU = 0.22 + 0.56 * Math.sin(frac * Math.PI);
+          const sweepV = 0.26 + 0.48 * frac;
+          const originX = px;
+          const originY = pose.y - s.size * 0.52;
+          const tx = targetRect.left + targetRect.width * sweepU;
+          const ty = targetRect.top + targetRect.height * sweepV;
+
+          beamLine.setAttribute("x1", originX.toFixed(1));
+          beamLine.setAttribute("y1", originY.toFixed(1));
+          beamLine.setAttribute("x2", tx.toFixed(1));
+          beamLine.setAttribute("y2", ty.toFixed(1));
+          beamOrigin.setAttribute("cx", originX.toFixed(1));
+          beamOrigin.setAttribute("cy", originY.toFixed(1));
+          beamDot.setAttribute("cx", tx.toFixed(1));
+          beamDot.setAttribute("cy", ty.toFixed(1));
+          beamSvg.style.opacity = "1";
+        } else {
+          beamSvg.style.opacity = "0";
+        }
+      }
+
       renderer.render(scene, camera);
     };
     rafId = window.requestAnimationFrame(animate);
@@ -495,6 +577,28 @@ export function DoctorRoamer({
 
   return (
     <div ref={overlayRef} className="pointer-events-none absolute inset-0 z-[25] overflow-hidden" aria-hidden>
+      <svg
+        ref={beamSvgRef}
+        className="pointer-events-none absolute inset-0 h-full w-full transition-opacity duration-200"
+        style={{ opacity: 0 }}
+      >
+        <line
+          ref={beamLineRef}
+          stroke="#F97316"
+          strokeWidth="2.2"
+          strokeDasharray="6 4"
+          strokeOpacity="0.72"
+        />
+        <circle ref={beamOriginRef} r="4" fill="#F97316" fillOpacity="0.85" />
+        <circle
+          ref={beamDotRef}
+          r="6"
+          fill="#F97316"
+          fillOpacity="0.9"
+          stroke="#FFFFFF"
+          strokeWidth="2"
+        />
+      </svg>
       <div
         ref={hitRef}
         className="pointer-events-auto absolute left-0 top-0 touch-none"
