@@ -41,6 +41,12 @@ export function isOriginAllowed(origin: string | null): boolean {
   if (!origin) return true;
   const normalized = normalizeOrigin(origin);
   if (!normalized) return false;
+  if (
+    process.env.NODE_ENV !== "production" &&
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalized)
+  ) {
+    return true;
+  }
   return getAllowedOrigins().has(normalized);
 }
 

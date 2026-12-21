@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
-import { useReactFlow } from "@xyflow/react";
+import { useNodesInitialized, useReactFlow } from "@xyflow/react";
 import { Video } from "lucide-react";
 import { computeCameraTargetForShot } from "@/lib/lecturer/spatial-stage";
 import type { CameraShotKind } from "@/types/lecturer";
@@ -30,13 +30,19 @@ export function VirtualCameraRig({
   onResumeFollow,
 }: VirtualCameraRigProps) {
   const { setCenter } = useReactFlow();
+  const nodesInitialized = useNodesInitialized();
   const lastCameraKeyRef = useRef<string>("");
+  const hasCenteredOnceRef = useRef<boolean>(false);
 
   const effectiveShot: CameraShotKind = isOverview ? "journey_overview" : shot;
 
   useEffect(() => {
     if (isFreeRoam) {
       lastCameraKeyRef.current = "";
+      return;
+    }
+
+    if (!nodesInitialized || totalBeats <= 0) {
       return;
     }
 
@@ -53,11 +59,30 @@ export function VirtualCameraRig({
       hasExhibit,
     });
 
-    void setCenter(target.x, target.y, {
-      zoom: target.zoom,
-      duration: 750,
+    const isInitialMove = !hasCenteredOnceRef.current;
+    hasCenteredOnceRef.current = true;
+
+    const rafId = window.requestAnimationFrame(() => {
+      void setCenter(target.x, target.y, {
+        zoom: target.zoom,
+        duration: isInitialMove ? 0 : 750,
+      });
     });
-  }, [effectiveShot, sectionIndex, totalBeats, hasThought, hasQuiz, hasExhibit, isFreeRoam, setCenter]);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [
+    effectiveShot,
+    sectionIndex,
+    totalBeats,
+    hasThought,
+    hasQuiz,
+    hasExhibit,
+    isFreeRoam,
+    nodesInitialized,
+    setCenter,
+  ]);
 
   if (!isFreeRoam) return null;
 

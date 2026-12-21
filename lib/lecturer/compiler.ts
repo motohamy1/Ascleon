@@ -8,6 +8,7 @@ import {
   needsBilingualRewrite,
   resolveProfessorVoiceId,
   synthesizeLecturerBeatAudio,
+  synthesizeLecturerCueAudioSequence,
 } from "./bilingual-voice";
 import {
   buildLayeredExhibitForBeat,
@@ -20,13 +21,17 @@ import {
 } from "./scope";
 import {
   ClinicalPhaseSchema,
+  DoctorGestureKindSchema,
   ExplanationCardSpecSchema,
   HighYieldSuggestionSchema,
+  LecturerCueStageModeSchema,
   QuizCheckpointSpecSchema,
+  SocraticCheckInSpecSchema,
   ThoughtWidgetSpecSchema,
   type ClinicalPhase,
   type DetourNodeRecord,
   type DirectorCueKeyframe,
+  type DoctorGestureKind,
   type ExhibitKindV3,
   type LayeredExhibitCallout,
   type LayeredExhibitPayload,
@@ -34,6 +39,9 @@ import {
   type LectureOutlineItem,
   type LectureScope,
   type LectureSectionSpec,
+  type LecturerCueStageMode,
+  type SocraticCheckInSpec,
+  type TeachingCue,
   type ThoughtWidgetSpec,
 } from "@/types/lecturer";
 
@@ -48,7 +56,7 @@ export {
   resolveLectureScope,
 } from "./scope";
 
-export const LECTURER_PIPELINE_VERSION = 3;
+export const LECTURER_PIPELINE_VERSION = 4;
 export const MAX_DETOURS_PER_SESSION = 10;
 export const MAX_HIGH_YIELD_PER_SECTION = 2;
 
@@ -498,8 +506,52 @@ const SECTION_JSON_SCHEMA = {
         required: ["xPct", "yPct", "label"],
       },
     },
+    teachingCues: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          spokenText: { type: "string" },
+          stageMode: { type: "string", enum: ["direct_talk", "board_mode"] },
+          gesture: {
+            type: "string",
+            enum: [
+              "podium_talk",
+              "thinking_bubble",
+              "point_board",
+              "perch_card",
+              "climb_exhibit",
+              "ask_student",
+              "celebrate",
+            ],
+          },
+          focusTarget: { type: "string" },
+          thoughtBubble: {
+            type: "object",
+            properties: {
+              label: { type: "string" },
+              insight: { type: "string" },
+              tone: { type: "string", enum: ["intuition", "trap", "pearl"] },
+            },
+            required: ["label", "insight", "tone"],
+          },
+          revealOpIndices: { type: "array", items: { type: "integer" } },
+          socraticCheckIn: {
+            type: "object",
+            properties: {
+              prompt: { type: "string" },
+              options: { type: "array", items: { type: "string" } },
+              expectedInsight: { type: "string" },
+            },
+            required: ["prompt"],
+          },
+        },
+        required: ["spokenText", "stageMode", "gesture"],
+      },
+    },
   },
-  required: ["narrationScript", "explanationCard", "boardOps"],
+  required: ["narrationScript", "explanationCard", "boardOps", "teachingCues"],
 };
 
 const BILINGUAL_REWRITE_SCHEMA = {
@@ -678,6 +730,176 @@ function sanitizeBoardOps(
   return valid.slice(0, 6);
 }
 
+interface RawTeachingCueDraft {
+  id: string;
+  spokenText: string;
+  stageMode: LecturerCueStageMode;
+  gesture: DoctorGestureKind;
+  focusTarget?: string;
+  thoughtBubble?: ThoughtWidgetSpec;
+  revealOpIndices?: number[];
+  socraticCheckIn?: SocraticCheckInSpec;
+}
+
+function sanitizeTeachingCues(params: {
+  rawCues: unknown;
+  sectionIndex: number;
+  boardOpsCount: number;
+  fallbackNarration: string;
+  fallbackThought?: ThoughtWidgetSpec;
+  hasExhibit: boolean;
+  hasQuiz: boolean;
+}): RawTeachingCueDraft[] {
+  const {
+    rawCues,
+    sectionIndex,
+    boardOpsCount,
+    fallbackNarration,
+    fallbackThought,
+    hasExhibit,
+    hasQuiz,
+  } = params;
+
+  const cleaned: RawTeachingCueDraft[] = [];
+  if (Array.isArray(rawCues)) {
+    for (let i = 0; i < Math.min(rawCues.length, 10); i++) {
+      const rec =
+        rawCues[i] && typeof rawCues[i] === "object"
+          ? (rawCues[i] as Record<string, unknown>)
+          : null;
+      if (!rec) continue;
+      const spokenText =
+        typeof rec.spokenText === "string" ? rec.spokenText.trim().slice(0, 1200) : "";
+      if (!spokenText) continue;
+
+      const stageParsed = LecturerCueStageModeSchema.safeParse(rec.stageMode);
+      const stageMode: LecturerCueStageMode = stageParsed.success
+        ? stageParsed.data
+        : "board_mode";
+
+      const gestureParsed = DoctorGestureKindSchema.safeParse(rec.gesture);
+      const gesture: DoctorGestureKind = gestureParsed.success
+        ? gestureParsed.data
+        : stageMode === "direct_talk"
+          ? "podium_talk"
+          : "point_board";
+
+      const thoughtParsed = ThoughtWidgetSpecSchema.safeParse(rec.thoughtBubble);
+      const socraticParsed = SocraticCheckInSpecSchema.safeParse(rec.socraticCheckIn);
+
+      const revealOpIndices = Array.isArray(rec.revealOpIndices)
+        ? rec.revealOpIndices
+            .map((n) => Number(n))
+            .filter((n) => Number.isInteger(n) && n >= 0 && n < Math.max(1, boardOpsCount))
+        : undefined;
+
+      const focusTarget =
+        typeof rec.focusTarget === "string" && rec.focusTarget.trim()
+          ? rec.focusTarget.trim().slice(0, 80)
+          : stageMode === "direct_talk"
+            ? `beat-${sectionIndex}`
+            : `board-${sectionIndex}`;
+
+      cleaned.push({
+        id:
+          typeof rec.id === "string" && rec.id.trim()
+            ? rec.id.trim().slice(0, 64)
+            : `cue-${sectionIndex}-${cleaned.length}`,
+        spokenText,
+        stageMode,
+        gesture,
+        focusTarget,
+        thoughtBubble: thoughtParsed.success ? thoughtParsed.data : undefined,
+        revealOpIndices: revealOpIndices?.length ? revealOpIndices : undefined,
+        socraticCheckIn: socraticParsed.success ? socraticParsed.data : undefined,
+      });
+    }
+  }
+
+  if (cleaned.length > 0) return cleaned;
+
+  // Fallback synthesis if an older model omits teachingCues
+  const sentences = fallbackNarration
+    .split(/(?<=[.!?؟])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sentences.length <= 1) {
+    return [
+      {
+        id: `cue-${sectionIndex}-0`,
+        spokenText: fallbackNarration.trim() || `Let's unpack this concept.`,
+        stageMode: "direct_talk",
+        gesture: fallbackThought ? "thinking_bubble" : "podium_talk",
+        focusTarget: `beat-${sectionIndex}`,
+        thoughtBubble: fallbackThought,
+      },
+    ];
+  }
+
+  const opening = sentences[0];
+  const mid = sentences.slice(1, Math.max(2, sentences.length - 1)).join(" ");
+  const closing = sentences.length > 2 ? sentences[sentences.length - 1] : "";
+
+  const result: RawTeachingCueDraft[] = [
+    {
+      id: `cue-${sectionIndex}-0`,
+      spokenText: opening,
+      stageMode: "direct_talk",
+      gesture: fallbackThought ? "thinking_bubble" : "podium_talk",
+      focusTarget: `beat-${sectionIndex}`,
+      thoughtBubble: fallbackThought,
+    },
+    {
+      id: `cue-${sectionIndex}-1`,
+      spokenText: mid,
+      stageMode: "board_mode",
+      gesture: "point_board",
+      focusTarget: `board-${sectionIndex}`,
+      revealOpIndices: Array.from({ length: boardOpsCount }, (_, idx) => idx),
+    },
+  ];
+  if (closing) {
+    result.push({
+      id: `cue-${sectionIndex}-2`,
+      spokenText: closing,
+      stageMode: hasExhibit || hasQuiz ? "board_mode" : "direct_talk",
+      gesture: hasQuiz ? "ask_student" : hasExhibit ? "perch_card" : "podium_talk",
+      focusTarget: hasQuiz
+        ? `quiz-${sectionIndex}`
+        : hasExhibit
+          ? `exhibit-${sectionIndex}`
+          : `beat-${sectionIndex}`,
+    });
+  }
+  return result;
+}
+
+function buildDirectorTrackFromTeachingCues(params: {
+  teachingCues: TeachingCue[];
+  totalDurationMs: number;
+  sectionIndex: number;
+}): DirectorCueKeyframe[] {
+  const { teachingCues, totalDurationMs, sectionIndex } = params;
+  const safeTotal = Math.max(1000, totalDurationMs);
+  return teachingCues.map((cue) => ({
+    atFraction: Math.max(0, Math.min(0.99, cue.startMs / safeTotal)),
+    shot: cue.socraticCheckIn
+      ? "checkpoint_stage"
+      : cue.stageMode === "direct_talk"
+        ? cue.thoughtBubble
+          ? "thought_idea"
+          : "doctor_closeup"
+        : cue.focusTarget?.startsWith("exhibit-")
+          ? "exhibit_spotlight"
+          : cue.focusTarget?.startsWith("quiz-")
+            ? "checkpoint_stage"
+            : "board_focus",
+    gesture: cue.gesture,
+    focusTarget: cue.focusTarget || `board-${sectionIndex}`,
+    thoughtText: cue.thoughtBubble?.insight,
+  }));
+}
+
 export async function compileLectureSection(params: {
   lessonBoardId: string;
   sectionIndex: number;
@@ -706,21 +928,30 @@ export async function compileLectureSection(params: {
   const context = buildCanonicalSegmentContext(segments, clampedAnchor, scope);
 
   const prompt = [
-    `You are Dr. Ascleon, a senior attending physician and master clinical educator teaching Beat ${sectionIndex + 1}: "${outlineItem.title}" (phase: ${outlineItem.clinicalPhase}, anchor page: ${clampedAnchor}) from "${bookTitle}".`,
+    `You are Dr. Ascleon, a master attending physician and beloved medical school professor teaching Beat ${sectionIndex + 1}: "${outlineItem.title}" (phase: ${outlineItem.clinicalPhase}, anchor page: ${clampedAnchor}) from "${bookTitle}".`,
     `HARD SCOPE LOCK: Teach strictly from pages ${scope.startPage}..${scope.endPage} provided below. Never invent facts from other chapters.`,
     buildBilingualLanguageDirective(language),
-    `Teaching & Output Rules:`,
-    `1. Teach like a real bedside mentor — explain the "why" and "how", clinical traps, and diagnostic/management reasoning. NEVER read or paraphrase the textbook verbatim, and NEVER open with "In this section we will discuss...".`,
+    `CONCEPT MASTERY STANDARD (NO WORD CAP — DEPTH OVER SUMMARIZATION):`,
+    `- NEVER read, republish, or paraphrase the textbook page! NEVER open with "In this section we will discuss...".`,
+    `- Let the complexity of the concept dictate how long you speak and how many teachingCues you emit (typically 4 to 8 cohesive cues). Take the time a real professor takes so the student reaches genuine understanding.`,
+    `- Across your cues, weave together: (1) vivid clinical intuition & why this matters at the bedside, (2) step-by-step causal "how" and "why" pathophysiology/mechanism, (3) a memorable real-world analogy or patient vignette when abstract, and (4) the exact diagnostic/management/exam traps students fall into.`,
     sectionIndex === 0
-      ? `2. This is Beat 1 (the opening hook). Open with a vivid, memorable clinical scenario or high-stakes bedside question from the source pages, then immediately anchor the core pathophysiology or diagnostic rule so the student is hooked and oriented.`
-      : `2. Connect this beat smoothly to the clinical arc while staying laser-focused on the source pages.`,
-    `3. Write narrationScript (120 to 190 words) strictly for natural spoken human voice: short rhythmic sentences, conversational transitions, and readable clinical units.`,
-    `4. Provide 2 to 4 rich boardOps for the interactive whiteboard: start with a "title" op, then include at least one visual diagram op ("flow", "compare", "cycle", "timeline", "data_chart", or "formula"), plus "bullets" if helpful.`,
-    `5. In explanationCard, provide a crisp clinical summary, 3 to 5 high-yield bullets, and katexFormulas if equations/thresholds apply.`,
-    `6. In thoughtWidget, provide ONE short punchy floating intuition, exam trap, or pearl (label <= 30 chars, insight <= 150 chars) that pops out as a thought bubble above Dr. Ascleon.`,
-    `7. Choose exhibitKind ("whiteboard" | "layered_illustration" | "analogy_comic" | "clinical_chart" | "pdf_figure" | "anatomy_3d") and provide a concise zero-text visualPrompt plus 2 to 4 exhibitCallouts ({xPct, yPct, label, detail, tone}) when exhibitKind !== "whiteboard" so accurate medical labels overlay cleanly on top of the visual.`,
-    `8. Include quizSpec (2 to 4 options) on recall_check beats or whenever a quick clinical checkpoint locks in the concept.`,
-    `9. Include at most 2 highYieldSuggestions strictly grounded in Gold Standards or exam-critical thresholds on these pages.`,
+      ? `- Because this is Beat 1 (opening hook), open cue 0 in "direct_talk" mode with a vivid bedside story or high-stakes clinical question straight from these pages before revealing the board.`
+      : `- Bridge smoothly from the previous concept as a real professor speaking face-to-face before turning to the board.`,
+    `DYNAMIC STAGE CHOREOGRAPHY (teachingCues):`,
+    `- Break your explanation into ordered atomic teachingCues. Each cue pairs ONE spoken thought (spokenText) with the exact stage mode the professor naturally chooses:`,
+    `  * "direct_talk": Use when speaking face-to-face with the student (hooks, analogies, mental models, warnings/traps, Socratic check-ins). Add a concise "thoughtBubble" ({label, insight, tone}) on the key mental-model or trap cues so it floats on the right panel while the whiteboard stays cleanly hidden.`,
+    `  * "board_mode": Use when actively walking through specific whiteboard diagrams/formulas/bullets or exhibits. Set "revealOpIndices" to the 0-based indices of boardOps that correspond to what you are explaining RIGHT THEN so the board reveals in lockstep with your voice!`,
+    `- Include a "socraticCheckIn" ({prompt, options?, expectedInsight?}) on 1 high-yield turning-point cue when the phase is clinical_pearl, management, or recall_check so Dr. Ascleon can pause in "direct_talk" mode and ask the student to think before continuing.`,
+    `- Set "focusTarget" to "board-${sectionIndex}", "exhibit-${sectionIndex}", "quiz-${sectionIndex}", or "beat-${sectionIndex}".`,
+    `- Also populate "narrationScript" with the full concatenation of all cue spokenTexts.`,
+    `SUPPORTING OUTPUTS:`,
+    `- Provide 2 to 5 rich boardOps (start with a "title" op, then include visual ops like "flow", "compare", "cycle", "timeline", "data_chart", or "formula", plus "bullets").`,
+    `- In explanationCard, provide a crisp clinical summary, 3 to 5 high-yield bullets, and katexFormulas if equations/thresholds apply.`,
+    `- In thoughtWidget, provide the single strongest intuition/trap/pearl from this beat.`,
+    `- Choose exhibitKind ("whiteboard" | "layered_illustration" | "analogy_comic" | "clinical_chart" | "pdf_figure" | "anatomy_3d") and provide a zero-text visualPrompt plus 2 to 4 exhibitCallouts when exhibitKind !== "whiteboard".`,
+    `- Include quizSpec (2 to 4 options) on recall_check beats.`,
+    `- Include at most 2 highYieldSuggestions strictly grounded in Gold Standards on these pages.`,
     `Source Material (pages ${scope.startPage}-${scope.endPage}):\n${context}`,
   ].join("\n\n");
 
@@ -732,12 +963,13 @@ export async function compileLectureSection(params: {
     exhibitKind?: ExhibitKindV3;
     visualPrompt?: string;
     exhibitCallouts?: LayeredExhibitCallout[];
+    teachingCues: RawTeachingCueDraft[];
     quizSpec?: { question: string; options: string[]; correctIndex: number; rationale: string };
     highYieldSuggestions: Array<{ pageNumber: number; quote: string; noteText: string }>;
   }>({
     prompt,
     schema: SECTION_JSON_SCHEMA,
-    timeoutMs: 25_000,
+    timeoutMs: 36_000,
     validate: (raw: unknown) => {
       const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
       if (!obj || typeof obj.narrationScript !== "string") {
@@ -785,6 +1017,17 @@ export async function compileLectureSection(params: {
           }
         : undefined;
 
+      const boardOps = sanitizeBoardOps(obj.boardOps, outlineItem.title, explanationCard.bullets);
+      const rawTeachingCues = sanitizeTeachingCues({
+        rawCues: obj.teachingCues,
+        sectionIndex,
+        boardOpsCount: boardOps.length,
+        fallbackNarration: obj.narrationScript.trim(),
+        fallbackThought: thoughtWidget,
+        hasExhibit: exhibitKind !== "whiteboard",
+        hasQuiz: Boolean(quizSpec),
+      });
+
       const rawSuggestions = Array.isArray(obj.highYieldSuggestions)
         ? obj.highYieldSuggestions
         : [];
@@ -805,51 +1048,69 @@ export async function compileLectureSection(params: {
         .filter((x): x is NonNullable<typeof x> => x !== null)
         .slice(0, MAX_HIGH_YIELD_PER_SECTION);
 
+      const joinedNarration = rawTeachingCues.map((c) => c.spokenText).join(" ").trim();
       return {
-        narrationScript: obj.narrationScript.trim().slice(0, 1800),
+        narrationScript: (joinedNarration || obj.narrationScript.trim()).slice(0, 6000),
         explanationCard,
-        boardOps: sanitizeBoardOps(obj.boardOps, outlineItem.title, explanationCard.bullets),
+        boardOps,
         thoughtWidget,
         exhibitKind,
         visualPrompt,
         exhibitCallouts: sanitizeExhibitCallouts(obj.exhibitCallouts),
+        teachingCues: rawTeachingCues,
         quizSpec,
         highYieldSuggestions,
       };
     },
   });
 
-  const finalNarration = await ensureEgyptianBilingualNarration({
-    narrationScript: data.narrationScript,
-    language,
-    beatTitle: outlineItem.title,
-  });
-
-  let audioUrl: string | undefined;
-  let audioDurationMs = Math.max(
-    6000,
-    Math.round((finalNarration.split(/\s+/).filter(Boolean).length / 2.3) * 1000)
+  // Bilingual gate per cue (rewrites only cues that drifted into English)
+  const rewrittenCues = await Promise.all(
+    data.teachingCues.map(async (cue) => {
+      if (!needsBilingualRewrite(cue.spokenText, language)) return cue;
+      const rewrittenText = await ensureEgyptianBilingualNarration({
+        narrationScript: cue.spokenText,
+        language,
+        beatTitle: outlineItem.title,
+      });
+      return { ...cue, spokenText: rewrittenText };
+    })
   );
-  let ttsModel: string | undefined;
+  const finalNarration = rewrittenCues.map((c) => c.spokenText).join(" ").trim();
 
   const resolvedExhibitKind = data.exhibitKind ?? "whiteboard";
   const scopeHashFallback = `${scope.type}-${scope.startPage}-${scope.endPage}`;
 
   const [audioOutcome, layeredExhibit] = await Promise.all([
-    synthesizeLecturerBeatAudio({
+    synthesizeLecturerCueAudioSequence({
       lessonId: lessonBoardId,
       sectionIndex,
-      narration: finalNarration,
+      cueTexts: rewrittenCues.map((c) => c.spokenText),
       language,
       voiceId: safeVoiceId,
       preferredModel,
-      strictPin: Boolean(preferredModel),
-    }).catch((ttsErr) => {
+    }).catch(async (seqErr) => {
       console.warn(
-        `[Lecturer] TTS synthesis failed for section ${sectionIndex}; falling back to virtual cadence:`,
-        ttsErr instanceof Error ? ttsErr.message : ttsErr
+        `[Lecturer] Cue-segmented TTS failed for section ${sectionIndex}; trying single-pass fallback:`,
+        seqErr instanceof Error ? seqErr.message : seqErr
       );
-      return null;
+      return synthesizeLecturerBeatAudio({
+        lessonId: lessonBoardId,
+        sectionIndex,
+        narration: finalNarration,
+        language,
+        voiceId: safeVoiceId,
+        preferredModel,
+        strictPin: false,
+      })
+        .then((single) => ({ ...single, cueTimings: null as null }))
+        .catch((singleErr) => {
+          console.warn(
+            `[Lecturer] Single-pass TTS fallback also failed for section ${sectionIndex}:`,
+            singleErr instanceof Error ? singleErr.message : singleErr
+          );
+          return null;
+        });
     }),
     buildLayeredExhibitForBeat({
       scopeHash: scopeHashFallback,
@@ -862,18 +1123,59 @@ export async function compileLectureSection(params: {
     }).catch((): LayeredExhibitPayload | undefined => undefined),
   ]);
 
-  if (audioOutcome) {
+  let audioUrl: string | undefined;
+  let ttsModel: string | undefined;
+  let audioDurationMs = 0;
+
+  const estimatedCueDurations = rewrittenCues.map((c) =>
+    Math.max(2500, Math.round((c.spokenText.split(/\s+/).filter(Boolean).length / 2.2) * 1000))
+  );
+  const estimatedTotalMs = estimatedCueDurations.reduce((a, b) => a + b, 0);
+
+  let measuredTeachingCues: TeachingCue[];
+  if (audioOutcome && Array.isArray(audioOutcome.cueTimings) && audioOutcome.cueTimings.length === rewrittenCues.length) {
     audioUrl = audioOutcome.audioUrl;
     audioDurationMs = audioOutcome.audioDurationMs;
     ttsModel = audioOutcome.model;
+    measuredTeachingCues = rewrittenCues.map((cue, idx) => ({
+      ...cue,
+      startMs: audioOutcome.cueTimings![idx].startMs,
+      endMs: audioOutcome.cueTimings![idx].endMs,
+    }));
+  } else {
+    if (audioOutcome) {
+      audioUrl = audioOutcome.audioUrl;
+      audioDurationMs = audioOutcome.audioDurationMs;
+      ttsModel = audioOutcome.model;
+    } else {
+      audioDurationMs = Math.max(6000, estimatedTotalMs);
+    }
+    const scale = estimatedTotalMs > 0 ? audioDurationMs / estimatedTotalMs : 1;
+    let cursorMs = 0;
+    measuredTeachingCues = rewrittenCues.map((cue, idx) => {
+      const isLast = idx === rewrittenCues.length - 1;
+      const slice = isLast
+        ? Math.max(500, audioDurationMs - cursorMs)
+        : Math.max(500, Math.round(estimatedCueDurations[idx] * scale));
+      const startMs = cursorMs;
+      const endMs = Math.min(audioDurationMs, startMs + slice);
+      cursorMs = endMs;
+      return { ...cue, startMs, endMs };
+    });
   }
 
-  const directorTrack = buildDirectorTrackForSection({
+  const syncedCues: LectureCue[] = measuredTeachingCues.map((cue, idx) => ({
+    segmentId: `sec-${sectionIndex}-cue-${idx}`,
+    nodeId: cue.focusTarget || `board-${sectionIndex}`,
+    text: cue.spokenText,
+    startMs: cue.startMs,
+    endMs: cue.endMs,
+  }));
+
+  const directorTrack = buildDirectorTrackFromTeachingCues({
+    teachingCues: measuredTeachingCues,
+    totalDurationMs: audioDurationMs,
     sectionIndex,
-    clinicalPhase: outlineItem.clinicalPhase,
-    hasThoughtWidget: Boolean(data.thoughtWidget),
-    exhibitKind: layeredExhibit ? layeredExhibit.kind : "whiteboard",
-    hasQuiz: Boolean(data.quizSpec),
   });
 
   const section: LectureSectionSpec = {
@@ -889,11 +1191,13 @@ export async function compileLectureSection(params: {
     visualPrompt: data.visualPrompt,
     layeredExhibit,
     directorTrack,
+    teachingCues: measuredTeachingCues,
     quizSpec: data.quizSpec,
     highYieldSuggestions: data.highYieldSuggestions,
     audioUrl,
     audioDurationMs,
-    cues: buildCuesFromNarration(sectionIndex, finalNarration, audioDurationMs),
+    audioStatus: audioUrl ? "ready" : "failed",
+    cues: syncedCues,
     status: "ready",
   };
 

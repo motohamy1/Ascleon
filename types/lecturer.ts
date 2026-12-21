@@ -110,14 +110,19 @@ export type CameraShotKind =
   | "checkpoint_stage"
   | "journey_overview";
 
-export type DoctorGestureKind =
-  | "podium_talk"
-  | "thinking_bubble"
-  | "point_board"
-  | "perch_card"
-  | "climb_exhibit"
-  | "ask_student"
-  | "celebrate";
+export const LecturerCueStageModeSchema = z.enum(["direct_talk", "board_mode"]);
+export type LecturerCueStageMode = z.infer<typeof LecturerCueStageModeSchema>;
+
+export const DoctorGestureKindSchema = z.enum([
+  "podium_talk",
+  "thinking_bubble",
+  "point_board",
+  "perch_card",
+  "climb_exhibit",
+  "ask_student",
+  "celebrate",
+]);
+export type DoctorGestureKind = z.infer<typeof DoctorGestureKindSchema>;
 
 export type ExhibitKindV3 =
   | "whiteboard"
@@ -142,6 +147,29 @@ export const ThoughtWidgetSpecSchema = z.object({
 });
 
 export type ThoughtWidgetSpec = z.infer<typeof ThoughtWidgetSpecSchema>;
+
+export const SocraticCheckInSpecSchema = z.object({
+  prompt: z.string().trim().min(1).max(280),
+  options: z.array(z.string().trim().min(1).max(160)).min(2).max(4).optional(),
+  expectedInsight: z.string().trim().min(1).max(260).optional(),
+});
+
+export type SocraticCheckInSpec = z.infer<typeof SocraticCheckInSpecSchema>;
+
+export const TeachingCueSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  spokenText: z.string().trim().min(1).max(1200),
+  stageMode: LecturerCueStageModeSchema,
+  gesture: DoctorGestureKindSchema,
+  focusTarget: z.string().trim().max(80).optional(),
+  thoughtBubble: ThoughtWidgetSpecSchema.optional(),
+  revealOpIndices: z.array(z.number().int().min(0).max(12)).optional(),
+  socraticCheckIn: SocraticCheckInSpecSchema.optional(),
+  startMs: z.number().int().min(0),
+  endMs: z.number().int().min(0),
+});
+
+export type TeachingCue = z.infer<typeof TeachingCueSchema>;
 
 export const LayeredExhibitCalloutSchema = z.object({
   id: z.string().trim().min(1).max(40),
@@ -191,8 +219,10 @@ export interface LectureSectionSpec {
   };
   quizSpec?: QuizCheckpointSpec;
   highYieldSuggestions: HighYieldSuggestion[];
+  teachingCues?: TeachingCue[];
   audioUrl?: string;
   audioDurationMs?: number;
+  audioStatus?: "ready" | "failed";
   cues?: LectureCue[];
   status?: "planned" | "compiling" | "ready" | "failed";
 }

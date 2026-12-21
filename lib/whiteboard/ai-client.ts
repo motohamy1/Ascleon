@@ -389,10 +389,9 @@ export class PinnedTtsModelError extends Error {
 }
 
 export const TTS_MODEL_PRIORITY = [
-  "gemini-3.8-flash-tts",
-  "gemini-3.8-flash-lite-tts",
   "gemini-2.5-flash-preview-tts",
   "gemini-3.1-flash-tts-preview",
+  "gemini-2.5-pro-preview-tts",
 ] as const;
 
 async function requestGeminiGenerateContentTts(params: {
@@ -405,7 +404,15 @@ async function requestGeminiGenerateContentTts(params: {
 }): Promise<Buffer> {
   const { apiKey, model, text, style, voiceId, timeoutMs } = params;
   const styledPrompt = style.trim()
-    ? `Say in a ${style.trim()} voice: ${text}`
+    ? [
+        "Audio Profile & Director's Notes:",
+        `Deliver the script below as ${style.trim()}.`,
+        "Use natural human breathing, subtle pauses before key clinical takeaways, warm emphasis on medical terms, and zero robotic monotone.",
+        "Speak ONLY the transcript below verbatim—do not read the director's notes aloud.",
+        "",
+        "Transcript:",
+        text,
+      ].join("\n")
     : text;
 
   const resp = await fetch(`${GEMINI_BASE}/models/${model}:generateContent`, {
@@ -529,6 +536,7 @@ export async function callGeminiTtsAudioWithMeta(params: {
   voiceId: string;
   preferredModel?: string;
   strictPin?: boolean;
+  allowFallbackOnPinFailure?: boolean;
   timeoutMs?: number;
 }): Promise<{ buffer: Buffer; model: string }> {
   const {
@@ -537,11 +545,12 @@ export async function callGeminiTtsAudioWithMeta(params: {
     voiceId,
     preferredModel,
     strictPin = false,
+    allowFallbackOnPinFailure = false,
     timeoutMs = 24_000,
   } = params;
   const apiKey = getGeminiApiKey();
 
-  if (preferredModel && strictPin) {
+  if (preferredModel && strictPin && !allowFallbackOnPinFailure) {
     try {
       const buffer = await requestGeminiTtsModel({
         apiKey,
@@ -576,7 +585,7 @@ export async function callGeminiTtsAudioWithMeta(params: {
   }
 
   const models = [...TTS_MODEL_PRIORITY];
-  const baseOrder = preferredModel
+  const baseOrder = preferredModel && models.includes(preferredModel as (typeof TTS_MODEL_PRIORITY)[number])
     ? [preferredModel, ...models.filter((m) => m !== preferredModel)]
     : models;
   const ordered = [
@@ -606,7 +615,7 @@ export async function callGeminiTtsAudioWithMeta(params: {
 
   if (sawRateLimit) {
     await new Promise((r) => setTimeout(r, 2500));
-    for (const model of ["gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"]) {
+    for (const model of ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"]) {
       try {
         const buffer = await requestGeminiTtsModel({
           apiKey,

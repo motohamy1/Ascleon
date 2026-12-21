@@ -33,11 +33,17 @@ const INITIAL_CHECKLIST: PrepChecklistState = {
 
 export interface UsePreloadQueueOptions {
   bookId: string;
+  totalPages?: number;
   language: StudyLanguage;
   voiceId?: string;
 }
 
-export function usePreloadQueue({ bookId, language, voiceId }: UsePreloadQueueOptions) {
+export function usePreloadQueue({
+  bookId,
+  totalPages,
+  language,
+  voiceId,
+}: UsePreloadQueueOptions) {
   const [lifecycle, setLifecycle] = useState<LecturePrepLifecycle>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -65,10 +71,12 @@ export function usePreloadQueue({ bookId, language, voiceId }: UsePreloadQueueOp
     async (
       targetSessionId: string,
       sectionIndex: number,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      forceRetryAudio = false
     ): Promise<LectureSectionSpec | null> => {
-      if (sectionsRef.current[sectionIndex]?.status === "ready") {
-        return sectionsRef.current[sectionIndex] || null;
+      const existing = sectionsRef.current[sectionIndex];
+      if (!forceRetryAudio && existing?.status === "ready" && existing.audioUrl) {
+        return existing;
       }
       if (inFlightRef.current.has(sectionIndex)) return null;
       if (sectionIndex < 0 || sectionIndex >= outlineRef.current.length) return null;
@@ -80,17 +88,26 @@ export function usePreloadQueue({ bookId, language, voiceId }: UsePreloadQueueOp
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sectionIndex }),
+            body: JSON.stringify({
+              sectionIndex,
+              ...(forceRetryAudio ? { forceRetryAudio: true } : {}),
+            }),
             signal,
           }
         );
         if (!resp.ok) return null;
-        const payload = (await resp.json()) as { section?: LectureSectionSpec };
+        const payload = (await resp.json()) as {
+          section?: LectureSectionSpec;
+          audioFailed?: boolean;
+        };
         if (payload.section) {
-          const compiled = payload.section;
+          const compiled: LectureSectionSpec = payload.audioFailed
+            ? { ...payload.section, audioStatus: "failed" }
+            : payload.section;
           setSections((prev) => {
             const next = [...prev];
             next[sectionIndex] = compiled;
+            sectionsRef.current = next;
             return next;
           });
           return compiled;
@@ -103,6 +120,15 @@ export function usePreloadQueue({ bookId, language, voiceId }: UsePreloadQueueOp
       }
     },
     []
+  );
+
+  const retrySectionAudio = useCallback(
+    async (sectionIndex: number): Promise<LectureSectionSpec | null> => {
+      const sid = sessionIdRef.current;
+      if (!sid) return null;
+      return compileSection(sid, sectionIndex, abortRef.current?.signal, true);
+    },
+    [compileSection]
   );
 
   const ensureLookahead = useCallback(
@@ -165,6 +191,7 @@ export function usePreloadQueue({ bookId, language, voiceId }: UsePreloadQueueOp
             bookId,
             scope: requestedScope,
             currentPage: requestedScope.startPage,
+            ...(totalPages ? { totalPages } : {}),
             language,
             voiceId: resolveProfessorVoiceId(voiceId),
             mode: "legacy",
@@ -272,7 +299,7 @@ export function usePreloadQueue({ bookId, language, voiceId }: UsePreloadQueueOp
         setLifecycle("error");
       }
     },
-    [bookId, language, voiceId, compileSection]
+    [bookId, totalPages, language, voiceId, compileSection]
   );
 
   const askTextDetour = useCallback(
@@ -340,6 +367,7 @@ export function usePreloadQueue({ bookId, language, voiceId }: UsePreloadQueueOp
     checklist,
     startLecture,
     ensureLookahead,
+    retrySectionAudio,
     askTextDetour,
     reset,
   };

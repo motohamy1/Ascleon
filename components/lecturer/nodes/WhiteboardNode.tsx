@@ -16,6 +16,7 @@ interface WhiteboardNodeProps {
     artifact?: LiveCanvasArtifact;
     isActive?: boolean;
     fraction?: number;
+    revealedOpCount?: number | null;
     isPlaying?: boolean;
     isFocusedInModal?: boolean;
     onExpandFocusStage?: (idOrIdx: string | number) => void;
@@ -26,14 +27,25 @@ interface WhiteboardNodeProps {
 }
 
 export function WhiteboardNode({ data }: WhiteboardNodeProps) {
-  const { section, artifact, sectionIndex = 0, isActive, fraction = 1, isPlaying = false } = data;
+  const {
+    section,
+    artifact,
+    sectionIndex = 0,
+    isActive,
+    fraction = 1,
+    revealedOpCount = null,
+    isPlaying = false,
+  } = data;
   const [inlineTool, setInlineTool] = useState<InkTool>("none");
 
   const boardTitle = artifact?.title || section?.title || "Interactive Whiteboard";
   const expandKey = artifact ? artifact.id : sectionIndex;
+  const boardOps = useMemo(
+    () => artifact?.boardOps || section?.boardOps || [],
+    [artifact?.boardOps, section?.boardOps]
+  );
 
   const layout = useMemo(() => {
-    const boardOps = artifact?.boardOps || section?.boardOps || [];
     const asLessonSection: LessonSection = {
       id: artifact ? artifact.id : `sec-${sectionIndex}`,
       title: boardTitle,
@@ -48,7 +60,16 @@ export function WhiteboardNode({ data }: WhiteboardNodeProps) {
       sectionIndex,
       links: [],
     });
-  }, [artifact, section, boardTitle, sectionIndex]);
+  }, [artifact, boardOps, boardTitle, sectionIndex]);
+
+  const effectiveFraction = useMemo(() => {
+    if (!isActive) return 1;
+    if (typeof revealedOpCount === "number" && boardOps.length > 0) {
+      const cap = Math.max(0, Math.min(1, revealedOpCount / boardOps.length));
+      return Math.min(fraction, cap);
+    }
+    return fraction;
+  }, [isActive, revealedOpCount, boardOps.length, fraction]);
 
   return (
     <div
@@ -141,7 +162,7 @@ export function WhiteboardNode({ data }: WhiteboardNodeProps) {
         <HandwrittenBoardSurface
           key={`${String(expandKey)}-${data.isFocusedInModal ? "modal" : "inline"}`}
           layout={layout}
-          fraction={isActive ? fraction : 1}
+          fraction={effectiveFraction}
           isPlaying={Boolean(isActive && isPlaying)}
           inkTool={inlineTool}
           initialInkStrokes={artifact?.userInkStrokes as InkStroke[] | undefined}

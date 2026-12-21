@@ -41,34 +41,122 @@ describe("Phase 2: Spatial Stage Layout, Director Keyframes & Camera Math", () =
     };
 
     expect(resolveDirectorKeyframe(withTrack, 0.05, 0)).toEqual({
+      stageMode: "direct_talk",
       shot: "doctor_closeup",
       gesture: "podium_talk",
       focusTarget: "board-0",
       thoughtVisible: false,
+      activeCueIndex: 0,
+      activeTeachingCue: null,
+      activeThoughtBubble: null,
+      revealedOpCount: null,
+      socraticCheckIn: null,
     });
     expect(resolveDirectorKeyframe(withTrack, 0.25, 0)).toEqual({
+      stageMode: "direct_talk",
       shot: "thought_idea",
       gesture: "thinking_bubble",
       focusTarget: "thought-0",
       thoughtVisible: true,
+      activeCueIndex: 0,
+      activeTeachingCue: null,
+      activeThoughtBubble: { label: "Trap", insight: "Check K+ first", tone: "trap" },
+      revealedOpCount: null,
+      socraticCheckIn: null,
     });
     expect(resolveDirectorKeyframe(withTrack, 0.6, 0)).toEqual({
+      stageMode: "board_mode",
       shot: "board_focus",
       gesture: "point_board",
       focusTarget: "board-0",
       thoughtVisible: true,
+      activeCueIndex: 0,
+      activeTeachingCue: null,
+      activeThoughtBubble: { label: "Trap", insight: "Check K+ first", tone: "trap" },
+      revealedOpCount: null,
+      socraticCheckIn: null,
     });
     expect(resolveDirectorKeyframe(withTrack, 0.9, 0)).toEqual({
+      stageMode: "board_mode",
       shot: "checkpoint_stage",
       gesture: "ask_student",
       focusTarget: "quiz-0",
       thoughtVisible: true,
+      activeCueIndex: 0,
+      activeTeachingCue: null,
+      activeThoughtBubble: { label: "Trap", insight: "Check K+ first", tone: "trap" },
+      revealedOpCount: null,
+      socraticCheckIn: null,
     });
 
     // Fallback without directorTrack
     expect(resolveDirectorKeyframe(undefined, 0.1, 2).shot).toBe("doctor_closeup");
     expect(resolveDirectorKeyframe(undefined, 0.5, 2).shot).toBe("board_focus");
     expect(resolveDirectorKeyframe(undefined, 0.9, 2).shot).toBe("exhibit_spotlight");
+  });
+
+  it("resolves exact millisecond teachingCues switching between direct_talk and board_mode", () => {
+    const withTeachingCues: LectureSectionSpec = {
+      sectionIndex: 0,
+      title: "DKA Potassium Trap",
+      clinicalPhase: "clinical_pearl",
+      pageAnchor: 146,
+      narrationScript: "Full script",
+      explanationCard: { summary: "S", bullets: ["B1"] },
+      boardOps: [
+        { t: "title", text: "DKA K+ Management" },
+        { t: "bullets", items: ["Check K+", "Hold insulin if K+ < 3.3"] },
+      ],
+      audioDurationMs: 12000,
+      teachingCues: [
+        {
+          id: "cue-0",
+          spokenText: "Wait before pushing insulin.",
+          stageMode: "direct_talk",
+          gesture: "thinking_bubble",
+          thoughtBubble: { label: "Exam Trap", insight: "Check serum K+ first", tone: "trap" },
+          startMs: 0,
+          endMs: 3500,
+        },
+        {
+          id: "cue-1",
+          spokenText: "Look at the board rule.",
+          stageMode: "board_mode",
+          gesture: "point_board",
+          focusTarget: "board-0",
+          revealOpIndices: [0, 1],
+          startMs: 3500,
+          endMs: 8000,
+        },
+        {
+          id: "cue-2",
+          spokenText: "What would you order first?",
+          stageMode: "direct_talk",
+          gesture: "ask_student",
+          socraticCheckIn: { prompt: "K+ is 2.9 — what do you give first?" },
+          startMs: 8000,
+          endMs: 12000,
+        },
+      ],
+      highYieldSuggestions: [],
+    };
+
+    const atStart = resolveDirectorKeyframe(withTeachingCues, 0.1, 0, 1200);
+    expect(atStart.stageMode).toBe("direct_talk");
+    expect(atStart.activeCueIndex).toBe(0);
+    expect(atStart.activeThoughtBubble?.label).toBe("Exam Trap");
+    expect(atStart.revealedOpCount).toBeNull();
+
+    const onBoard = resolveDirectorKeyframe(withTeachingCues, 0.4, 0, 4800);
+    expect(onBoard.stageMode).toBe("board_mode");
+    expect(onBoard.activeCueIndex).toBe(1);
+    expect(onBoard.activeThoughtBubble).toBeNull();
+    expect(onBoard.revealedOpCount).toBe(2);
+
+    const atCheckIn = resolveDirectorKeyframe(withTeachingCues, 0.8, 0, 9500);
+    expect(atCheckIn.stageMode).toBe("direct_talk");
+    expect(atCheckIn.shot).toBe("checkpoint_stage");
+    expect(atCheckIn.socraticCheckIn?.prompt).toContain("2.9");
   });
 
   it("builds collision-free spatial graph for boards, thoughts, cards, quizzes, and stacked detours", () => {

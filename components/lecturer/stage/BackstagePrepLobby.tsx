@@ -53,7 +53,7 @@ export function BackstagePrepLobby({
   const persona = getProfessorVoicePersona(voiceId);
 
   return (
-    <div className="flex h-full w-full items-center justify-center overflow-y-auto bg-[var(--study-bg)] p-6 text-[var(--study-text)]">
+    <div className="flex h-full w-full items-center justify-center overflow-y-auto bg-[var(--study-canvas-bg)] p-6 text-[var(--study-text)]">
       <div className="w-full max-w-lg rounded-3xl border border-[var(--study-border-strong)] bg-[var(--study-surface-solid)] p-6 shadow-[var(--study-shadow-lg)]">
         <div className="mb-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">

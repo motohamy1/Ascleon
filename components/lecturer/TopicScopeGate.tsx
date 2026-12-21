@@ -142,21 +142,19 @@ export function TopicScopeGate({
       const s = Math.max(1, Math.min(safeTotalPages, initialStudyScope.startPage || safeCurrentPage));
       const maxE = Math.min(safeTotalPages, s + MAX_LECTURER_PAGE_SPAN - 1);
       const e = Math.max(s, Math.min(maxE, initialStudyScope.endPage || s));
-      if (safeCurrentPage >= s && safeCurrentPage <= Math.min(e, s + 2)) {
-        setStartPage(s);
-        setEndPage(e);
-        setStartInput(String(s));
-        setEndInput(String(e));
-        if (initialStudyScope.type === "topic" && initialStudyScope.topicTitle) {
-          setScopeMode("topic");
-          setSelectedTopicTitle(initialStudyScope.topicTitle);
-        } else {
-          setScopeMode("range");
-          setSelectedTopicTitle(undefined);
-        }
-        setSpanWarning(null);
-        return;
+      setStartPage(s);
+      setEndPage(e);
+      setStartInput(String(s));
+      setEndInput(String(e));
+      if (initialStudyScope.type === "topic" && initialStudyScope.topicTitle) {
+        setScopeMode("topic");
+        setSelectedTopicTitle(initialStudyScope.topicTitle);
+      } else {
+        setScopeMode("range");
+        setSelectedTopicTitle(undefined);
       }
+      setSpanWarning(null);
+      return;
     }
 
     if (detectedTopic) {

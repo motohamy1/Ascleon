@@ -69,6 +69,7 @@ export function useDirectorClock({
     sections: tracks,
     playbackSpeed,
     isOverview,
+    allowSilentFallback: false,
     onReachEnd: handleReachEnd,
   });
 
@@ -98,21 +99,23 @@ export function useDirectorClock({
       resolveDirectorKeyframe(
         activeSection,
         fraction,
-        engine.activeSectionIndex
+        engine.activeSectionIndex,
+        engine.sectionElapsedMs
       ),
-    [activeSection, fraction, engine.activeSectionIndex]
+    [activeSection, fraction, engine.activeSectionIndex, engine.sectionElapsedMs]
   );
 
   const toggleOverview = useCallback(() => {
     setIsOverview((prev) => !prev);
   }, []);
 
+  const engineSelectSection = engine.selectSection;
   const selectSection = useCallback(
     (index: number) => {
       setIsOverview(false);
-      engine.selectSection(index);
+      engineSelectSection(index);
     },
-    [engine]
+    [engineSelectSection]
   );
 
   return {
@@ -125,7 +128,12 @@ export function useDirectorClock({
     isBuffering: engine.isBuffering,
     needsAudioUnlock: engine.needsAudioUnlock,
     isVirtualClock: engine.isVirtualClock,
+    audioError: engine.audioError,
     decodedReadyCount: engine.decodedReadyCount,
+    getLiveAudioLevels: engine.getLiveAudioLevels,
+    clearFailedUrl: engine.clearFailedUrl,
+    retryPlayback: engine.retryPlayback,
+    enableSilentMode: engine.enableSilentMode,
     activeCue,
     directorState,
     playbackSpeed,

@@ -37,7 +37,14 @@ interface UseLessonAudioEngineOptions {
   sections: LessonVoiceSectionTrack[];
   playbackSpeed: number;
   isOverview: boolean;
+  allowSilentFallback?: boolean;
   onReachEnd: () => void;
+}
+
+export interface LiveAudioLevels {
+  inputRms: number;
+  outputRms: number;
+  mouthOpen: number;
 }
 
 export interface LessonAudioEngineState {
@@ -47,7 +54,12 @@ export interface LessonAudioEngineState {
   isBuffering: boolean;
   needsAudioUnlock: boolean;
   isVirtualClock: boolean;
+  audioError: boolean;
   decodedReadyCount: number;
+  getLiveAudioLevels: () => LiveAudioLevels;
+  clearFailedUrl: (url?: string) => void;
+  retryPlayback: () => void;
+  enableSilentMode: () => void;
   togglePlay: () => void;
   restart: () => void;
   selectSection: (index: number) => void;
@@ -91,18 +103,24 @@ export function useLessonAudioEngine({
   sections,
   playbackSpeed,
   isOverview,
+  allowSilentFallback = true,
   onReachEnd,
 }: UseLessonAudioEngineOptions): LessonAudioEngineState {
   const [activeSectionIndex, setActiveSectionIndex] = useState(0);
   const [sectionElapsedMs, setSectionElapsedMs] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isVirtualClock, setIsVirtualClock] = useState(false);
+  const [silentOptIn, setSilentOptIn] = useState(false);
+  const [audioError, setAudioError] = useState(false);
   const [wantAutoPlay, setWantAutoPlay] = useState(true);
   const [decodedReadyCount, setDecodedReadyCount] = useState(0);
   const [failedUrlCount, setFailedUrlCount] = useState(0);
   const [ctxStateSeq, setCtxStateSeq] = useState(0);
 
   const ctxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const timeDomainRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const freqDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const buffersRef = useRef<Map<string, AudioBuffer>>(new Map());
   const failedUrlsRef = useRef<Set<string>>(new Set());
   const fetchingRef = useRef<Set<string>>(new Set());
@@ -112,6 +130,8 @@ export function useLessonAudioEngine({
   const virtualLastTickMsRef = useRef<number>(0);
   const virtualElapsedMsRef = useRef<number>(0);
   const isVirtualClockRef = useRef<boolean>(false);
+  const allowSilentFallbackRef = useRef<boolean>(allowSilentFallback);
+  const silentOptInRef = useRef<boolean>(false);
   const activeIndexRef = useRef<number>(0);
   const speedRef = useRef<number>(playbackSpeed);
   const isPlayingRef = useRef<boolean>(false);
@@ -122,6 +142,53 @@ export function useLessonAudioEngine({
   sectionsRef.current = sections;
   onReachEndRef.current = onReachEnd;
   speedRef.current = playbackSpeed;
+  allowSilentFallbackRef.current = allowSilentFallback;
+  silentOptInRef.current = silentOptIn;
+
+  const ensureAnalyser = useCallback((ctx: AudioContext) => {
+    if (!analyserRef.current || analyserRef.current.context !== ctx) {
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.65;
+      analyser.connect(ctx.destination);
+      analyserRef.current = analyser;
+      timeDomainRef.current = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+      freqDataRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+    }
+    return analyserRef.current;
+  }, []);
+
+  const getLiveAudioLevels = useCallback((): LiveAudioLevels => {
+    const analyser = analyserRef.current;
+    const timeBuf = timeDomainRef.current;
+    const freqBuf = freqDataRef.current;
+    if (!analyser || !timeBuf || !freqBuf || !isPlayingRef.current || isVirtualClockRef.current) {
+      return { inputRms: 0, outputRms: 0, mouthOpen: 0 };
+    }
+    analyser.getByteTimeDomainData(timeBuf);
+    let sumSq = 0;
+    for (let i = 0; i < timeBuf.length; i++) {
+      const normalized = (timeBuf[i] - 128) / 128;
+      sumSq += normalized * normalized;
+    }
+    const rms = Math.sqrt(sumSq / timeBuf.length);
+
+    analyser.getByteFrequencyData(freqBuf);
+    let speechSum = 0;
+    const binStart = 2;
+    const binEnd = Math.min(freqBuf.length, 32);
+    for (let i = binStart; i < binEnd; i++) {
+      speechSum += freqBuf[i];
+    }
+    const speechEnergy = binEnd > binStart ? speechSum / ((binEnd - binStart) * 255) : 0;
+    const mouthOpen = Math.max(0, Math.min(1, speechEnergy * 1.9 + rms * 1.6));
+
+    return {
+      inputRms: 0,
+      outputRms: Math.max(0, Math.min(1, rms * 2.4)),
+      mouthOpen,
+    };
+  }, []);
 
   const ensureContext = useCallback(() => {
     if (typeof window === "undefined") return null;
@@ -270,7 +337,8 @@ export function useLessonAudioEngine({
         const src = ctx.createBufferSource();
         src.buffer = buf;
         src.playbackRate.value = speedRef.current;
-        src.connect(ctx.destination);
+        const analyser = ensureAnalyser(ctx);
+        src.connect(analyser);
 
         const when = ctx.currentTime;
         sectionStartCtxTimeRef.current = when;
@@ -282,6 +350,7 @@ export function useLessonAudioEngine({
         setActiveSectionIndex(index);
         setSectionElapsedMs(Math.round(safeOffset * 1000));
         setIsVirtualClock(false);
+        setAudioError(false);
         setIsPlaying(true);
 
         src.onended = () => {
@@ -325,8 +394,21 @@ export function useLessonAudioEngine({
         return false;
       }
 
-      // Path B ("virtual-clock"): Genuine fallback only when audio failed, URL failed/corrupt,
-      // or an offline preset omits audioUrl.
+      // Path B ("virtual-clock"): Never auto-drop into silent mode when allowSilentFallback is false
+      // unless the user explicitly opted into silent mode.
+      if (!allowSilentFallbackRef.current && !silentOptInRef.current) {
+        activeIndexRef.current = index;
+        offsetAtStartSecRef.current = startOffsetSec;
+        isVirtualClockRef.current = false;
+        isPlayingRef.current = false;
+        setActiveSectionIndex(index);
+        setSectionElapsedMs(Math.round(startOffsetSec * 1000));
+        setIsVirtualClock(false);
+        setAudioError(true);
+        setIsPlaying(false);
+        return false;
+      }
+
       activeIndexRef.current = index;
       virtualElapsedMsRef.current = Math.round(startOffsetSec * 1000);
       virtualLastTickMsRef.current = performance.now();
@@ -335,10 +417,11 @@ export function useLessonAudioEngine({
       setActiveSectionIndex(index);
       setSectionElapsedMs(virtualElapsedMsRef.current);
       setIsVirtualClock(true);
+      setAudioError(false);
       setIsPlaying(true);
       return true;
     },
-    [ensureContext, stopCurrentSource]
+    [ensureAnalyser, ensureContext, stopCurrentSource]
   );
 
   // Auto-start active section when its decoded AudioBuffer / AudioContext becomes ready
@@ -624,6 +707,56 @@ export function useLessonAudioEngine({
     audioContextState: ctxRef.current?.state ?? "none",
   });
 
+  const clearFailedUrl = useCallback((url?: string) => {
+    if (url) {
+      failedUrlsRef.current.delete(url);
+      buffersRef.current.delete(url);
+    } else {
+      failedUrlsRef.current.clear();
+    }
+    setFailedUrlCount(failedUrlsRef.current.size);
+    setAudioError(false);
+  }, []);
+
+  const retryPlayback = useCallback(() => {
+    const activeSecNow = sectionsRef.current[activeIndexRef.current];
+    if (activeSecNow?.audioUrl) {
+      failedUrlsRef.current.delete(activeSecNow.audioUrl);
+      buffersRef.current.delete(activeSecNow.audioUrl);
+    } else {
+      failedUrlsRef.current.clear();
+    }
+    setFailedUrlCount(failedUrlsRef.current.size);
+    setAudioError(false);
+    setSilentOptIn(false);
+    silentOptInRef.current = false;
+    setWantAutoPlay(true);
+    const ctx = ensureContext();
+    if (ctx && ctx.state === "suspended") {
+      ctx
+        .resume()
+        .then(() => {
+          setCtxStateSeq((n) => n + 1);
+          startSectionPlayback(
+            activeIndexRef.current,
+            offsetAtStartSecRef.current
+          );
+        })
+        .catch(() => {});
+      return;
+    }
+    setCtxStateSeq((n) => n + 1);
+    startSectionPlayback(activeIndexRef.current, offsetAtStartSecRef.current);
+  }, [ensureContext, startSectionPlayback]);
+
+  const enableSilentMode = useCallback(() => {
+    setSilentOptIn(true);
+    silentOptInRef.current = true;
+    setAudioError(false);
+    setWantAutoPlay(true);
+    startSectionPlayback(activeIndexRef.current, offsetAtStartSecRef.current);
+  }, [startSectionPlayback]);
+
   const isBuffering =
     !isPlaying &&
     wantAutoPlay &&
@@ -643,7 +776,12 @@ export function useLessonAudioEngine({
     isBuffering,
     needsAudioUnlock,
     isVirtualClock,
+    audioError,
     decodedReadyCount,
+    getLiveAudioLevels,
+    clearFailedUrl,
+    retryPlayback,
+    enableSilentMode,
     togglePlay,
     restart,
     selectSection,

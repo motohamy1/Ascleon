@@ -5,6 +5,10 @@ import type {
   DoctorGestureKind,
   LectureOutlineItem,
   LectureSectionSpec,
+  LecturerCueStageMode,
+  SocraticCheckInSpec,
+  TeachingCue,
+  ThoughtWidgetSpec,
 } from "@/types/lecturer";
 
 export const STAGE_BEAT_STRIDE_X = 860;
@@ -19,20 +23,91 @@ export const STAGE_DETOUR_BASE_Y = 740;
 export const STAGE_DETOUR_STEP_Y = 300;
 
 export interface ActiveDirectorState {
+  stageMode: LecturerCueStageMode;
   shot: CameraShotKind;
   gesture: DoctorGestureKind;
   focusTarget: string;
   thoughtVisible: boolean;
+  activeCueIndex: number;
+  activeTeachingCue: TeachingCue | null;
+  activeThoughtBubble: ThoughtWidgetSpec | null;
+  revealedOpCount: number | null;
+  socraticCheckIn: SocraticCheckInSpec | null;
 }
 
 export function resolveDirectorKeyframe(
   section: LectureSectionSpec | undefined,
   fraction: number,
-  sectionIndex: number
+  sectionIndex: number,
+  elapsedMs?: number
 ): ActiveDirectorState {
   const f = Math.max(0, Math.min(1, Number.isFinite(fraction) ? fraction : 0));
-  const track = section?.directorTrack;
 
+  // Primary path: exact millisecond TeachingCue boundaries
+  const teachingCues = section?.teachingCues;
+  if (Array.isArray(teachingCues) && teachingCues.length > 0) {
+    const durationMs =
+      section?.audioDurationMs && section.audioDurationMs > 0
+        ? section.audioDurationMs
+        : teachingCues[teachingCues.length - 1].endMs || 10_000;
+    const cursorMs =
+      typeof elapsedMs === "number" && Number.isFinite(elapsedMs)
+        ? Math.max(0, elapsedMs)
+        : f * durationMs;
+
+    let cueIdx = 0;
+    for (let i = 0; i < teachingCues.length; i++) {
+      const cue = teachingCues[i];
+      if (cursorMs >= cue.startMs) {
+        cueIdx = i;
+      } else {
+        break;
+      }
+    }
+
+    const activeCue = teachingCues[cueIdx];
+    const stageMode: LecturerCueStageMode = activeCue.socraticCheckIn
+      ? "direct_talk"
+      : activeCue.stageMode;
+
+    let maxOpIndex = -1;
+    for (let i = 0; i <= cueIdx; i++) {
+      const indices = teachingCues[i].revealOpIndices;
+      if (Array.isArray(indices)) {
+        for (const opIdx of indices) {
+          if (opIdx > maxOpIndex) maxOpIndex = opIdx;
+        }
+      }
+    }
+
+    const shot: CameraShotKind = activeCue.socraticCheckIn
+      ? "checkpoint_stage"
+      : stageMode === "direct_talk"
+        ? activeCue.thoughtBubble
+          ? "thought_idea"
+          : "doctor_closeup"
+        : activeCue.focusTarget?.startsWith("exhibit-")
+          ? "exhibit_spotlight"
+          : activeCue.focusTarget?.startsWith("quiz-")
+            ? "checkpoint_stage"
+            : "board_focus";
+
+    return {
+      stageMode,
+      shot,
+      gesture: activeCue.gesture,
+      focusTarget: activeCue.focusTarget || `board-${sectionIndex}`,
+      thoughtVisible: Boolean(activeCue.thoughtBubble),
+      activeCueIndex: cueIdx,
+      activeTeachingCue: activeCue,
+      activeThoughtBubble: activeCue.thoughtBubble || null,
+      revealedOpCount: maxOpIndex >= 0 ? maxOpIndex + 1 : null,
+      socraticCheckIn: activeCue.socraticCheckIn || null,
+    };
+  }
+
+  // Legacy fallback for older sessions without teachingCues
+  const track = section?.directorTrack;
   if (Array.isArray(track) && track.length > 0) {
     const sorted = [...track].sort((a, b) => a.atFraction - b.atFraction);
     let active = sorted[0];
@@ -43,39 +118,66 @@ export function resolveDirectorKeyframe(
         break;
       }
     }
+    const isDirect = active.shot === "doctor_closeup" || active.shot === "thought_idea";
+    const showThought =
+      Boolean(section?.thoughtWidget) &&
+      (active.shot === "thought_idea" || f >= 0.14);
     return {
+      stageMode: isDirect ? "direct_talk" : "board_mode",
       shot: active.shot,
       gesture: active.gesture,
       focusTarget: active.focusTarget || `board-${sectionIndex}`,
-      thoughtVisible:
-        Boolean(section?.thoughtWidget) &&
-        (active.shot === "thought_idea" || f >= 0.14),
+      thoughtVisible: showThought,
+      activeCueIndex: 0,
+      activeTeachingCue: null,
+      activeThoughtBubble: showThought && section?.thoughtWidget ? section.thoughtWidget : null,
+      revealedOpCount: null,
+      socraticCheckIn: null,
     };
   }
 
   if (f < 0.18) {
+    const showThought = Boolean(section?.thoughtWidget) && f >= 0.14;
     return {
+      stageMode: "direct_talk",
       shot: "doctor_closeup",
       gesture: "podium_talk",
       focusTarget: `board-${sectionIndex}`,
-      thoughtVisible: Boolean(section?.thoughtWidget) && f >= 0.14,
+      thoughtVisible: showThought,
+      activeCueIndex: 0,
+      activeTeachingCue: null,
+      activeThoughtBubble: showThought && section?.thoughtWidget ? section.thoughtWidget : null,
+      revealedOpCount: null,
+      socraticCheckIn: null,
     };
   }
 
   if (f < 0.8) {
     return {
+      stageMode: "board_mode",
       shot: "board_focus",
       gesture: "point_board",
       focusTarget: `board-${sectionIndex}`,
       thoughtVisible: Boolean(section?.thoughtWidget),
+      activeCueIndex: 0,
+      activeTeachingCue: null,
+      activeThoughtBubble: null,
+      revealedOpCount: null,
+      socraticCheckIn: null,
     };
   }
 
   return {
+    stageMode: "board_mode",
     shot: "exhibit_spotlight",
     gesture: "perch_card",
     focusTarget: `card-${sectionIndex}`,
     thoughtVisible: Boolean(section?.thoughtWidget),
+    activeCueIndex: 0,
+    activeTeachingCue: null,
+    activeThoughtBubble: null,
+    revealedOpCount: null,
+    socraticCheckIn: null,
   };
 }
 
@@ -92,6 +194,7 @@ export function buildSpatialStageGraph(params: {
   detourNodes: DetourNodeRecord[];
   activeSectionIndex: number;
   activeFraction: number;
+  activeRevealedOpCount?: number | null;
   isPlaying: boolean;
   sessionId?: string | null;
   allowAiAnnotations?: boolean;
@@ -106,6 +209,7 @@ export function buildSpatialStageGraph(params: {
     detourNodes,
     activeSectionIndex,
     activeFraction,
+    activeRevealedOpCount = null,
     isPlaying,
     sessionId,
     allowAiAnnotations,
@@ -136,6 +240,7 @@ export function buildSpatialStageGraph(params: {
         section: sec,
         isActive,
         fraction: beatFraction,
+        revealedOpCount: isActive ? activeRevealedOpCount : null,
         isPlaying: isActive && isPlaying,
         onExpandFocusStage: onExpandBoard ? () => onExpandBoard(i) : undefined,
       },

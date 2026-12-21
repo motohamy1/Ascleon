@@ -7,7 +7,10 @@ import {
   Controls,
   ReactFlow,
   ReactFlowProvider,
+  type Node,
+  type NodeChangeset,
   type NodeTypes,
+  type OnNodesChange,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
@@ -43,6 +46,7 @@ import {
   buildSpatialStageGraph,
   type QuizAnswerPayload,
 } from "@/lib/lecturer/spatial-stage";
+import { clampPageToScope } from "@/lib/lecturer/scope";
 import { useDirectorClock } from "@/hooks/lecturer/useDirectorClock";
 import { useLiveDetourBridge } from "@/hooks/lecturer/useLiveDetourBridge";
 import { usePreloadQueue } from "@/hooks/lecturer/usePreloadQueue";
@@ -132,8 +136,17 @@ function CinematicLectureStageInner({
     setActiveLectureSessionId,
   } = useStudyWorkspace();
 
-  const preload = usePreloadQueue({ bookId, language, voiceId });
-  const clock = useDirectorClock({ sections: preload.sections });
+  const preload = usePreloadQueue({ bookId, totalPages, language, voiceId });
+  const clockSections = useMemo(
+    () => (preload.lifecycle === "ready" ? preload.sections : []),
+    [preload.lifecycle, preload.sections]
+  );
+  const clock = useDirectorClock({ sections: clockSections });
+  const [isRetryingVoice, setIsRetryingVoice] = useState(false);
+  const [retryFeedback, setRetryFeedback] = useState<string | null>(null);
+  const [handsFree, setHandsFree] = useState(false);
+  const [activeCheckInCueKey, setActiveCheckInCueKey] = useState<string | null>(null);
+  const handledCheckInsRef = useRef<Set<string>>(new Set());
 
   const [isFreeRoam, setIsFreeRoam] = useState(false);
   const [focusBoardIndex, setFocusBoardIndex] = useState<number | null>(null);
@@ -202,30 +215,60 @@ function CinematicLectureStageInner({
 
   useEffect(() => {
     if (preload.lifecycle !== "ready" || !preload.permissions.syncPdfPages) return;
-    const anchor =
+    if (!preload.scope) return;
+    const rawAnchor =
       clock.activeSection?.pageAnchor ||
       preload.outline[clock.activeSectionIndex]?.pageAnchor;
-    if (anchor && lastSyncedPageRef.current !== anchor) {
+    if (!rawAnchor) return;
+    const anchor = clampPageToScope(rawAnchor, preload.scope);
+    if (lastSyncedPageRef.current !== anchor) {
       lastSyncedPageRef.current = anchor;
       onNavigateToPage(anchor);
     }
   }, [
     preload.lifecycle,
     preload.permissions.syncPdfPages,
+    preload.scope,
     clock.activeSection?.pageAnchor,
     clock.activeSectionIndex,
     preload.outline,
     onNavigateToPage,
   ]);
 
+  // Proactive Socratic Check-In auto-pause (unless Hands-free is enabled)
+  useEffect(() => {
+    if (handsFree || preload.lifecycle !== "ready" || liveBridge.isLiveActive) return;
+    const checkIn = clock.directorState.socraticCheckIn;
+    const cue = clock.directorState.activeTeachingCue;
+    if (!checkIn || !cue || !clock.isPlaying) return;
+    const key = `${clock.activeSectionIndex}:${cue.id}`;
+    if (handledCheckInsRef.current.has(key)) return;
+    handledCheckInsRef.current.add(key);
+    clock.pause();
+    setActiveCheckInCueKey(key);
+  }, [
+    handsFree,
+    preload.lifecycle,
+    liveBridge.isLiveActive,
+    clock.directorState.socraticCheckIn,
+    clock.directorState.activeTeachingCue,
+    clock.activeSectionIndex,
+    clock.isPlaying,
+    clock.pause,
+  ]);
+
   const handleStartFromGate = useCallback(
     (nextScope: LectureScope, nextPermissions: LecturerPermissions) => {
       lastStartArgsRef.current = { scope: nextScope, permissions: nextPermissions };
+      lastSyncedPageRef.current = null;
+      handledCheckInsRef.current.clear();
+      setActiveCheckInCueKey(null);
+      setRetryFeedback(null);
       setIsFreeRoam(false);
       setFocusBoardIndex(null);
       void preload.startLecture(nextScope, nextPermissions);
     },
-    [preload]
+    [preload.startLecture]
   );
 
   const handleRetryPrep = useCallback(() => {
@@ -237,7 +280,7 @@ function CinematicLectureStageInner({
       lastStartArgsRef.current.scope,
       lastStartArgsRef.current.permissions
     );
-  }, [preload]);
+  }, [preload.reset, preload.startLecture]);
 
   const handleAskSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -252,7 +295,7 @@ function CinematicLectureStageInner({
         setIsAskOpen(false);
       }
     },
-    [askDraft, isAskingDetour, preload, clock.activeSectionIndex]
+    [askDraft, isAskingDetour, preload.askTextDetour, clock.activeSectionIndex]
   );
 
   const handleAnswerSectionQuiz = useCallback(
@@ -264,7 +307,7 @@ function CinematicLectureStageInner({
         setRemediationPrompt(null);
       }
     },
-    [clock]
+    [clock.pause]
   );
 
   const handleAdaptiveReexplain = useCallback(async () => {
@@ -274,24 +317,60 @@ function CinematicLectureStageInner({
     await preload.askTextDetour(remediationPrompt.sectionIndex, question);
     setIsGeneratingRemediation(false);
     setRemediationPrompt(null);
-  }, [remediationPrompt, isGeneratingRemediation, preload]);
+  }, [remediationPrompt, isGeneratingRemediation, preload.askTextDetour]);
 
-  const getAudioLevels = useCallback(
-    () => ({
-      inputRms: 0,
-      outputRms: clock.isPlaying || liveBridge.voiceStatus === "speaking" ? 0.25 : 0,
-    }),
-    [clock.isPlaying, liveBridge.voiceStatus]
-  );
+  const getAudioLevels = useCallback(() => {
+    if (liveBridge.isLiveActive) {
+      const speakingNow = liveBridge.voiceStatus === "speaking";
+      return {
+        inputRms: liveBridge.voiceStatus === "listening" ? 0.14 : 0,
+        outputRms: speakingNow ? 0.28 : 0,
+        mouthOpen: speakingNow ? 0.45 : 0,
+      };
+    }
+    return clock.getLiveAudioLevels();
+  }, [liveBridge.isLiveActive, liveBridge.voiceStatus, clock.getLiveAudioLevels]);
 
-  const { nodes, edges } = useMemo(
+  const handleReconnectVoice = useCallback(async () => {
+    if (isRetryingVoice) return;
+    setIsRetryingVoice(true);
+    setRetryFeedback(null);
+    const oldUrl = clock.activeSection?.audioUrl;
+    try {
+      const updated = await preload.retrySectionAudio(clock.activeSectionIndex);
+      if (updated?.audioUrl && updated.audioStatus !== "failed") {
+        clock.clearFailedUrl(oldUrl);
+        clock.clearFailedUrl(updated.audioUrl);
+        clock.retryPlayback();
+        setRetryFeedback(null);
+      } else {
+        setRetryFeedback("Voice server is temporarily busy. Please try again in a moment.");
+      }
+    } catch {
+      setRetryFeedback("Could not reconnect voice right now.");
+    } finally {
+      setIsRetryingVoice(false);
+    }
+  }, [
+    isRetryingVoice,
+    clock.activeSection?.audioUrl,
+    clock.activeSectionIndex,
+    clock.clearFailedUrl,
+    clock.retryPlayback,
+    preload.retrySectionAudio,
+  ]);
+
+  const quantizedFraction = Math.round(clock.fraction * 40) / 40;
+
+  const { nodes: graphNodes, edges } = useMemo(
     () =>
       buildSpatialStageGraph({
         outline: preload.outline,
         sections: preload.sections,
         detourNodes: preload.detourNodes,
         activeSectionIndex: clock.activeSectionIndex,
-        activeFraction: clock.fraction,
+        activeFraction: quantizedFraction,
+        activeRevealedOpCount: clock.directorState.revealedOpCount,
         isPlaying: clock.isPlaying,
         sessionId: preload.sessionId,
         allowAiAnnotations: preload.permissions.allowAiAnnotations,
@@ -312,11 +391,41 @@ function CinematicLectureStageInner({
       preload.scope?.topicTitle,
       bookTitle,
       clock.activeSectionIndex,
-      clock.fraction,
+      quantizedFraction,
+      clock.directorState.revealedOpCount,
       clock.isPlaying,
       clock.selectSection,
       handleAnswerSectionQuiz,
     ]
+  );
+
+  const [flowNodes, setFlowNodes] = useState<Node[]>([]);
+
+  useEffect(() => {
+    setFlowNodes((prev) => {
+      if (graphNodes.length === 0 && prev.length === 0) return prev;
+      const prevById = new Map(prev.map((n) => [n.id, n]));
+      return graphNodes.map((next) => {
+        const existing = prevById.get(next.id);
+        if (!existing) return next;
+        return {
+          ...existing,
+          ...next,
+          position: next.position,
+          measured: existing.measured,
+          width: existing.width,
+          height: existing.height,
+          selected: existing.selected,
+        };
+      });
+    });
+  }, [graphNodes]);
+
+  const handleNodesChange: OnNodesChange<Node> = useCallback(
+    (changes: NodeChangeset<Node>) => {
+      setFlowNodes((nds) => changes.applyTo(nds));
+    },
+    []
   );
 
   const focusSection =
@@ -378,50 +487,80 @@ function CinematicLectureStageInner({
     clock.setPlaybackSpeed(SPEEDS[(idx + 1) % SPEEDS.length]);
   };
 
+  const activeCheckIn =
+    activeCheckInCueKey !== null ? clock.directorState.socraticCheckIn : null;
+  const isDirectTalkMode =
+    !clock.isOverview &&
+    !isFreeRoam &&
+    (liveBridge.isLiveActive ||
+      Boolean(activeCheckIn) ||
+      clock.directorState.stageMode === "direct_talk");
+  const activeThoughtBubble =
+    isDirectTalkMode && !activeCheckIn && !liveBridge.isLiveActive
+      ? clock.directorState.activeThoughtBubble
+      : null;
+  const hasRightPanelCard = Boolean(activeThoughtBubble || activeCheckIn);
+
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--study-bg)] text-[var(--study-text)]">
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--study-canvas-bg)] text-[var(--study-text)]">
       <div className="relative flex-1 min-h-0">
-        <ReactFlow
-          nodes={nodes}
-          edges={edges}
-          nodeTypes={STAGE_NODE_TYPES}
-          onlyRenderVisibleElements
-          minZoom={0.28}
-          maxZoom={1.7}
-          onMoveStart={(event) => {
-            if (event) setIsFreeRoam(true);
+        {/* Clean studio backdrop revealed smoothly during Direct Talk Mode */}
+        <div
+          className={`pointer-events-none absolute inset-0 z-0 transition-opacity duration-500 ${
+            isDirectTalkMode ? "opacity-100" : "opacity-0"
+          }`}
+          style={{
+            background:
+              "radial-gradient(circle at 38% 55%, rgba(249,115,22,0.11), transparent 58%), radial-gradient(circle at 80% 35%, rgba(148,163,184,0.1), transparent 52%), var(--study-canvas-bg)",
           }}
-          proOptions={{ hideAttribution: true }}
+        />
+
+        <div
+          className={`absolute inset-0 z-10 transition-all duration-500 ease-out ${
+            isDirectTalkMode
+              ? "pointer-events-none scale-[0.98] opacity-0"
+              : "scale-100 opacity-100"
+          }`}
         >
-          <Background
-            variant={BackgroundVariant.Dots}
-            gap={22}
-            size={1.2}
-            color="rgba(148,163,184,0.22)"
-          />
-          <Controls showInteractive={false} position="top-left" />
-          <VirtualCameraRig
-            shot={clock.directorState.shot}
-            sectionIndex={clock.activeSectionIndex}
-            totalBeats={preload.outline.length}
-            hasThought={Boolean(clock.activeSection?.thoughtWidget)}
-            hasQuiz={Boolean(clock.activeSection?.quizSpec)}
-            hasExhibit={Boolean(clock.activeSection?.layeredExhibit)}
-            isOverview={clock.isOverview}
-            isFreeRoam={isFreeRoam}
-            onResumeFollow={() => {
-              clock.setIsOverview(false);
-              setIsFreeRoam(false);
+          <ReactFlow
+            className="lecturer-react-flow"
+            nodes={flowNodes}
+            edges={edges}
+            nodeTypes={STAGE_NODE_TYPES}
+            onNodesChange={handleNodesChange}
+            minZoom={0.28}
+            maxZoom={1.7}
+            onMoveStart={(event) => {
+              if (event) setIsFreeRoam(true);
             }}
-          />
-        </ReactFlow>
+            proOptions={{ hideAttribution: true }}
+          >
+            <Background
+              variant={BackgroundVariant.Dots}
+              gap={22}
+              size={1.2}
+              color="var(--study-canvas-dot)"
+            />
+            <Controls showInteractive={false} position="top-left" />
+            <VirtualCameraRig
+              shot={clock.directorState.shot}
+              sectionIndex={clock.activeSectionIndex}
+              totalBeats={preload.outline.length}
+              hasThought={Boolean(clock.activeSection?.thoughtWidget)}
+              hasQuiz={Boolean(clock.activeSection?.quizSpec)}
+              hasExhibit={Boolean(clock.activeSection?.layeredExhibit)}
+              isOverview={clock.isOverview}
+              isFreeRoam={isFreeRoam}
+              onResumeFollow={() => {
+                clock.setIsOverview(false);
+                setIsFreeRoam(false);
+              }}
+            />
+          </ReactFlow>
+        </div>
 
         <DoctorRoamer
-          mode={
-            liveBridge.isLiveActive || clock.directorState.shot === "doctor_closeup"
-              ? "doctor_focus"
-              : "canvas_focus"
-          }
+          mode={isDirectTalkMode ? "doctor_focus" : "canvas_focus"}
           mood={
             liveBridge.isLiveActive
               ? liveBridge.voiceStatus === "speaking"
@@ -440,8 +579,91 @@ function CinematicLectureStageInner({
           targetNodeId={clock.directorState.focusTarget}
           gesture={clock.directorState.gesture}
           pointerFraction={clock.fraction}
+          hasThoughtBubble={hasRightPanelCard}
           getAudioLevels={getAudioLevels}
         />
+
+        {/* Right-panel Thought Bubble shown smoothly in Direct Talk Mode */}
+        {activeThoughtBubble && (
+          <div className="pointer-events-none absolute right-6 top-1/2 z-30 hidden w-[min(360px,42%)] -translate-y-1/2 animate-in fade-in slide-in-from-right-4 duration-500 sm:block">
+            <div className="pointer-events-auto rounded-3xl border-2 border-[var(--study-border-strong)] bg-[var(--study-surface-solid)]/95 p-5 shadow-[var(--study-shadow-lg)] backdrop-blur-xl">
+              <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-[color:var(--orange)]/40 bg-[color:var(--orange)]/12 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[color:var(--orange)]">
+                <Sparkles className="size-3" />
+                <span>{activeThoughtBubble.label}</span>
+              </div>
+              <p className="text-sm font-medium leading-relaxed text-[var(--study-text)]">
+                <BiDiText text={activeThoughtBubble.insight} />
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Proactive Socratic Check-In card in Direct Talk Mode */}
+        {activeCheckIn && (
+          <div className="pointer-events-none absolute right-4 top-1/2 z-30 w-[min(380px,90%)] -translate-y-1/2 animate-in fade-in slide-in-from-right-4 duration-300 sm:right-6">
+            <div className="pointer-events-auto space-y-3 rounded-3xl border-2 border-[color:var(--orange)] bg-[var(--study-surface-solid)]/98 p-5 shadow-[var(--study-shadow-lg)] backdrop-blur-xl">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[color:var(--orange)]/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[color:var(--orange)]">
+                  <MessageCircleQuestion className="size-3" />
+                  <span>Dr. Ascleon Check-In</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCheckInCueKey(null);
+                    if (!clock.isPlaying) clock.togglePlay();
+                  }}
+                  className="cursor-pointer text-[11px] font-semibold text-[var(--study-text-muted)] hover:text-[var(--study-text)]"
+                >
+                  Skip
+                </button>
+              </div>
+              <p className="text-sm font-semibold leading-relaxed text-[var(--study-text)]">
+                <BiDiText text={activeCheckIn.prompt} />
+              </p>
+              {activeCheckIn.options && activeCheckIn.options.length > 0 && (
+                <div className="space-y-1.5">
+                  {activeCheckIn.options.map((opt, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setActiveCheckInCueKey(null);
+                        if (!clock.isPlaying) clock.togglePlay();
+                      }}
+                      className="w-full cursor-pointer rounded-xl border border-[var(--study-border)] bg-[var(--study-surface-muted)] px-3 py-2 text-left text-xs font-medium transition hover:border-[color:var(--orange)]"
+                    >
+                      <BiDiText text={opt} />
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCheckInCueKey(null);
+                    void liveBridge.startLiveInterruption();
+                  }}
+                  className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[color:var(--orange)] px-3 py-2 text-xs font-bold text-[color:var(--ink)]"
+                >
+                  <Mic className="size-3.5" />
+                  <span>Answer by Voice</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCheckInCueKey(null);
+                    if (!clock.isPlaying) clock.togglePlay();
+                  }}
+                  className="cursor-pointer rounded-xl border border-[var(--study-border)] px-3 py-2 text-xs font-semibold hover:bg-[var(--study-glass-hover)]"
+                >
+                  Continue
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {liveBridge.isLiveActive && (
           <div className="pointer-events-none absolute inset-x-4 top-3 z-30 flex justify-center">
@@ -526,6 +748,40 @@ function CinematicLectureStageInner({
             </button>
           </div>
         )}
+
+        {!clock.needsAudioUnlock &&
+          (clock.audioError || clock.isVirtualClock) &&
+          clock.activeSection && (
+            <div className="pointer-events-none absolute inset-x-0 top-14 z-30 flex justify-center px-3">
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-amber-500/60 bg-[var(--study-surface-solid)]/95 px-3.5 py-2 text-xs shadow-[var(--study-shadow-lg)] backdrop-blur-md">
+                <span className="font-medium text-[var(--study-text-soft)]">
+                  {retryFeedback
+                    ? retryFeedback
+                    : clock.isVirtualClock
+                      ? "Reading silently (user opt-in)"
+                      : "Voice paused — audio unavailable for this beat"}
+                </span>
+                <button
+                  type="button"
+                  disabled={isRetryingVoice}
+                  onClick={() => void handleReconnectVoice()}
+                  className="flex cursor-pointer items-center gap-1 rounded-full bg-[color:var(--orange)] px-3 py-1 text-[11px] font-bold text-[color:var(--ink)] disabled:opacity-60"
+                >
+                  {isRetryingVoice && <Loader2 className="size-3 animate-spin" />}
+                  <span>Reconnect Voice</span>
+                </button>
+                {clock.audioError && !clock.isVirtualClock && (
+                  <button
+                    type="button"
+                    onClick={clock.enableSilentMode}
+                    className="cursor-pointer rounded-full border border-[var(--study-border)] px-2.5 py-1 text-[11px] font-semibold text-[var(--study-text-muted)] hover:bg-[var(--study-glass-hover)]"
+                  >
+                    Continue silently
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
         {clock.activeCue?.text && (
           <div className="pointer-events-none absolute inset-x-4 bottom-20 z-20 flex justify-center">
@@ -693,6 +949,26 @@ function CinematicLectureStageInner({
             >
               <BookOpen className="size-3.5" />
               <span>PDF</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setHandsFree((prev) => !prev);
+                setActiveCheckInCueKey(null);
+              }}
+              className={`flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold ${
+                handsFree
+                  ? "border-[color:var(--orange)] bg-[color:var(--orange)]/15 text-[color:var(--orange)]"
+                  : "border-[var(--study-border)] hover:bg-[var(--study-glass-hover)]"
+              }`}
+              title={
+                handsFree
+                  ? "Hands-free ON (skips proactive check-in pauses)"
+                  : "Hands-free OFF (Dr. Ascleon pauses for Socratic check-ins)"
+              }
+            >
+              <span>{handsFree ? "Continuous" : "Check-ins"}</span>
             </button>
 
             <button

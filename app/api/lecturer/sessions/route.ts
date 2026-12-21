@@ -9,6 +9,7 @@ import LectureSession from "@/database/models/lecture-session.model";
 import { computeScopeHash } from "@/lib/lecturer/hash";
 import { getLecturerAccess } from "@/lib/lecturer/feature-gate";
 import {
+  buildCuesFromNarration,
   buildInitialBeatOutlineFromSegments,
   compileLectureOutline,
   compileLectureSection,
@@ -18,7 +19,10 @@ import {
 import { checkAndClaimLecturerAccess, refundCredits } from "@/lib/usage.server";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
-import { resolveProfessorVoiceId } from "@/lib/lecturer/bilingual-voice";
+import {
+  resolveProfessorVoiceId,
+  synthesizeLecturerBeatAudio,
+} from "@/lib/lecturer/bilingual-voice";
 import {
   LECTURER_LIVE_PIPELINE_VERSION,
   LectureScopeSchema,
@@ -33,6 +37,7 @@ const CreateLecturerSessionSchema = z.object({
   bookId: z.string().min(1),
   scope: LectureScopeSchema.optional(),
   currentPage: z.number().int().min(1).default(1),
+  totalPages: z.number().int().min(1).max(10000).optional(),
   language: z.enum(["en", "ar", "mixed"]).default("en"),
   voiceId: z.string().optional(),
   mode: z.enum(["live", "legacy"]).optional().default("live"),
@@ -141,7 +146,21 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const totalPages = Math.max(1, Number(book.totalPages) || 1);
+    const totalPages = Math.max(
+      1,
+      Number(book.totalPages) || 1,
+      parsed.data.totalPages || 1,
+      parsed.data.scope?.endPage || 1
+    );
+    if (
+      parsed.data.totalPages &&
+      parsed.data.totalPages > (Number(book.totalPages) || 0)
+    ) {
+      await Book.updateOne(
+        { _id: book._id },
+        { $set: { totalPages: parsed.data.totalPages } }
+      ).catch(() => {});
+    }
     const scope = resolveLectureScope({
       book,
       currentPage,
@@ -186,7 +205,8 @@ export async function POST(req: NextRequest) {
             existingBoard &&
               Array.isArray(existingBoard.sections) &&
               existingBoard.sections.length > 0 &&
-              (existingBoard.sections[0] as unknown as { status?: string } | undefined)?.status === "ready"
+              (existingBoard.sections[0] as unknown as { status?: string; audioUrl?: string } | undefined)?.status === "ready" &&
+              Boolean((existingBoard.sections[0] as unknown as { audioUrl?: string } | undefined)?.audioUrl)
           );
 
     const access = await checkAndClaimLecturerAccess({
@@ -326,12 +346,65 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Fast path: resume existing session immediately
+    // Fast path: resume existing session immediately (healing silent Section 0 if needed)
     if (existingSession && existingBoard) {
       const encoder = new TextEncoder();
       const existingSections = Array.isArray(existingBoard.sections)
-        ? (existingBoard.sections as unknown as LectureSectionSpec[])
+        ? [...(existingBoard.sections as unknown as LectureSectionSpec[])]
         : [];
+      let resolvedPinnedModel = existingSession.pinnedTtsModel;
+      const firstSec = existingSections[0];
+      if (
+        firstSec &&
+        firstSec.status === "ready" &&
+        !firstSec.audioUrl &&
+        firstSec.narrationScript?.trim()
+      ) {
+        try {
+          const audioResult = await synthesizeLecturerBeatAudio({
+            lessonId: String(existingBoard._id),
+            sectionIndex: 0,
+            narration: firstSec.narrationScript,
+            language: existingSession.language,
+            voiceId: resolveProfessorVoiceId(existingSession.voiceId),
+            preferredModel: existingSession.pinnedTtsModel,
+            strictPin: false,
+          });
+          const healedFirst: LectureSectionSpec = {
+            ...firstSec,
+            audioUrl: audioResult.audioUrl,
+            audioDurationMs: audioResult.audioDurationMs,
+            cues: buildCuesFromNarration(
+              0,
+              firstSec.narrationScript,
+              audioResult.audioDurationMs
+            ),
+          };
+          existingSections[0] = healedFirst;
+          await LessonBoard.updateOne(
+            { _id: existingBoard._id },
+            {
+              $set: {
+                "sections.0": healedFirst,
+                lastAccessedAt: new Date(),
+              },
+            }
+          );
+          if (audioResult.model && !resolvedPinnedModel) {
+            resolvedPinnedModel = audioResult.model;
+            await LectureSession.updateOne(
+              { _id: existingSession._id },
+              { $set: { pinnedTtsModel: audioResult.model } }
+            );
+          }
+        } catch (healErr) {
+          console.warn(
+            "[Lecturer] Audio heal failed for cached section 0:",
+            healErr instanceof Error ? healErr.message : healErr
+          );
+        }
+      }
+
       const stream = new ReadableStream({
         start(controller) {
           controller.enqueue(
@@ -360,7 +433,7 @@ export async function POST(req: NextRequest) {
                     type: "section_ready",
                     sectionIndex: sec.sectionIndex,
                     section: sec,
-                    pinnedTtsModel: existingSession.pinnedTtsModel,
+                    pinnedTtsModel: resolvedPinnedModel,
                   }) + "\n"
                 )
               );
@@ -512,7 +585,7 @@ export async function POST(req: NextRequest) {
           let section0: LectureSectionSpec;
           let ttsModel: string | undefined;
 
-          if (existingSection0 && existingSection0.status === "ready") {
+          if (existingSection0 && existingSection0.status === "ready" && existingSection0.audioUrl) {
             section0 = existingSection0 as LectureSectionSpec;
           } else {
             const compiled = await compileLectureSection({
