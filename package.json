@@ -19,6 +19,7 @@
     "@types/pngjs": "^6.0.5",
     "@types/three": "^0.187.0",
     "@vapi-ai/web": "^2.7.1",
+    "@vercel/analytics": "^2.0.1",
     "@vercel/blob": "^2.3.1",
     "@xyflow/react": "^13.0.3",
     "class-variance-authority": "^0.7.1",
