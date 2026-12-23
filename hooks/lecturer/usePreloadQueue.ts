@@ -394,14 +394,31 @@ export function usePreloadQueue({
 
         if (controller.signal.aborted) return;
 
-        if (!resolvedSessionId || !cachedReady.has(0)) {
-          throw new Error("Opening beat failed to prepare");
+        if (!resolvedSessionId) {
+          throw new Error("Failed to initialize lecture session");
         }
 
-        // Beat 0 + Beat 1 Readiness Gate: preload Beat 1 before opening the curtain
+        // Compile Beat 0 in its own dedicated /compile-section request (avoids 60s Vercel timeout
+        // when outline + Beat 0 ran in the same function, and recovers cleanly on Retry Preparation)
+        if (!cachedReady.has(0)) {
+          setChecklist((prev) => ({ ...prev, beat0_ready: "active" }));
+          const beat0 = await compileSection(resolvedSessionId, 0, controller.signal, false, 2);
+          if (controller.signal.aborted) return;
+          if (!beat0) {
+            throw new Error("Opening beat failed to prepare");
+          }
+          cachedReady.add(0);
+          setChecklist((prev) => ({
+            ...prev,
+            beat0_ready: "done",
+            beat1_ready: resolvedOutline.length > 1 ? "active" : "done",
+          }));
+        }
+
+        // Beat 0 + Beat 1 Readiness Gate: preload Beat 1 (with Beat 0 ledger) before opening the curtain
         if (resolvedOutline.length > 1 && !cachedReady.has(1)) {
           setChecklist((prev) => ({ ...prev, beat1_ready: "active" }));
-          await compileSection(resolvedSessionId, 1, controller.signal);
+          await compileSection(resolvedSessionId, 1, controller.signal, false, 2);
         }
 
         if (controller.signal.aborted) return;

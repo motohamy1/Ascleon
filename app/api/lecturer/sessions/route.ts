@@ -12,11 +12,10 @@ import {
   buildCuesFromNarration,
   buildInitialBeatOutlineFromSegments,
   compileLectureOutline,
-  compileLectureSection,
   LECTURER_PIPELINE_VERSION,
   resolveLectureScope,
 } from "@/lib/lecturer/compiler";
-import { checkAndClaimLecturerAccess, refundCredits } from "@/lib/usage.server";
+import { checkAndClaimLecturerAccess } from "@/lib/usage.server";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
 import {
@@ -542,7 +541,7 @@ export async function POST(req: NextRequest) {
         voiceId,
         outline,
         isFreeTrial: access.isFreeTrial && !access.isReplay,
-        status: "bootstrapping",
+        status: "active",
       });
     } catch (createErr: unknown) {
       const mongoCode =
@@ -564,109 +563,46 @@ export async function POST(req: NextRequest) {
 
     const encoder = new TextEncoder();
     const createdIsFreeTrial = Boolean(sessionDoc.isFreeTrial);
+    const cachedSections = Array.isArray(board?.sections)
+      ? (board!.sections as unknown as Array<LectureSectionSpec | undefined>)
+      : [];
+
+    // Decoupled fast-return stream: emit outline + any already-cached ready beats immediately
+    // so Beat 0 compiles in its own dedicated /compile-section invocation (avoids 60s Vercel timeout).
     const stream = new ReadableStream({
-      async start(controller) {
-        try {
-          controller.enqueue(
-            encoder.encode(
-              JSON.stringify({
-                type: "outline_ready",
-                sessionId: String(sessionDoc._id),
-                lessonBoardId: String(board!._id),
-                scope,
-                scopeHash,
-                outline,
-                permissions: sessionDoc.permissions,
-                viewport: sessionDoc.viewport,
-                detourNodes: [],
-                currentSectionIndex: 0,
-                currentOffsetMs: 0,
-                isFreeTrial: createdIsFreeTrial,
-              }) + "\n"
-            )
-          );
-
-          const existingSection0 =
-            (board?.sections?.[0] as unknown as LectureSectionSpec | undefined) || null;
-          let section0: LectureSectionSpec;
-          let ttsModel: string | undefined;
-
-          if (existingSection0 && existingSection0.status === "ready" && existingSection0.audioUrl) {
-            section0 = existingSection0 as LectureSectionSpec;
-          } else {
-            const compiled = await compileLectureSection({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            JSON.stringify({
+              type: "outline_ready",
+              sessionId: String(sessionDoc._id),
               lessonBoardId: String(board!._id),
-              sectionIndex: 0,
-              outlineItem: outline[0],
-              masterOutline: outline,
-              previousBeatsLedger: [],
-              bookTitle: book.title,
               scope,
-              language,
-              voiceId,
-              segments,
-            });
-            section0 = compiled.section;
-            ttsModel = compiled.ttsModel;
-
-            await LessonBoard.updateOne(
-              { _id: board!._id },
-              {
-                $set: {
-                  "sections.0": section0,
-                  lastAccessedAt: new Date(),
-                },
-              }
+              scopeHash,
+              outline,
+              permissions: sessionDoc.permissions,
+              viewport: sessionDoc.viewport,
+              detourNodes: [],
+              currentSectionIndex: 0,
+              currentOffsetMs: 0,
+              isFreeTrial: createdIsFreeTrial,
+            }) + "\n"
+          )
+        );
+        for (const sec of cachedSections) {
+          if (sec && sec.status === "ready" && sec.audioUrl) {
+            controller.enqueue(
+              encoder.encode(
+                JSON.stringify({
+                  type: "section_ready",
+                  sectionIndex: sec.sectionIndex,
+                  section: sec,
+                }) + "\n"
+              )
             );
           }
-
-          await LectureSession.updateOne(
-            { _id: sessionDoc._id },
-            {
-              $set: {
-                ...(ttsModel ? { pinnedTtsModel: ttsModel } : {}),
-                status: "active",
-              },
-            }
-          );
-
-          controller.enqueue(
-            encoder.encode(
-              JSON.stringify({
-                type: "section_ready",
-                sectionIndex: 0,
-                section: section0,
-                pinnedTtsModel: ttsModel,
-              }) + "\n"
-            )
-          );
-          controller.close();
-        } catch (streamErr) {
-          // Roll back trial claim and credits on unrecoverable Section 0 failure
-          if (createdIsFreeTrial) {
-            await LectureSession.deleteOne({ _id: sessionDoc._id }).catch(() => {});
-          } else {
-            await LectureSession.updateOne(
-              { _id: sessionDoc._id },
-              { $set: { status: "failed" } }
-            ).catch(() => {});
-          }
-          if (access.creditsCharged > 0) {
-            await refundCredits(userId, access.creditsCharged).catch(() => {});
-          }
-          controller.enqueue(
-            encoder.encode(
-              JSON.stringify({
-                type: "error",
-                error:
-                  streamErr instanceof Error
-                    ? streamErr.message
-                    : "Failed to prepare lecture section",
-              }) + "\n"
-            )
-          );
-          controller.close();
         }
+        controller.close();
       },
     });
 
