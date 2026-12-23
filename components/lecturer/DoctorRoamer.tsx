@@ -5,9 +5,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { configureStudioRenderer, createStudioEnvironment } from "@/lib/board/scene3d/studio-lighting";
 import {
-  idlePose,
   isSegmentDone,
-  moodEnergy,
   nearestPerch,
   planEdgeTour,
   planLeap,
@@ -36,19 +34,29 @@ interface DoctorRoamerProps {
   gesture?: DoctorGestureKind;
   pointerFraction?: number;
   hasThoughtBubble?: boolean;
-  getAudioLevels: () => { inputRms: number; outputRms: number; mouthOpen?: number };
+  getAudioLevels: () => {
+    inputRms: number;
+    outputRms: number;
+    mouthOpen?: number;
+    f1Low?: number;
+    f2Mid?: number;
+    sibilantHigh?: number;
+  };
 }
 
 interface RigBones {
   head?: THREE.Object3D;
   neck?: THREE.Object3D;
   spine?: THREE.Object3D;
+  leftShoulder?: THREE.Object3D;
+  rightShoulder?: THREE.Object3D;
   rightArm?: THREE.Object3D;
   rightForeArm?: THREE.Object3D;
   rightHand?: THREE.Object3D;
   leftArm?: THREE.Object3D;
   leftForeArm?: THREE.Object3D;
   leftHand?: THREE.Object3D;
+  pointerSocket?: THREE.Object3D;
 }
 
 interface MorphBinding {
@@ -69,37 +77,37 @@ function createTeacherPointerStick(): {
   const group = new THREE.Group();
   group.name = "ascleon-teacher-stick";
 
-  const shaftGeo = new THREE.CylinderGeometry(0.008, 0.015, 0.62, 12);
-  shaftGeo.translate(0, 0.31, 0);
+  const shaftGeo = new THREE.CylinderGeometry(0.011, 0.018, 0.72, 12);
+  shaftGeo.translate(0, 0.36, 0);
   const shaftMat = new THREE.MeshStandardMaterial({
-    color: 0x5c3a21,
-    roughness: 0.45,
-    metalness: 0.08,
+    color: 0x6b4423,
+    roughness: 0.42,
+    metalness: 0.1,
   });
   const shaft = new THREE.Mesh(shaftGeo, shaftMat);
 
-  const gripGeo = new THREE.CylinderGeometry(0.0165, 0.0165, 0.12, 12);
-  gripGeo.translate(0, 0.06, 0);
+  const gripGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.14, 12);
+  gripGeo.translate(0, 0.07, 0);
   const gripMat = new THREE.MeshStandardMaterial({
     color: 0x1e293b,
-    roughness: 0.72,
-    metalness: 0.1,
+    roughness: 0.7,
+    metalness: 0.12,
   });
   const grip = new THREE.Mesh(gripGeo, gripMat);
 
-  const tipGeo = new THREE.ConeGeometry(0.014, 0.055, 12);
-  tipGeo.translate(0, 0.645, 0);
+  const tipGeo = new THREE.ConeGeometry(0.018, 0.068, 12);
+  tipGeo.translate(0, 0.75, 0);
   const tipMat = new THREE.MeshStandardMaterial({
     color: 0xf97316,
     emissive: 0xf97316,
-    emissiveIntensity: 0.35,
-    roughness: 0.28,
+    emissiveIntensity: 0.42,
+    roughness: 0.25,
     metalness: 0.65,
   });
   const tip = new THREE.Mesh(tipGeo, tipMat);
 
   group.add(shaft, grip, tip);
-  group.visible = false;
+  group.visible = true;
   return {
     group,
     geometries: [shaftGeo, gripGeo, tipGeo],
@@ -153,10 +161,6 @@ export function DoctorRoamer({
 }: DoctorRoamerProps) {
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const hitRef = useRef<HTMLDivElement | null>(null);
-  const beamSvgRef = useRef<SVGSVGElement | null>(null);
-  const beamLineRef = useRef<SVGLineElement | null>(null);
-  const beamOriginRef = useRef<SVGCircleElement | null>(null);
-  const beamDotRef = useRef<SVGCircleElement | null>(null);
   const liveRef = useRef({
     mode,
     mood,
@@ -201,7 +205,12 @@ export function DoctorRoamer({
 
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        premultipliedAlpha: true,
+        powerPreference: "high-performance",
+      });
     } catch {
       return;
     }
@@ -272,12 +281,15 @@ export function DoctorRoamer({
             else if (bName === "neck" && !rigBones.neck) rigBones.neck = obj;
             else if ((bName === "spine" || bName === "spine1" || bName === "spine2") && !rigBones.spine)
               rigBones.spine = obj;
+            else if (bName === "leftshoulder" && !rigBones.leftShoulder) rigBones.leftShoulder = obj;
+            else if (bName === "rightshoulder" && !rigBones.rightShoulder) rigBones.rightShoulder = obj;
             else if (bName === "rightarm" && !rigBones.rightArm) rigBones.rightArm = obj;
             else if (bName === "rightforearm" && !rigBones.rightForeArm) rigBones.rightForeArm = obj;
             else if (bName === "righthand" && !rigBones.rightHand) rigBones.rightHand = obj;
             else if (bName === "leftarm" && !rigBones.leftArm) rigBones.leftArm = obj;
             else if (bName === "leftforearm" && !rigBones.leftForeArm) rigBones.leftForeArm = obj;
             else if (bName === "lefthand" && !rigBones.leftHand) rigBones.leftHand = obj;
+            else if (bName === "pointersocket" && !rigBones.pointerSocket) rigBones.pointerSocket = obj;
           }
 
           const mesh = obj as THREE.Mesh;
@@ -333,11 +345,21 @@ export function DoctorRoamer({
         model.position.set(0, MODEL_FEET_OFFSET - (box.max.y + box.min.y) * 0.5 * k, 0);
         pivot.add(model);
 
-        const stickHand = rigBones.leftHand || rigBones.rightHand;
+        const stickHand = rigBones.pointerSocket || rigBones.leftHand || rigBones.rightHand;
         if (stickHand) {
+          // Mount stick cleanly in the PointerSocket / free hand oriented outward & upward away from the face
           stickHand.add(pointerStick.group);
-          pointerStick.group.position.set(0, 0.02, 0);
-          pointerStick.group.scale.setScalar(1 / Math.max(0.05, k));
+          if (rigBones.pointerSocket) {
+            pointerStick.group.position.set(0, 0, 0);
+            pointerStick.group.rotation.set(0, 0, 0);
+          } else {
+            pointerStick.group.position.set(0.025, 0.04, 0.03);
+            pointerStick.group.rotation.set(0.32, 0, -0.45);
+          }
+          pointerStick.group.scale.setScalar(0.95 / Math.max(0.05, k));
+        } else {
+          stickFallbackMount.position.set(0.28, 0.54, 0.14);
+          pointerStick.group.rotation.set(0.18, 0, -0.48);
         }
         pivot.visible = true;
       },
@@ -588,54 +610,42 @@ export function DoctorRoamer({
         }
       }
 
-      const liveLevels = live.status === "speaking" && !live.isPaused
-        ? live.getAudioLevels()
-        : { inputRms: 0, outputRms: 0, mouthOpen: 0 };
+      const liveLevels =
+        live.status === "speaking" && !live.isPaused
+          ? live.getAudioLevels()
+          : { inputRms: 0, outputRms: 0, mouthOpen: 0, f1Low: 0, f2Mid: 0, sibilantHigh: 0 };
+      const f1Low = liveLevels.f1Low ?? liveLevels.mouthOpen ?? liveLevels.outputRms * 1.4;
+      const f2Mid = liveLevels.f2Mid ?? liveLevels.outputRms * 1.2;
+      const sibilantHigh = liveLevels.sibilantHigh ?? 0;
       const targetMouth = Math.max(
         0,
-        Math.min(1, liveLevels.mouthOpen ?? liveLevels.outputRms * 1.4)
+        Math.min(1, (liveLevels.mouthOpen ?? f1Low) - sibilantHigh * 0.25)
       );
-      smoothMouthOpen += (targetMouth - smoothMouthOpen) * 0.32;
+      smoothMouthOpen += (targetMouth - smoothMouthOpen) * 0.36;
 
       if (!pose) {
-        const base = s.rest.kind === "point" && s.wantKey === "stage" ? { ...stagePoint() } : resolve(s.rest);
+        const base =
+          s.rest.kind === "point" && s.wantKey === "stage" ? { ...stagePoint() } : resolve(s.rest);
         const bx = base ? base.x : s.x;
         const by = base ? base.y : s.y;
-        const speaking = live.status === "speaking" && !live.isPaused;
-        const outputLevel = speaking ? liveLevels.outputRms : 0;
-        const talk = idlePose({
-          timeSec,
-          speaking,
-          level: outputLevel,
-          energy: moodEnergy(live.mood),
-          paused: live.isPaused,
-        });
-        const sinceLand = now - s.landedAt;
-        const settle = sinceLand < 0.5 ? Math.exp(-sinceLand * 9) * Math.cos(sinceLand * 22) * 0.09 : 0;
-        const moodRoll =
-          live.isPaused
-            ? 0
-            : live.mood === "drawing"
-              ? -0.05
-              : live.mood === "questioning"
-                ? 0.04
-                : 0;
+        // Firmly planted stance: zero whole-body shaking, bouncing, squash/stretch, or trunk rocking.
+        // Only the mouth, head, and shoulders animate with speech.
         const faceYaw =
           live.mode === "doctor_focus"
             ? 0
             : live.mood === "questioning"
               ? 0
               : live.mood === "drawing"
-                ? -0.22
-                : -0.32;
+                ? -0.14
+                : -0.18;
         prevFaceYaw += (faceYaw - prevFaceYaw) * 0.08;
         pose = {
           x: bx,
-          y: by - talk.lift,
-          roll: (speaking ? talk.roll : Math.sin(timeSec * 0.9) * 0.012) + moodRoll,
-          yaw: (speaking ? talk.yaw : Math.sin(timeSec * 0.55) * 0.06) + prevFaceYaw,
-          squash: talk.squash - settle,
-          lift: talk.lift,
+          y: by,
+          roll: 0,
+          yaw: prevFaceYaw,
+          squash: 1,
+          lift: 0,
           moving: false,
         };
       }
@@ -644,28 +654,27 @@ export function DoctorRoamer({
         const c = clampToView({ x: pose.x, y: pose.y });
         pose = { ...pose, x: c.x, y: c.y };
         s.x = pose.x;
-        s.y = pose.y + (s.queue.length === 0 ? pose.lift : 0);
+        s.y = pose.y;
       }
       s.pose = pose;
 
       const px = pose.x;
       const py = height - pose.y;
       const scale = s.size / MODEL_HEIGHT;
-      const sq = Math.max(0.6, pose.squash);
       pivot.position.set(px, py, 0);
-      pivot.rotation.set(0, pose.yaw, pose.roll);
-      pivot.scale.set(scale / Math.sqrt(sq), scale * sq, scale);
+      pivot.rotation.set(0, pose.yaw, 0);
+      pivot.scale.set(scale, scale, scale);
 
-      const groundY = height - (pose.y + pose.lift);
+      const groundY = height - pose.y;
       shadow.position.set(px, groundY + s.size * 0.01, -1);
       shadow.scale.set(s.size * 0.5, s.size * 0.12, 1);
-      shadowMat.opacity = s.held ? 0 : Math.max(0, 0.9 - pose.lift / 220);
+      shadowMat.opacity = s.held ? 0 : 0.65;
 
       hit.style.width = `${s.size * 0.55}px`;
       hit.style.height = `${s.size}px`;
       hit.style.transform = `translate(${px - s.size * 0.275}px, ${pose.y - s.size}px)`;
 
-      // Offline-rigged contract: drive ARKit/Oculus visemes + Mixamo upper-body bones when present
+      // Formant-driven facial lip-sync (beak/mouth only — F1 jawOpen, F2 smile, ratio funnel)
       for (const b of mouthMorphs) {
         if (b.mesh.morphTargetInfluences) {
           b.mesh.morphTargetInfluences[b.index] = smoothMouthOpen;
@@ -673,110 +682,67 @@ export function DoctorRoamer({
       }
       for (const b of funnelMorphs) {
         if (b.mesh.morphTargetInfluences) {
-          b.mesh.morphTargetInfluences[b.index] = smoothMouthOpen * 0.25 * (0.5 + 0.5 * Math.sin(timeSec * 9));
+          const roundness = Math.max(0, Math.min(1, f1Low - f2Mid * 0.45));
+          b.mesh.morphTargetInfluences[b.index] = smoothMouthOpen * 0.42 * roundness;
         }
       }
       for (const b of smileMorphs) {
         if (b.mesh.morphTargetInfluences) {
-          const warmSmile = live.gesture === "celebrate" || live.gesture === "podium_talk" ? 0.32 : 0.14;
-          b.mesh.morphTargetInfluences[b.index] = warmSmile;
+          const baseSmile =
+            live.gesture === "celebrate" || live.gesture === "podium_talk" ? 0.26 : 0.12;
+          const dynamicSmile = Math.max(0, Math.min(0.45, baseSmile + f2Mid * 0.22));
+          b.mesh.morphTargetInfluences[b.index] = dynamicSmile;
         }
       }
 
       if (hasRigBones) {
-        const speakWave = live.status === "speaking" && !live.isPaused
-          ? Math.sin(timeSec * 5.2) * (0.12 + smoothMouthOpen * 0.22)
-          : 0;
-        const breathe = Math.sin(timeSec * 1.9) * 0.03;
+        const isSpeakingNow = live.status === "speaking" && !live.isPaused;
+        const speechEmphasis = isSpeakingNow ? smoothMouthOpen : 0;
+        const headNod = isSpeakingNow
+          ? Math.sin(timeSec * 3.8) * (0.04 + speechEmphasis * 0.11)
+          : Math.sin(timeSec * 1.1) * 0.015;
+        const shoulderLift = Math.sin(timeSec * 1.7) * 0.02 + speechEmphasis * 0.045;
 
         const applyOffset = (bone: THREE.Object3D | undefined, dx: number, dy: number, dz: number) => {
           if (!bone) return;
           const rest = restRotations.get(bone);
           if (!rest) return;
-          bone.rotation.x += (rest.x + dx - bone.rotation.x) * 0.16;
-          bone.rotation.y += (rest.y + dy - bone.rotation.y) * 0.16;
-          bone.rotation.z += (rest.z + dz - bone.rotation.z) * 0.16;
+          bone.rotation.x += (rest.x + dx - bone.rotation.x) * 0.14;
+          bone.rotation.y += (rest.y + dy - bone.rotation.y) * 0.14;
+          bone.rotation.z += (rest.z + dz - bone.rotation.z) * 0.14;
         };
 
-        applyOffset(rigBones.spine, breathe, 0, speakWave * 0.08);
+        // Keep trunk/spine strictly locked at rest rotation (zero body shake)
+        applyOffset(rigBones.spine, 0, 0, 0);
+
+        // Head & Neck: expressive speech-coupled nods and gaze toward student or board
+        applyOffset(rigBones.neck, headNod * 0.35, 0, 0);
         applyOffset(
           rigBones.head,
-          live.gesture === "thinking_bubble" ? -0.14 : speakWave * 0.18,
-          live.mode === "doctor_focus" ? Math.sin(timeSec * 0.8) * 0.06 : -0.18,
-          live.gesture === "ask_student" ? 0.09 : 0
+          live.gesture === "thinking_bubble" ? -0.1 : headNod * 0.75,
+          live.mode === "doctor_focus"
+            ? Math.sin(timeSec * 0.65) * 0.05
+            : -0.14,
+          live.gesture === "ask_student" ? 0.07 : Math.sin(timeSec * 0.9) * 0.02
         );
 
-        if (live.gesture === "point_board" || live.gesture === "perch_card" || live.gesture === "climb_exhibit") {
-          applyOffset(rigBones.leftArm, -0.42 + speakWave * 0.1, -0.18, 0.18);
-          applyOffset(rigBones.leftForeArm, -0.25 + Math.sin(timeSec * 3.1) * 0.1, 0, 0);
-          applyOffset(rigBones.rightArm, -0.05, 0, -0.04);
-        } else if (live.gesture === "thinking_bubble") {
-          applyOffset(rigBones.leftArm, -0.55, -0.25, 0.2);
-          applyOffset(rigBones.leftForeArm, -0.45, 0, 0);
-          applyOffset(rigBones.rightArm, -0.04, 0, -0.04);
-        } else if (live.gesture === "ask_student") {
-          applyOffset(rigBones.leftArm, -0.32 + speakWave * 0.18, -0.16, 0.18);
-          applyOffset(rigBones.rightArm, -0.12 - speakWave * 0.12, 0.08, -0.08);
-        } else {
-          applyOffset(rigBones.leftArm, -0.18 + speakWave * 0.24, -0.08, 0.1);
-          applyOffset(rigBones.leftForeArm, -0.22 + speakWave * 0.16, 0, 0);
-          applyOffset(rigBones.rightArm, -0.06 - speakWave * 0.1, 0.05, -0.05);
-          applyOffset(rigBones.rightForeArm, -0.08 - speakWave * 0.08, 0, 0);
+        // Shoulders only (gentle lift/emphasis — keep lower arms/hands steady to prevent face-vertex bleed)
+        if (rigBones.leftShoulder || rigBones.rightShoulder) {
+          applyOffset(rigBones.leftShoulder, -shoulderLift, 0, shoulderLift * 0.6);
+          applyOffset(rigBones.rightShoulder, -shoulderLift * 0.85, 0, -shoulderLift * 0.5);
         }
+
+        const armEmphasis = isSpeakingNow ? Math.sin(timeSec * 2.4) * (0.025 + speechEmphasis * 0.06) : 0;
+        applyOffset(rigBones.leftArm, -shoulderLift * 0.65 + armEmphasis, 0, shoulderLift * 0.4);
+        applyOffset(rigBones.rightArm, -shoulderLift * 0.55 - armEmphasis * 0.5, 0, -shoulderLift * 0.3);
+        applyOffset(rigBones.leftForeArm, 0, 0, 0);
+        applyOffset(rigBones.rightForeArm, 0, 0, 0);
+        applyOffset(rigBones.leftHand, 0, 0, 0);
+        applyOffset(rigBones.rightHand, 0, 0, 0);
       }
 
-      const showStick =
-        !live.isPaused &&
-        live.mode !== "doctor_focus" &&
-        (live.gesture === "point_board" ||
-          live.gesture === "perch_card" ||
-          live.gesture === "climb_exhibit");
-      pointerStick.group.visible = showStick;
-
-      const beamSvg = beamSvgRef.current;
-      const beamLine = beamLineRef.current;
-      const beamOrigin = beamOriginRef.current;
-      const beamDot = beamDotRef.current;
-      if (beamSvg && beamLine && beamOrigin && beamDot) {
-        const showPointer =
-          showStick &&
-          live.status === "speaking" &&
-          Boolean(live.targetNodeId);
-
-        const targetSelector = live.targetNodeId
-          ? `${NODE_SELECTOR}[data-id="${live.targetNodeId.replace(/"/g, '\\"')}"]`
-          : "";
-        const targetRect = showPointer && targetSelector ? rectOf(targetSelector) : null;
-
-        if (showPointer && targetRect) {
-          const frac = Math.max(0, Math.min(1, live.pointerFraction));
-          const sweepU = 0.22 + 0.56 * Math.sin(frac * Math.PI);
-          const sweepV = 0.26 + 0.48 * frac;
-          const originX = px + s.size * 0.16;
-          const originY = pose.y - s.size * 0.56;
-          const tx = targetRect.left + targetRect.width * sweepU;
-          const ty = targetRect.top + targetRect.height * sweepV;
-
-          if (showStick && !rigBones.leftHand && !rigBones.rightHand) {
-            const dx = tx - originX;
-            const dy = originY - ty;
-            const angle = Math.atan2(dx, Math.max(20, dy));
-            stickFallbackMount.rotation.z = Math.max(-1.35, Math.min(1.35, -angle));
-          }
-
-          beamLine.setAttribute("x1", originX.toFixed(1));
-          beamLine.setAttribute("y1", originY.toFixed(1));
-          beamLine.setAttribute("x2", tx.toFixed(1));
-          beamLine.setAttribute("y2", ty.toFixed(1));
-          beamOrigin.setAttribute("cx", originX.toFixed(1));
-          beamOrigin.setAttribute("cy", originY.toFixed(1));
-          beamDot.setAttribute("cx", tx.toFixed(1));
-          beamDot.setAttribute("cy", ty.toFixed(1));
-          beamSvg.style.opacity = "1";
-        } else {
-          beamSvg.style.opacity = "0";
-        }
-      }
+      // Keep the physical teacher pointer stick cleanly visible (no stretching SVG beam)
+      pointerStick.group.visible = !live.isPaused;
 
       renderer.render(scene, camera);
     };
@@ -804,28 +770,6 @@ export function DoctorRoamer({
 
   return (
     <div ref={overlayRef} className="pointer-events-none absolute inset-0 z-[25] overflow-hidden" aria-hidden>
-      <svg
-        ref={beamSvgRef}
-        className="pointer-events-none absolute inset-0 h-full w-full transition-opacity duration-200"
-        style={{ opacity: 0 }}
-      >
-        <line
-          ref={beamLineRef}
-          stroke="#F97316"
-          strokeWidth="2.2"
-          strokeDasharray="6 4"
-          strokeOpacity="0.72"
-        />
-        <circle ref={beamOriginRef} r="4" fill="#F97316" fillOpacity="0.85" />
-        <circle
-          ref={beamDotRef}
-          r="6"
-          fill="#F97316"
-          fillOpacity="0.9"
-          stroke="#FFFFFF"
-          strokeWidth="2"
-        />
-      </svg>
       <div
         ref={hitRef}
         className="pointer-events-auto absolute left-0 top-0 touch-none"

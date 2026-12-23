@@ -10,7 +10,6 @@ import { buildCuesFromNarration, compileLectureSection } from "@/lib/lecturer/co
 import {
   resolveProfessorVoiceId,
   synthesizeLecturerBeatAudio,
-  synthesizeLecturerCueAudioSequence,
 } from "@/lib/lecturer/bilingual-voice";
 import { getLecturerAccess } from "@/lib/lecturer/feature-gate";
 import { checkRateLimit } from "@/lib/security/rate-limit";
@@ -98,24 +97,37 @@ export async function POST(
     ) {
       try {
         const teachingCues = existingSection.teachingCues;
-        let healedSection: LectureSectionSpec;
-        let usedModel: string | undefined;
+        const narrationText =
+          existingSection.narrationScript?.trim() ||
+          (Array.isArray(teachingCues) ? teachingCues.map((c) => c.spokenText).join(" ").trim() : "");
+        const audioResult = await synthesizeLecturerBeatAudio({
+          lessonId: String(board._id),
+          sectionIndex,
+          narration: narrationText,
+          language: session.language,
+          voiceId: resolveProfessorVoiceId(session.voiceId),
+          preferredModel: session.pinnedTtsModel,
+          strictPin: Boolean(session.pinnedTtsModel),
+        });
+        const usedModel = audioResult.model;
 
+        let healedSection: LectureSectionSpec;
         if (Array.isArray(teachingCues) && teachingCues.length > 0) {
-          const seqResult = await synthesizeLecturerCueAudioSequence({
-            lessonId: String(board._id),
-            sectionIndex,
-            cueTexts: teachingCues.map((c) => c.spokenText),
-            language: session.language,
-            voiceId: resolveProfessorVoiceId(session.voiceId),
-            preferredModel: session.pinnedTtsModel,
+          const weights = teachingCues.map((c) =>
+            Math.max(1, c.spokenText.split(/\s+/).filter(Boolean).length)
+          );
+          const totalWeight = weights.reduce((a, b) => a + b, 0);
+          let cursorMs = 0;
+          const updatedTeachingCues = teachingCues.map((cue, idx) => {
+            const isLast = idx === teachingCues.length - 1;
+            const sliceMs = isLast
+              ? Math.max(500, audioResult.audioDurationMs - cursorMs)
+              : Math.max(500, Math.round((weights[idx] / totalWeight) * audioResult.audioDurationMs));
+            const startMs = cursorMs;
+            const endMs = Math.min(audioResult.audioDurationMs, startMs + sliceMs);
+            cursorMs = endMs;
+            return { ...cue, startMs, endMs };
           });
-          usedModel = seqResult.model;
-          const updatedTeachingCues = teachingCues.map((cue, idx) => ({
-            ...cue,
-            startMs: seqResult.cueTimings[idx]?.startMs ?? cue.startMs,
-            endMs: seqResult.cueTimings[idx]?.endMs ?? cue.endMs,
-          }));
           const updatedCues = updatedTeachingCues.map((cue, idx) => ({
             segmentId: `sec-${sectionIndex}-cue-${idx}`,
             nodeId: cue.focusTarget || `board-${sectionIndex}`,
@@ -126,22 +138,12 @@ export async function POST(
           healedSection = {
             ...existingSection,
             teachingCues: updatedTeachingCues,
-            audioUrl: seqResult.audioUrl,
-            audioDurationMs: seqResult.audioDurationMs,
+            audioUrl: audioResult.audioUrl,
+            audioDurationMs: audioResult.audioDurationMs,
             audioStatus: "ready",
             cues: updatedCues,
           };
         } else {
-          const audioResult = await synthesizeLecturerBeatAudio({
-            lessonId: String(board._id),
-            sectionIndex,
-            narration: existingSection.narrationScript,
-            language: session.language,
-            voiceId: resolveProfessorVoiceId(session.voiceId),
-            preferredModel: session.pinnedTtsModel,
-            strictPin: false,
-          });
-          usedModel = audioResult.model;
           healedSection = {
             ...existingSection,
             audioUrl: audioResult.audioUrl,
@@ -149,7 +151,7 @@ export async function POST(
             audioStatus: "ready",
             cues: buildCuesFromNarration(
               sectionIndex,
-              existingSection.narrationScript,
+              narrationText,
               audioResult.audioDurationMs
             ),
           };
@@ -199,68 +201,108 @@ export async function POST(
       }
     }
 
-    // Acquire short singleflight lease to deduplicate concurrent compilation
+    // Acquire short singleflight lease atomically to avoid duplicate concurrent compilation
     const now = new Date();
-    const leaseUntil = new Date(now.getTime() + 25_000);
-    await LessonBoard.updateOne(
+    const leaseUntil = new Date(now.getTime() + 45_000);
+    const leaseField = `compileLeases.${sectionIndex}`;
+    const leaseAcquired = await LessonBoard.findOneAndUpdate(
       {
         _id: board._id,
         $or: [
-          { compileLeaseExpiresAt: { $exists: false } },
-          { compileLeaseExpiresAt: { $lt: now } },
+          { [leaseField]: { $exists: false } },
+          { [leaseField]: { $lt: now } },
         ],
       },
-      { $set: { compileLeaseExpiresAt: leaseUntil } }
-    );
+      { $set: { [leaseField]: leaseUntil } },
+      { returnDocument: "after" }
+    ).lean();
 
-    const [book, segments] = await Promise.all([
-      Book.findById(session.bookId).select("title").lean(),
-      BookSegment.find({
-        bookId: session.bookId,
-        pageNumber: {
-          $gte: session.scope.startPage,
-          $lte: session.scope.endPage,
-        },
-      })
-        .sort({ pageNumber: 1 })
-        .select("pageNumber content headings clinicalEntities goldStandards")
-        .lean(),
-    ]);
-
-    const { section, ttsModel } = await compileLectureSection({
-      lessonBoardId: String(board._id),
-      sectionIndex,
-      outlineItem,
-      bookTitle: book?.title || board.bookTitle || "Study Source",
-      scope: session.scope,
-      language: session.language,
-      voiceId: resolveProfessorVoiceId(session.voiceId),
-      preferredModel: session.pinnedTtsModel,
-      segments,
-    });
-
-    await LessonBoard.updateOne(
-      { _id: board._id },
-      {
-        $set: {
-          [`sections.${sectionIndex}`]: section,
-          lastAccessedAt: new Date(),
-        },
-        $unset: { compileLeaseExpiresAt: 1 },
+    if (!leaseAcquired) {
+      // Another worker is compiling this exact beat — wait briefly & return if ready
+      await new Promise((r) => setTimeout(r, 1500));
+      const refreshed = await LessonBoard.findById(board._id).lean();
+      const refreshedSec =
+        ((refreshed?.sections?.[sectionIndex] as unknown) as LectureSectionSpec | undefined) || null;
+      if (refreshedSec && refreshedSec.status === "ready") {
+        return NextResponse.json({ section: refreshedSec, cached: true });
       }
-    );
-
-    if (ttsModel && !session.pinnedTtsModel) {
-      await LectureSession.updateOne(
-        { _id: session._id },
-        { $set: { pinnedTtsModel: ttsModel } }
-      );
     }
 
-    return NextResponse.json({
-      section: section as LectureSectionSpec,
-      cached: false,
-    });
+    try {
+      const [book, segments] = await Promise.all([
+        Book.findById(session.bookId).select("title").lean(),
+        BookSegment.find({
+          bookId: session.bookId,
+          pageNumber: {
+            $gte: session.scope.startPage,
+            $lte: session.scope.endPage,
+          },
+        })
+          .sort({ pageNumber: 1 })
+          .select("pageNumber content headings clinicalEntities goldStandards")
+          .lean(),
+      ]);
+
+      const fullOutline = (session.outline as LectureOutlineItem[]) || [];
+      const priorSections = Array.isArray(board.sections)
+        ? (board.sections as unknown as Array<LectureSectionSpec | undefined>)
+        : [];
+      const previousBeatsLedger = priorSections
+        .slice(0, sectionIndex)
+        .filter((s): s is LectureSectionSpec => Boolean(s && s.status === "ready"))
+        .map((s) => ({
+          sectionIndex: s.sectionIndex,
+          title: s.title,
+          summary: s.explanationCard?.summary || "",
+          lastSentence: (s.narrationScript || "")
+            .split(/(?<=[.!?؟])\s+/)
+            .filter(Boolean)
+            .slice(-1)[0],
+          coveredTopics: (s.explanationCard?.bullets || []).slice(0, 4),
+        }));
+
+      const { section, ttsModel } = await compileLectureSection({
+        lessonBoardId: String(board._id),
+        sectionIndex,
+        outlineItem,
+        masterOutline: fullOutline,
+        previousBeatsLedger,
+        bookTitle: book?.title || board.bookTitle || "Study Source",
+        scope: session.scope,
+        language: session.language,
+        voiceId: resolveProfessorVoiceId(session.voiceId),
+        preferredModel: session.pinnedTtsModel,
+        segments,
+      });
+
+      await LessonBoard.updateOne(
+        { _id: board._id },
+        {
+          $set: {
+            [`sections.${sectionIndex}`]: section,
+            lastAccessedAt: new Date(),
+          },
+          $unset: { [leaseField]: 1, compileLeaseExpiresAt: 1 },
+        }
+      );
+
+      if (ttsModel && !session.pinnedTtsModel) {
+        await LectureSession.updateOne(
+          { _id: session._id },
+          { $set: { pinnedTtsModel: ttsModel } }
+        );
+      }
+
+      return NextResponse.json({
+        section: section as LectureSectionSpec,
+        cached: false,
+      });
+    } finally {
+      await LessonBoard.updateOne(
+        { _id: board._id },
+        { $unset: { [leaseField]: 1 } }
+      ).catch(() => {});
+    }
   } catch (err) {
     return buildSafeErrorResponse("POST /api/lecturer/sessions/[sessionId]/compile-section", err, { fallbackMessage: "Failed to compile lecture section" });
   }

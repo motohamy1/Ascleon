@@ -73,7 +73,7 @@ export function WhiteboardNode({ data }: WhiteboardNodeProps) {
 
   return (
     <div
-      className={`w-[380px] rounded-2xl border-2 bg-[var(--study-surface-solid)] p-2.5 shadow-[var(--study-shadow-lg)] ${
+      className={`w-[404px] rounded-2xl border-2 bg-[var(--study-surface-solid)] p-2.5 shadow-[var(--study-shadow-lg)] ${
         isActive
           ? "border-[color:var(--orange)] ring-2 ring-[color:var(--orange)]/25"
           : "border-[var(--study-border-strong)]"

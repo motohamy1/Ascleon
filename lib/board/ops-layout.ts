@@ -175,13 +175,13 @@ function estimateOpHeight(op: BoardOp): number {
     case "write":
       return 48;
     case "bullets":
-      return Math.min(200, 44 + op.items.length * 32);
+      return Math.min(260, 50 + op.items.length * 40);
     case "term":
-      return 86;
+      return 96;
     case "flow":
-      return op.direction === "col" ? Math.min(340, op.steps.length * 86) : 168;
+      return op.direction === "col" ? Math.min(360, op.steps.length * 92) : 184;
     case "compare":
-      return Math.min(270, 56 + op.rows.length * 42);
+      return Math.min(310, 64 + op.rows.length * 48);
     case "cycle":
       return 240;
     case "timeline":
@@ -548,9 +548,9 @@ export function layoutBoardOps(params: {
         rtl ||
         (op.heading ? ARABIC_RE.test(op.heading) : false) ||
         op.items.some((it) => ARABIC_RE.test(it));
-      const rowH = Math.round((isRtlBullets ? 34 : 30) * yScale);
-      const headH = op.heading ? 34 : 8;
-      const h = Math.min(maxContentY - cursorY, headH + op.items.length * rowH + 14);
+      const rowH = Math.round((isRtlBullets ? 42 : 38) * yScale);
+      const headH = op.heading ? 38 : 10;
+      const h = Math.min(maxContentY - cursorY, headH + op.items.length * rowH + 16);
       const ink = toneNeutralInk(op.tone);
       const wash = BOARD_FILL_HEX[op.wash || "mint"];
       pushFill(innerX, cursorY, innerW, h, 14, wash, op.nodeId, 0.65);

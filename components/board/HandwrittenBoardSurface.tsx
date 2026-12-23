@@ -149,9 +149,9 @@ function MeasuredTextNode({
     ? `inset(-12% 0 -18% ${revealPct}%)`
     : `inset(-12% ${revealPct}% -18% 0)`;
 
-  const shouldWrap = allowMultiLine && scaleX < 0.88;
+  const shouldWrap = allowMultiLine && scaleX < 0.92;
   const effectiveFontSize = shouldWrap
-    ? Math.max(11, Math.round(prim.fontSize * 0.88))
+    ? Math.max(9.5, Math.round(prim.fontSize * 0.86))
     : prim.fontSize;
 
   return (
@@ -171,8 +171,8 @@ function MeasuredTextNode({
         color: isActiveNode ? "#0F172A" : prim.color,
         fontFamily: getFontStack(prim.fontKind, isRtl),
         fontWeight: prim.weight,
-        fontSize: `clamp(10px, ${(effectiveFontSize / BOARD.w) * 100}cqw, ${effectiveFontSize * 1.2}px)`,
-        lineHeight: isRtl ? 1.38 : 1.22,
+        fontSize: `clamp(7.5px, ${(effectiveFontSize / BOARD.w) * 100}cqw, ${effectiveFontSize * 1.2}px)`,
+        lineHeight: isRtl ? 1.28 : 1.16,
         whiteSpace: shouldWrap ? "normal" : "nowrap",
         overflow: "hidden",
         overflowWrap: shouldWrap ? "break-word" : undefined,

@@ -16,6 +16,7 @@ import type {
 
 export type LecturePrepLifecycle = "idle" | "preparing" | "ready" | "error";
 export type PrepStepStatus = "pending" | "active" | "done";
+export type BeatCompileStatus = "pending" | "compiling" | "ready" | "failed";
 
 export interface PrepChecklistState {
   scope_locked: PrepStepStatus;
@@ -54,108 +55,225 @@ export function usePreloadQueue({
   });
   const [outline, setOutline] = useState<LectureOutlineItem[]>([]);
   const [sections, setSections] = useState<Array<LectureSectionSpec | undefined>>([]);
+  const [sectionStatuses, setSectionStatuses] = useState<Record<number, BeatCompileStatus>>({});
+  const [sectionErrors, setSectionErrors] = useState<Record<number, string>>({});
   const [detourNodes, setDetourNodes] = useState<DetourNodeRecord[]>([]);
   const [checklist, setChecklist] = useState<PrepChecklistState>(INITIAL_CHECKLIST);
 
   const abortRef = useRef<AbortController | null>(null);
   const inFlightRef = useRef<Set<number>>(new Set());
   const sectionsRef = useRef<Array<LectureSectionSpec | undefined>>([]);
+  const sectionStatusesRef = useRef<Record<number, BeatCompileStatus>>({});
   const outlineRef = useRef<LectureOutlineItem[]>([]);
   const sessionIdRef = useRef<string | null>(null);
+  const bgPumpRunningRef = useRef<boolean>(false);
 
   sectionsRef.current = sections;
+  sectionStatusesRef.current = sectionStatuses;
   outlineRef.current = outline;
   sessionIdRef.current = sessionId;
+
+  const setBeatStatus = useCallback(
+    (sectionIndex: number, status: BeatCompileStatus, error?: string) => {
+      setSectionStatuses((prev) => {
+        const next = { ...prev, [sectionIndex]: status };
+        sectionStatusesRef.current = next;
+        return next;
+      });
+      setSectionErrors((prev) => {
+        if (error) return { ...prev, [sectionIndex]: error };
+        if (!(sectionIndex in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[sectionIndex];
+        return copy;
+      });
+    },
+    []
+  );
 
   const compileSection = useCallback(
     async (
       targetSessionId: string,
       sectionIndex: number,
       signal?: AbortSignal,
-      forceRetryAudio = false
+      forceRetryAudio = false,
+      maxAttempts = 2
     ): Promise<LectureSectionSpec | null> => {
       const existing = sectionsRef.current[sectionIndex];
       if (!forceRetryAudio && existing?.status === "ready" && existing.audioUrl) {
+        setBeatStatus(sectionIndex, "ready");
         return existing;
       }
       if (inFlightRef.current.has(sectionIndex)) return null;
       if (sectionIndex < 0 || sectionIndex >= outlineRef.current.length) return null;
 
       inFlightRef.current.add(sectionIndex);
+      setBeatStatus(sectionIndex, "compiling");
+
+      let lastError = "Could not prepare this beat";
       try {
-        const resp = await fetch(
-          `/api/lecturer/sessions/${targetSessionId}/compile-section`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              sectionIndex,
-              ...(forceRetryAudio ? { forceRetryAudio: true } : {}),
-            }),
-            signal,
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          if (signal?.aborted) return null;
+          try {
+            const resp = await fetch(
+              `/api/lecturer/sessions/${targetSessionId}/compile-section`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  sectionIndex,
+                  ...(forceRetryAudio ? { forceRetryAudio: true } : {}),
+                }),
+                signal,
+              }
+            );
+            if (!resp.ok) {
+              const errBody = await resp.json().catch(() => ({}));
+              lastError =
+                (errBody as { error?: string }).error ||
+                `Server returned ${resp.status}`;
+              if (resp.status >= 400 && resp.status < 500 && resp.status !== 429) {
+                break;
+              }
+              if (attempt < maxAttempts - 1) {
+                await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+                continue;
+              }
+              break;
+            }
+            const payload = (await resp.json()) as {
+              section?: LectureSectionSpec;
+              audioFailed?: boolean;
+              error?: string;
+            };
+            if (payload.section) {
+              const compiled: LectureSectionSpec = payload.audioFailed
+                ? { ...payload.section, audioStatus: "failed" }
+                : payload.section;
+              setSections((prev) => {
+                const next = [...prev];
+                next[sectionIndex] = compiled;
+                sectionsRef.current = next;
+                return next;
+              });
+              setBeatStatus(sectionIndex, "ready");
+              return compiled;
+            }
+            lastError = payload.error || "Empty beat response";
+          } catch (err) {
+            if (signal?.aborted) return null;
+            lastError = err instanceof Error ? err.message : "Network error";
           }
-        );
-        if (!resp.ok) return null;
-        const payload = (await resp.json()) as {
-          section?: LectureSectionSpec;
-          audioFailed?: boolean;
-        };
-        if (payload.section) {
-          const compiled: LectureSectionSpec = payload.audioFailed
-            ? { ...payload.section, audioStatus: "failed" }
-            : payload.section;
-          setSections((prev) => {
-            const next = [...prev];
-            next[sectionIndex] = compiled;
-            sectionsRef.current = next;
-            return next;
-          });
-          return compiled;
+          if (attempt < maxAttempts - 1) {
+            await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+          }
         }
-        return null;
-      } catch {
+        setBeatStatus(sectionIndex, "failed", lastError);
         return null;
       } finally {
         inFlightRef.current.delete(sectionIndex);
       }
     },
-    []
+    [setBeatStatus]
+  );
+
+  const retrySection = useCallback(
+    async (sectionIndex: number): Promise<LectureSectionSpec | null> => {
+      const sid = sessionIdRef.current;
+      if (!sid) return null;
+      return compileSection(sid, sectionIndex, abortRef.current?.signal, false, 2);
+    },
+    [compileSection]
   );
 
   const retrySectionAudio = useCallback(
     async (sectionIndex: number): Promise<LectureSectionSpec | null> => {
       const sid = sessionIdRef.current;
       if (!sid) return null;
-      return compileSection(sid, sectionIndex, abortRef.current?.signal, true);
+      return compileSection(sid, sectionIndex, abortRef.current?.signal, true, 2);
+    },
+    [compileSection]
+  );
+
+  // Bounded background preload pump across ALL beats (not just +1/+2)
+  const pumpBackgroundQueue = useCallback(
+    (activeIndex: number) => {
+      const sid = sessionIdRef.current;
+      if (!sid || bgPumpRunningRef.current) return;
+      const total = outlineRef.current.length;
+      if (total <= 1) return;
+
+      bgPumpRunningRef.current = true;
+      const signal = abortRef.current?.signal;
+      const concurrency = 2;
+
+      const pickNext = (): number | null => {
+        // Priority 1: forward from activeIndex
+        for (let i = activeIndex + 1; i < total; i++) {
+          const st = sectionStatusesRef.current[i];
+          const sec = sectionsRef.current[i];
+          if (
+            !inFlightRef.current.has(i) &&
+            st !== "failed" &&
+            !(sec?.status === "ready" && sec.audioUrl)
+          ) {
+            return i;
+          }
+        }
+        // Priority 2: any earlier unready beats
+        for (let i = 0; i < activeIndex; i++) {
+          const st = sectionStatusesRef.current[i];
+          const sec = sectionsRef.current[i];
+          if (
+            !inFlightRef.current.has(i) &&
+            st !== "failed" &&
+            !(sec?.status === "ready" && sec.audioUrl)
+          ) {
+            return i;
+          }
+        }
+        return null;
+      };
+
+      const runWorker = async () => {
+        while (!signal?.aborted) {
+          const nextIdx = pickNext();
+          if (nextIdx === null) return;
+          const activeSid = sessionIdRef.current;
+          if (!activeSid) return;
+          await compileSection(activeSid, nextIdx, signal, false, 2);
+        }
+      };
+
+      void Promise.all(Array.from({ length: concurrency }, () => runWorker())).finally(
+        () => {
+          bgPumpRunningRef.current = false;
+        }
+      );
     },
     [compileSection]
   );
 
   const ensureLookahead = useCallback(
     (activeIndex: number) => {
-      const sid = sessionIdRef.current;
-      if (!sid) return;
-      const total = outlineRef.current.length;
-      for (const offset of [1, 2]) {
-        const target = activeIndex + offset;
-        if (target < total && sectionsRef.current[target]?.status !== "ready") {
-          void compileSection(sid, target, abortRef.current?.signal);
-        }
-      }
+      pumpBackgroundQueue(activeIndex);
     },
-    [compileSection]
+    [pumpBackgroundQueue]
   );
 
   const reset = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
     inFlightRef.current.clear();
+    bgPumpRunningRef.current = false;
     setLifecycle("idle");
     setErrorMessage(null);
     setSessionId(null);
     setScope(null);
     setOutline([]);
     setSections([]);
+    setSectionStatuses({});
+    setSectionErrors({});
     setDetourNodes([]);
     setChecklist(INITIAL_CHECKLIST);
   }, []);
@@ -175,7 +293,10 @@ export function usePreloadQueue({
       setPermissions(nextPermissions);
       setOutline([]);
       setSections([]);
+      setSectionStatuses({});
+      setSectionErrors({});
       setDetourNodes([]);
+      bgPumpRunningRef.current = false;
       setChecklist({
         scope_locked: "done",
         outline_ready: "active",
@@ -254,6 +375,7 @@ export function usePreloadQueue({
                 sectionsRef.current = next;
                 return next;
               });
+              setBeatStatus(evt.sectionIndex, "ready");
               if (evt.sectionIndex === 0) {
                 setChecklist((prev) => ({
                   ...prev,
@@ -299,7 +421,7 @@ export function usePreloadQueue({
         setLifecycle("error");
       }
     },
-    [bookId, totalPages, language, voiceId, compileSection]
+    [bookId, totalPages, language, voiceId, compileSection, setBeatStatus]
   );
 
   const askTextDetour = useCallback(
@@ -363,10 +485,13 @@ export function usePreloadQueue({
     persistPermissions,
     outline,
     sections,
+    sectionStatuses,
+    sectionErrors,
     detourNodes,
     checklist,
     startLecture,
     ensureLookahead,
+    retrySection,
     retrySectionAudio,
     askTextDetour,
     reset,

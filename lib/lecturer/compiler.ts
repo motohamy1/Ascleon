@@ -8,7 +8,6 @@ import {
   needsBilingualRewrite,
   resolveProfessorVoiceId,
   synthesizeLecturerBeatAudio,
-  synthesizeLecturerCueAudioSequence,
 } from "./bilingual-voice";
 import {
   buildLayeredExhibitForBeat,
@@ -56,7 +55,7 @@ export {
   resolveLectureScope,
 } from "./scope";
 
-export const LECTURER_PIPELINE_VERSION = 4;
+export const LECTURER_PIPELINE_VERSION = 5;
 export const MAX_DETOURS_PER_SESSION = 10;
 export const MAX_HIGH_YIELD_PER_SECTION = 2;
 
@@ -217,6 +216,7 @@ const OUTLINE_JSON_SCHEMA = {
   properties: {
     title: { type: "string" },
     objective: { type: "string" },
+    caseThread: { type: "string" },
     outline: {
       type: "array",
       items: {
@@ -229,6 +229,10 @@ const OUTLINE_JSON_SCHEMA = {
             enum: ["case_hook", "mechanism", "clinical_pearl", "management", "recall_check"],
           },
           pageAnchor: { type: "integer" },
+          mustTeach: { type: "array", items: { type: "string" } },
+          forbiddenDuplicates: { type: "array", items: { type: "string" } },
+          openingBridge: { type: "string" },
+          closingHandoff: { type: "string" },
         },
         required: ["sectionIndex", "title", "clinicalPhase", "pageAnchor"],
       },
@@ -279,28 +283,40 @@ export async function compileLectureOutline(params: {
   const headingsList = bookHeadings.slice(0, 20).join(" | ");
 
   const prompt = [
-    `You are an experienced medical lecturer designing a focused ${targetBeatCount}-beat lecture outline from "${bookTitle}".`,
-    `STRICT HARD SCOPE LOCK: Only cover content inside "${scope.topicTitle || "Study Range"}" (pages ${scope.startPage}..${scope.endPage}). Do NOT introduce concepts from outside these pages.`,
+    `You are a senior attending physician and master medical educator designing a cohesive ${targetBeatCount}-beat MASTER LECTURE PLAN from "${bookTitle}".`,
+    `STRICT CURRICULUM SCOPE: Anchor every beat inside "${scope.topicTitle || "Study Range"}" (pages ${scope.startPage}..${scope.endPage}).`,
     `Book outline headings (for orientation only): ${headingsList || "None"}.`,
     buildBilingualLanguageDirective(language),
-    `Never paraphrase the textbook sequentially. Structure beats as a clinical arc: case_hook -> mechanism -> clinical_pearl -> management -> recall_check.`,
-    `Every pageAnchor MUST lie strictly within [${scope.startPage}, ${scope.endPage}].`,
+    `WHOLE-LECTURE ARCHITECTURE RULES (CRITICAL):`,
+    `- Design ONE continuous patient vignette ("caseThread") that evolves across ALL beats from initial presentation through mechanism, stratification, management, and final decision.`,
+    `- Assign strict CONCEPT OWNERSHIP per beat: list 2-4 exact concepts in "mustTeach" that belong ONLY to that beat, and list already-assigned concepts in "forbiddenDuplicates" so NO two beats ever repeat the same topic or table.`,
+    `- Write "openingBridge" and "closingHandoff" so ONLY Beat 0 greets the audience and ONLY the final beat gives a wrap-up/outro.`,
+    `- Never paraphrase the textbook sequentially. Structure beats as a true clinical rounds arc: case_hook -> mechanism -> clinical_pearl -> management -> recall_check.`,
+    `- Every pageAnchor MUST lie strictly within [${scope.startPage}, ${scope.endPage}].`,
     `Source Material:\n${canonicalContext}`,
   ].join("\n\n");
 
   const { data } = await callStructuredJson<{
     title: string;
     objective: string;
+    caseThread?: string;
     outline: LectureOutlineItem[];
   }>({
     prompt,
     schema: OUTLINE_JSON_SCHEMA,
-    timeoutMs: 25_000,
+    timeoutMs: 28_000,
     validate: (raw: unknown) => {
       const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
       if (!obj || !Array.isArray(obj.outline) || obj.outline.length === 0) {
         throw new Error("Invalid lecture outline response");
       }
+      const cleanStrList = (val: unknown, max = 6) =>
+        Array.isArray(val)
+          ? val
+              .map((v) => String(v || "").trim().slice(0, 120))
+              .filter(Boolean)
+              .slice(0, max)
+          : undefined;
       const outline: LectureOutlineItem[] = obj.outline
         .slice(0, 10)
         .map((itemRaw: unknown, idx: number) => {
@@ -312,11 +328,21 @@ export async function compileLectureOutline(params: {
           const pageAnchor = Number.isFinite(rawPage)
             ? clampPageToScope(rawPage, scope)
             : scope.startPage;
+          const mustTeach = cleanStrList(item.mustTeach, 5);
+          const forbiddenDuplicates = cleanStrList(item.forbiddenDuplicates, 6);
           return {
             sectionIndex: idx,
             title: String(item.title || `Beat ${idx + 1}`).trim().slice(0, 140),
             clinicalPhase: phase,
             pageAnchor,
+            ...(mustTeach?.length ? { mustTeach } : {}),
+            ...(forbiddenDuplicates?.length ? { forbiddenDuplicates } : {}),
+            ...(typeof item.openingBridge === "string" && item.openingBridge.trim()
+              ? { openingBridge: item.openingBridge.trim().slice(0, 220) }
+              : {}),
+            ...(typeof item.closingHandoff === "string" && item.closingHandoff.trim()
+              ? { closingHandoff: item.closingHandoff.trim().slice(0, 220) }
+              : {}),
           };
         });
 
@@ -542,10 +568,15 @@ const SECTION_JSON_SCHEMA = {
             properties: {
               prompt: { type: "string" },
               options: { type: "array", items: { type: "string" } },
+              correctIndex: { type: "integer" },
               expectedInsight: { type: "string" },
+              feedbackCorrect: { type: "string" },
+              feedbackIncorrect: { type: "string" },
+              feedbackSkip: { type: "string" },
             },
             required: ["prompt"],
           },
+          pdfQuote: { type: "string" },
         },
         required: ["spokenText", "stageMode", "gesture"],
       },
@@ -739,6 +770,41 @@ interface RawTeachingCueDraft {
   thoughtBubble?: ThoughtWidgetSpec;
   revealOpIndices?: number[];
   socraticCheckIn?: SocraticCheckInSpec;
+  pdfQuote?: string;
+}
+
+export interface PreviousBeatLedgerEntry {
+  sectionIndex: number;
+  title: string;
+  summary: string;
+  lastSentence?: string;
+  coveredTopics?: string[];
+}
+
+const ROGUE_GREETING_RE =
+  /^(?:أهلاً(?:\s+بيك[مو]?|\s+يا\s+دكتور|\s+يا\s+دكاترة)?[!،,.:\s]*|مرحباً[!،,.:\s]*|السلام\s+عليكم[!،,.:\s]*|Welcome(?:\s+back|\s+everyone|\s+doctors)?[!,.:\s]*|Hello(?:\s+everyone|\s+doctors)?[!,.:\s]*|In this section[,:\s]*)/i;
+
+const FAKE_PRAISE_RE =
+  /^(?:ممتاز[!،,.:\s]*|برافو[!،,.:\s]*|أحسنت[!،,.:\s]*|عظيم[!،,.:\s]*|شاطر[!،,.:\s]*|بالظبط[!،,.:\s]*|أكيد\s+ل[أا][!،,.:\s]*|Excellent[!,.:\s]*|Great\s+job[!,.:\s]*|Exactly\s+right[!,.:\s]*|Spot\s+on[!,.:\s]*)/i;
+
+function sanitizeAndGuardNarrativeContinuity(
+  cues: RawTeachingCueDraft[],
+  sectionIndex: number
+): RawTeachingCueDraft[] {
+  return cues.map((cue, idx) => {
+    let text = cue.spokenText.trim();
+    // Never allow a fresh greeting on Beat 2+
+    if (sectionIndex > 0 && idx === 0 && ROGUE_GREETING_RE.test(text)) {
+      const stripped = text.replace(ROGUE_GREETING_RE, "").trim();
+      if (stripped.length >= 20) text = stripped;
+    }
+    // Never assume the student answered right after a Socratic check-in
+    if (idx > 0 && cues[idx - 1].socraticCheckIn && FAKE_PRAISE_RE.test(text)) {
+      const stripped = text.replace(FAKE_PRAISE_RE, "").trim();
+      if (stripped.length >= 20) text = stripped;
+    }
+    return text === cue.spokenText ? cue : { ...cue, spokenText: text };
+  });
 }
 
 function sanitizeTeachingCues(params: {
@@ -800,6 +866,11 @@ function sanitizeTeachingCues(params: {
             ? `beat-${sectionIndex}`
             : `board-${sectionIndex}`;
 
+      const pdfQuote =
+        typeof rec.pdfQuote === "string" && rec.pdfQuote.trim()
+          ? rec.pdfQuote.trim().slice(0, 240)
+          : undefined;
+
       cleaned.push({
         id:
           typeof rec.id === "string" && rec.id.trim()
@@ -812,6 +883,7 @@ function sanitizeTeachingCues(params: {
         thoughtBubble: thoughtParsed.success ? thoughtParsed.data : undefined,
         revealOpIndices: revealOpIndices?.length ? revealOpIndices : undefined,
         socraticCheckIn: socraticParsed.success ? socraticParsed.data : undefined,
+        pdfQuote,
       });
     }
   }
@@ -904,6 +976,8 @@ export async function compileLectureSection(params: {
   lessonBoardId: string;
   sectionIndex: number;
   outlineItem: LectureOutlineItem;
+  masterOutline?: LectureOutlineItem[];
+  previousBeatsLedger?: PreviousBeatLedgerEntry[];
   bookTitle: string;
   scope: LectureScope;
   language: StudyLanguage;
@@ -915,6 +989,8 @@ export async function compileLectureSection(params: {
     lessonBoardId,
     sectionIndex,
     outlineItem,
+    masterOutline = [],
+    previousBeatsLedger = [],
     bookTitle,
     scope,
     language,
@@ -926,34 +1002,80 @@ export async function compileLectureSection(params: {
   const safeVoiceId = resolveProfessorVoiceId(voiceId);
   const clampedAnchor = clampPageToScope(outlineItem.pageAnchor, scope);
   const context = buildCanonicalSegmentContext(segments, clampedAnchor, scope);
+  const totalBeats = masterOutline.length || Math.max(1, sectionIndex + 1);
+  const isFirstBeat = sectionIndex === 0;
+  const isLastBeat = masterOutline.length > 0 && sectionIndex === masterOutline.length - 1;
+
+  const masterRoadmapText =
+    masterOutline.length > 0
+      ? masterOutline
+          .map(
+            (o) =>
+              `  Beat ${o.sectionIndex + 1} (p.${o.pageAnchor}, ${o.clinicalPhase}): ${o.title}` +
+              (o.mustTeach?.length ? ` | OWNS: ${o.mustTeach.join(", ")}` : "")
+          )
+          .join("\n")
+      : "";
+
+  const previousLedgerText =
+    previousBeatsLedger.length > 0
+      ? previousBeatsLedger
+          .map(
+            (b) =>
+              `  Beat ${b.sectionIndex + 1} ("${b.title}") already taught: ${b.summary}` +
+              (b.coveredTopics?.length ? ` [${b.coveredTopics.join("; ")}]` : "") +
+              (b.lastSentence ? ` | Ended with: "${b.lastSentence}"` : "")
+          )
+          .join("\n")
+      : "";
 
   const prompt = [
-    `You are Dr. Ascleon, a master attending physician and beloved medical school professor teaching Beat ${sectionIndex + 1}: "${outlineItem.title}" (phase: ${outlineItem.clinicalPhase}, anchor page: ${clampedAnchor}) from "${bookTitle}".`,
-    `HARD SCOPE LOCK: Teach strictly from pages ${scope.startPage}..${scope.endPage} provided below. Never invent facts from other chapters.`,
+    `You are Dr. Ascleon, a deeply experienced senior attending physician teaching hospital residents Beat ${sectionIndex + 1} of ${totalBeats}: "${outlineItem.title}" (phase: ${outlineItem.clinicalPhase}, anchor page: ${clampedAnchor}) from "${bookTitle}".`,
     buildBilingualLanguageDirective(language),
-    `CONCEPT MASTERY STANDARD (NO WORD CAP — DEPTH OVER SUMMARIZATION):`,
-    `- NEVER read, republish, or paraphrase the textbook page! NEVER open with "In this section we will discuss...".`,
-    `- Let the complexity of the concept dictate how long you speak and how many teachingCues you emit (typically 4 to 8 cohesive cues). Take the time a real professor takes so the student reaches genuine understanding.`,
-    `- Across your cues, weave together: (1) vivid clinical intuition & why this matters at the bedside, (2) step-by-step causal "how" and "why" pathophysiology/mechanism, (3) a memorable real-world analogy or patient vignette when abstract, and (4) the exact diagnostic/management/exam traps students fall into.`,
-    sectionIndex === 0
-      ? `- Because this is Beat 1 (opening hook), open cue 0 in "direct_talk" mode with a vivid bedside story or high-stakes clinical question straight from these pages before revealing the board.`
-      : `- Bridge smoothly from the previous concept as a real professor speaking face-to-face before turning to the board.`,
-    `DYNAMIC STAGE CHOREOGRAPHY (teachingCues):`,
-    `- Break your explanation into ordered atomic teachingCues. Each cue pairs ONE spoken thought (spokenText) with the exact stage mode the professor naturally chooses:`,
-    `  * "direct_talk": Use when speaking face-to-face with the student (hooks, analogies, mental models, warnings/traps, Socratic check-ins). Add a concise "thoughtBubble" ({label, insight, tone}) on the key mental-model or trap cues so it floats on the right panel while the whiteboard stays cleanly hidden.`,
-    `  * "board_mode": Use when actively walking through specific whiteboard diagrams/formulas/bullets or exhibits. Set "revealOpIndices" to the 0-based indices of boardOps that correspond to what you are explaining RIGHT THEN so the board reveals in lockstep with your voice!`,
-    `- Include a "socraticCheckIn" ({prompt, options?, expectedInsight?}) on 1 high-yield turning-point cue when the phase is clinical_pearl, management, or recall_check so Dr. Ascleon can pause in "direct_talk" mode and ask the student to think before continuing.`,
+    masterRoadmapText ? `FULL LECTURE ROADMAP (command the whole arc):\n${masterRoadmapText}` : "",
+    previousLedgerText
+      ? `ALREADY COVERED IN PREVIOUS BEATS (DO NOT REPEAT OR RE-TEACH):\n${previousLedgerText}`
+      : "",
+    outlineItem.mustTeach?.length
+      ? `THIS BEAT EXCLUSIVELY OWNS: ${outlineItem.mustTeach.join(", ")}.`
+      : "",
+    outlineItem.forbiddenDuplicates?.length
+      ? `FORBIDDEN DUPLICATES (covered elsewhere): ${outlineItem.forbiddenDuplicates.join(", ")}.`
+      : "",
+    `DUAL-TIER MEDICAL GROUNDING (DEPTH OVER PARAPHRASING):`,
+    `- TIER 1 (Strict Curriculum Anchor): Every cutoff, score, threshold, drug, and guideline recommendation drawn from pages ${scope.startPage}..${scope.endPage} below MUST match the source pages accurately.`,
+    `- TIER 2 (Authorized Professor Depth): Layer genuine attending-physician mastery on top of Tier 1 — explain first-principles pathophysiology ("why" a sign or cutoff exists), bedside clinical intuition from major medical references (Harrison's, Oxford Handbook, NICE/BTS/ATS reasoning), subtle clinical nuances, and classic ward/exam traps. NEVER parrot or summarize the page verbatim.`,
+    `CONTINUITY & GREETING/OUTRO CONTRACT (STRICT):`,
+    isFirstBeat
+      ? `- Beat 1 of ${totalBeats}: Open cue 0 in "direct_talk" mode with a sharp, realistic bedside case hook or high-stakes clinical question. Do NOT give a lecture wrap-up or closing outro at the end of Beat 1!`
+      : `- Beat ${sectionIndex + 1} of ${totalBeats}: NO greeting ("أهلاً", "Welcome", etc.)! Bridge directly from the previous beat's last idea (${outlineItem.openingBridge || "continue naturally mid-rounds"}).`,
+    isLastBeat
+      ? `- This IS the final beat: close smoothly with a concise senior-attending wrap-up connecting all beats.`
+      : `- This is NOT the final beat: NEVER say "now you're ready to handle any case" or any closing outro! Hand off cleanly to Beat ${sectionIndex + 2} (${outlineItem.closingHandoff || "bridge smoothly to the next step"}).`,
+    `DYNAMIC STAGE CHOREOGRAPHY (teachingCues — typically 4 to 6 cohesive cues):`,
+    `- Break your explanation into ordered atomic teachingCues:`,
+    `  * "direct_talk": Speaking face-to-face (hooks, pathophysiology intuition, mental models, warnings/traps, Socratic check-ins). Add a concise "thoughtBubble" ({label, insight, tone}) on key mental-model or trap cues.`,
+    `  * "board_mode": Actively walking through the whiteboard/exhibit. Set "revealOpIndices" to the 0-based indices of boardOps that match what you are explaining RIGHT THEN so the board stays visible and reveals in lockstep with your voice.`,
+    `- Include a short verbatim "pdfQuote" from the anchor page when referencing a specific guideline/table/line so the PDF pane can highlight it.`,
+    `- When including a "socraticCheckIn":`,
+    `  * Put the FULL clinical scenario and question inside that cue's "spokenText" (the UI pauses AFTER spokenText ends so the resident hears the entire case first!).`,
+    `  * Populate options (2-3 crisp choices), correctIndex (0-based), expectedInsight, feedbackCorrect (affirm why), feedbackIncorrect (address the trap), and feedbackSkip (neutral bridge, NEVER fake praise!).`,
+    `  * CRITICAL: The cue IMMEDIATELY AFTER a socraticCheckIn MUST NOT assume the user answered correctly (NEVER start with "ممتاز! أكيد لأ!" or "Great job!"). Begin neutrally explaining the reasoning.`,
     `- Set "focusTarget" to "board-${sectionIndex}", "exhibit-${sectionIndex}", "quiz-${sectionIndex}", or "beat-${sectionIndex}".`,
-    `- Also populate "narrationScript" with the full concatenation of all cue spokenTexts.`,
-    `SUPPORTING OUTPUTS:`,
-    `- Provide 2 to 5 rich boardOps (start with a "title" op, then include visual ops like "flow", "compare", "cycle", "timeline", "data_chart", or "formula", plus "bullets").`,
-    `- In explanationCard, provide a crisp clinical summary, 3 to 5 high-yield bullets, and katexFormulas if equations/thresholds apply.`,
-    `- In thoughtWidget, provide the single strongest intuition/trap/pearl from this beat.`,
+    `- Populate "narrationScript" with the full concatenation of all cue spokenTexts.`,
+    `WHITEBOARD VISUAL DENSITY BUDGET (ZERO CLIPPING / ZERO OVERLAP):`,
+    `- Provide 2 to 4 crisp, uncluttered boardOps starting with a "title" op.`,
+    `- Keep flowchart step labels <= 6 words and subtitles <= 8 words; keep compare cells <= 6 words; keep bullet items <= 10 words.`,
+    `- NEVER include concepts belonging to other beats on this beat's whiteboard.`,
+    `- In explanationCard, provide a crisp clinical summary, 3 to 5 high-yield bullets, and katexFormulas if thresholds/equations apply.`,
+    `- Keep clinical math expressions cleanly written (e.g., "PaO2 < 92%", "BP <= 60 mmHg", "CRP 20–100 mg/L").`,
     `- Choose exhibitKind ("whiteboard" | "layered_illustration" | "analogy_comic" | "clinical_chart" | "pdf_figure" | "anatomy_3d") and provide a zero-text visualPrompt plus 2 to 4 exhibitCallouts when exhibitKind !== "whiteboard".`,
     `- Include quizSpec (2 to 4 options) on recall_check beats.`,
     `- Include at most 2 highYieldSuggestions strictly grounded in Gold Standards on these pages.`,
     `Source Material (pages ${scope.startPage}-${scope.endPage}):\n${context}`,
-  ].join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
   const { data } = await callStructuredJson<{
     narrationScript: string;
@@ -1065,7 +1187,7 @@ export async function compileLectureSection(params: {
   });
 
   // Bilingual gate per cue (rewrites only cues that drifted into English)
-  const rewrittenCues = await Promise.all(
+  const bilingualCues = await Promise.all(
     data.teachingCues.map(async (cue) => {
       if (!needsBilingualRewrite(cue.spokenText, language)) return cue;
       const rewrittenText = await ensureEgyptianBilingualNarration({
@@ -1076,42 +1198,55 @@ export async function compileLectureSection(params: {
       return { ...cue, spokenText: rewrittenText };
     })
   );
+  // Pre-TTS deterministic QA gate: strips rogue greetings on Beat 2+ & fake praise after check-ins
+  const rewrittenCues = sanitizeAndGuardNarrativeContinuity(bilingualCues, sectionIndex);
   const finalNarration = rewrittenCues.map((c) => c.spokenText).join(" ").trim();
 
   const resolvedExhibitKind = data.exhibitKind ?? "whiteboard";
   const scopeHashFallback = `${scope.type}-${scope.startPage}-${scope.endPage}`;
 
+  // Single-pass synthesis per beat for 100% consistent professor timbre,
+  // natural prosody across cues, and dramatic latency/timeout reduction.
   const [audioOutcome, layeredExhibit] = await Promise.all([
-    synthesizeLecturerCueAudioSequence({
+    synthesizeLecturerBeatAudio({
       lessonId: lessonBoardId,
       sectionIndex,
-      cueTexts: rewrittenCues.map((c) => c.spokenText),
+      narration: finalNarration,
       language,
       voiceId: safeVoiceId,
       preferredModel,
-    }).catch(async (seqErr) => {
-      console.warn(
-        `[Lecturer] Cue-segmented TTS failed for section ${sectionIndex}; trying single-pass fallback:`,
-        seqErr instanceof Error ? seqErr.message : seqErr
-      );
-      return synthesizeLecturerBeatAudio({
-        lessonId: lessonBoardId,
-        sectionIndex,
-        narration: finalNarration,
-        language,
-        voiceId: safeVoiceId,
-        preferredModel,
-        strictPin: false,
-      })
-        .then((single) => ({ ...single, cueTimings: null as null }))
-        .catch((singleErr) => {
-          console.warn(
-            `[Lecturer] Single-pass TTS fallback also failed for section ${sectionIndex}:`,
-            singleErr instanceof Error ? singleErr.message : singleErr
-          );
-          return null;
-        });
-    }),
+      strictPin: Boolean(preferredModel),
+    })
+      .then((single) => ({
+        ...single,
+        cueTimings: null as Array<{ startMs: number; endMs: number }> | null,
+      }))
+      .catch(async (singleErr) => {
+        console.warn(
+          `[Lecturer] Single-pass TTS failed for section ${sectionIndex}; retrying without strict pin:`,
+          singleErr instanceof Error ? singleErr.message : singleErr
+        );
+        return synthesizeLecturerBeatAudio({
+          lessonId: lessonBoardId,
+          sectionIndex,
+          narration: finalNarration,
+          language,
+          voiceId: safeVoiceId,
+          preferredModel,
+          strictPin: false,
+        })
+          .then((retryRes) => ({
+            ...retryRes,
+            cueTimings: null as Array<{ startMs: number; endMs: number }> | null,
+          }))
+          .catch((retryErr) => {
+            console.warn(
+              `[Lecturer] Single-pass TTS retry also failed for section ${sectionIndex}:`,
+              retryErr instanceof Error ? retryErr.message : retryErr
+            );
+            return null;
+          });
+      }),
     buildLayeredExhibitForBeat({
       scopeHash: scopeHashFallback,
       sectionIndex,

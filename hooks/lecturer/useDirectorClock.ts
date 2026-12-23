@@ -144,6 +144,7 @@ export function useDirectorClock({
     togglePlay: engine.togglePlay,
     pause: engine.pause,
     selectSection,
+    seekTo: engine.seekTo,
     restart: engine.restart,
   };
 }

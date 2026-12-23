@@ -172,12 +172,62 @@ export function concatWavBuffers(
   return { wavBuffer, totalDurationMs, segments };
 }
 
+export function normalizeWavLoudness(
+  wavBuffer: Buffer,
+  targetRms = 0.14,
+  fadeMs = 18
+): Buffer {
+  const parsed = parseWavPcm(wavBuffer);
+  if (parsed.bitsPerSample !== 16 || parsed.pcm.length < 4) return wavBuffer;
+
+  const sampleCount = Math.floor(parsed.pcm.length / 2);
+  let sumSq = 0;
+  let peak = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const sample = parsed.pcm.readInt16LE(i * 2) / 32768;
+    const abs = Math.abs(sample);
+    if (abs > peak) peak = abs;
+    sumSq += sample * sample;
+  }
+
+  const rms = Math.sqrt(sumSq / Math.max(1, sampleCount));
+  if (rms < 1e-4 || peak < 1e-4) return wavBuffer;
+
+  const desiredGain = Math.min(targetRms / rms, 0.89 / peak, 3.0);
+  const outPcm = Buffer.alloc(parsed.pcm.length);
+  const fadeSamples = Math.min(
+    Math.floor(sampleCount / 4),
+    Math.round((Math.max(0, fadeMs) / 1000) * parsed.sampleRate)
+  );
+
+  for (let i = 0; i < sampleCount; i++) {
+    let val = (parsed.pcm.readInt16LE(i * 2) / 32768) * desiredGain;
+    if (fadeSamples > 0) {
+      if (i < fadeSamples) val *= i / fadeSamples;
+      else if (i >= sampleCount - fadeSamples) val *= (sampleCount - 1 - i) / fadeSamples;
+    }
+    // Soft clip guard to prevent digital harshness
+    if (val > 0.94) val = 0.94 + Math.tanh(val - 0.94) * 0.05;
+    else if (val < -0.94) val = -0.94 + Math.tanh(val + 0.94) * 0.05;
+    const intVal = Math.max(-32768, Math.min(32767, Math.round(val * 32767)));
+    outPcm.writeInt16LE(intVal, i * 2);
+  }
+
+  const header = buildWavHeader(
+    outPcm.length,
+    parsed.sampleRate,
+    parsed.channels,
+    parsed.bitsPerSample
+  );
+  return Buffer.concat([header, outPcm], 44 + outPcm.length);
+}
+
 class GeminiVoiceProvider implements VoiceProvider {
   readonly id = "gemini" as const;
 
   async synthesizeSpeech(params: VoiceSynthesisParams): Promise<VoiceSynthesisResult> {
     const resolvedVoice = resolveProfessorVoiceId(params.voiceId);
-    const { buffer: wavBuffer, model } = await callGeminiTtsAudioWithMeta({
+    const { buffer: rawWav, model } = await callGeminiTtsAudioWithMeta({
       text: params.text,
       style: params.style,
       voiceId: resolvedVoice,
@@ -186,6 +236,7 @@ class GeminiVoiceProvider implements VoiceProvider {
       allowFallbackOnPinFailure: params.allowFallbackOnPinFailure ?? true,
       timeoutMs: params.timeoutMs ?? 38_000,
     });
+    const wavBuffer = normalizeWavLoudness(rawWav);
 
     return {
       wavBuffer,
@@ -207,10 +258,12 @@ class ElevenLabsVoiceProvider implements VoiceProvider {
     }
 
     const resolvedVoice = resolveProfessorVoiceId(params.voiceId);
+    const DEFAULT_ELEVEN_GEORGE = "JBFqnCBsd6RMkjVDRZzb";
+    const DEFAULT_ELEVEN_SARAH = "EXAVITQu4vr4xnSDxMaL";
     const elevenVoiceId =
       resolvedVoice === "Sulafat"
-        ? process.env.ELEVENLABS_VOICE_SALMA?.trim()
-        : process.env.ELEVENLABS_VOICE_KAREEM?.trim();
+        ? process.env.ELEVENLABS_VOICE_SALMA?.trim() || DEFAULT_ELEVEN_SARAH
+        : process.env.ELEVENLABS_VOICE_KAREEM?.trim() || DEFAULT_ELEVEN_GEORGE;
 
     if (!elevenVoiceId) {
       return this.fallback.synthesizeSpeech(params);
@@ -228,6 +281,12 @@ class ElevenLabsVoiceProvider implements VoiceProvider {
         body: JSON.stringify({
           text: params.text,
           model_id: modelId,
+          voice_settings: {
+            stability: 0.62,
+            similarity_boost: 0.85,
+            style: 0.2,
+            use_speaker_boost: true,
+          },
         }),
         signal: AbortSignal.timeout(params.timeoutMs ?? 38_000),
       }
@@ -238,7 +297,9 @@ class ElevenLabsVoiceProvider implements VoiceProvider {
     }
 
     const pcmBuf = Buffer.from(await resp.arrayBuffer());
-    const wavBuffer = Buffer.concat([buildWavHeader(pcmBuf.length), pcmBuf]);
+    const wavBuffer = normalizeWavLoudness(
+      Buffer.concat([buildWavHeader(pcmBuf.length), pcmBuf])
+    );
     return {
       wavBuffer,
       durationMs: parseWavDurationMs(wavBuffer),

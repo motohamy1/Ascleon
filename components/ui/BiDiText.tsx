@@ -55,11 +55,16 @@ export function resolveTextDirection(raw: string): 'rtl' | 'ltr' {
  *   only matches when immediately followed by a Latin/numeric character.
  * - Trailing sentence punctuation (. , : ;) is trimmed so it stays in the RTL stream.
  */
+const LTR_CHAR_CLASS = String.raw`A-Za-z0-9+\-–—*/%&°²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉._':/=<>\u2264\u2265\u00B1\u2248~`;
+
 const LTR_TOKEN_PATTERN =
-  String.raw`(?:\([A-Za-z0-9][A-Za-z0-9+\-*/%&°²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉._'\s,/:;-]*\)|[A-Za-z0-9][A-Za-z0-9+\-*/%&°²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉._':/-]*)`;
+  String.raw`(?:(?:<=|>=|=<|=>|[<>\u2264\u2265\u00B1\u2248~])\s*)?(?:\([A-Za-z0-9<>\u2264\u2265\u00B1\u2248~][${LTR_CHAR_CLASS}\s,;]*\)|[A-Za-z0-9][${LTR_CHAR_CLASS}]*)`;
+
+const LTR_CONNECTOR_PATTERN =
+  String.raw`(?:\s*(?:<=|>=|=<|=>|[<>\u2264\u2265=\u00B1\u2248&→←↔⇒–—])\s*|,\s*|\s+)`;
 
 const LTR_GLOBAL_REGEX = new RegExp(
-  `${LTR_TOKEN_PATTERN}(?:(?:\\s+|,\\s*|\\s*[&→←↔⇒]\\s*)${LTR_TOKEN_PATTERN})*`,
+  `${LTR_TOKEN_PATTERN}(?:${LTR_CONNECTOR_PATTERN}${LTR_TOKEN_PATTERN})*`,
   'g'
 );
 
@@ -67,7 +72,7 @@ function trimTrailingPunctuation(token: string): { core: string; trailing: strin
   let end = token.length;
   while (end > 0) {
     const ch = token[end - 1];
-    if (ch === '.' || ch === ',' || ch === ':' || ch === ';' || ch === ' ' || ch === '-') {
+    if (ch === '.' || ch === ',' || ch === ':' || ch === ';' || ch === ' ' || ch === '-' || ch === '–' || ch === '—') {
       end--;
     } else {
       break;

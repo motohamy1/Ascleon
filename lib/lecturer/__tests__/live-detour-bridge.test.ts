@@ -56,7 +56,7 @@ describe("Phase 4: Same-Voice Pinning, Adaptive Quiz Hook & Live Detour Persiste
     vi.clearAllMocks();
   });
 
-  it("pins live voice strictly to Charon (Prof. Kareem) or Sulafat (Prof. Salma)", () => {
+  it("pins live voice strictly to Charon (Ascleon) or Sulafat (Ascleona)", () => {
     expect(resolveProfessorVoiceId("Charon")).toBe("Charon");
     expect(resolveProfessorVoiceId("Sulafat")).toBe("Sulafat");
     expect(resolveProfessorVoiceId("Puck")).toBe("Charon");

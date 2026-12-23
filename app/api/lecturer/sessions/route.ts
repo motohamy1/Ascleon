@@ -517,6 +517,12 @@ export async function POST(req: NextRequest) {
           clinicalPhase:
             (s.clinicalPhase as LectureOutlineItem["clinicalPhase"]) || "mechanism",
           pageAnchor: Number(s.pageAnchor) || scope.startPage,
+          ...(Array.isArray(s.mustTeach) ? { mustTeach: s.mustTeach as string[] } : {}),
+          ...(Array.isArray(s.forbiddenDuplicates)
+            ? { forbiddenDuplicates: s.forbiddenDuplicates as string[] }
+            : {}),
+          ...(typeof s.openingBridge === "string" ? { openingBridge: s.openingBridge } : {}),
+          ...(typeof s.closingHandoff === "string" ? { closingHandoff: s.closingHandoff } : {}),
         }))
       : [];
 
@@ -592,6 +598,8 @@ export async function POST(req: NextRequest) {
               lessonBoardId: String(board!._id),
               sectionIndex: 0,
               outlineItem: outline[0],
+              masterOutline: outline,
+              previousBeatsLedger: [],
               bookTitle: book.title,
               scope,
               language,

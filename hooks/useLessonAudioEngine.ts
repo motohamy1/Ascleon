@@ -45,6 +45,9 @@ export interface LiveAudioLevels {
   inputRms: number;
   outputRms: number;
   mouthOpen: number;
+  f1Low?: number;
+  f2Mid?: number;
+  sibilantHigh?: number;
 }
 
 export interface LessonAudioEngineState {
@@ -63,6 +66,7 @@ export interface LessonAudioEngineState {
   togglePlay: () => void;
   restart: () => void;
   selectSection: (index: number) => void;
+  seekTo: (offsetMs: number) => void;
   pause: () => void;
 }
 
@@ -174,19 +178,31 @@ export function useLessonAudioEngine({
     const rms = Math.sqrt(sumSq / timeBuf.length);
 
     analyser.getByteFrequencyData(freqBuf);
-    let speechSum = 0;
-    const binStart = 2;
-    const binEnd = Math.min(freqBuf.length, 32);
-    for (let i = binStart; i < binEnd; i++) {
-      speechSum += freqBuf[i];
-    }
-    const speechEnergy = binEnd > binStart ? speechSum / ((binEnd - binStart) * 255) : 0;
-    const mouthOpen = Math.max(0, Math.min(1, speechEnergy * 1.9 + rms * 1.6));
+    const binMean = (start: number, end: number) => {
+      const s = Math.max(0, Math.min(freqBuf.length, start));
+      const e = Math.max(s, Math.min(freqBuf.length, end));
+      if (e <= s) return 0;
+      let sum = 0;
+      for (let i = s; i < e; i++) sum += freqBuf[i];
+      return sum / ((e - s) * 255);
+    };
+    // 256 FFT at ~48kHz => ~187Hz/bin (24kHz => ~94Hz/bin)
+    const f1Low = binMean(2, 10);
+    const f2Mid = binMean(10, 28);
+    const sibilantHigh = binMean(32, Math.min(freqBuf.length, 64));
+    const speechEnergy = binMean(2, 32);
+    const mouthOpen = Math.max(
+      0,
+      Math.min(1, speechEnergy * 1.9 + rms * 1.6 - sibilantHigh * 0.35)
+    );
 
     return {
       inputRms: 0,
       outputRms: Math.max(0, Math.min(1, rms * 2.4)),
       mouthOpen,
+      f1Low: Math.max(0, Math.min(1, f1Low * 2.2)),
+      f2Mid: Math.max(0, Math.min(1, f2Mid * 2.4)),
+      sibilantHigh: Math.max(0, Math.min(1, sibilantHigh * 2.6)),
     };
   }, []);
 
@@ -757,6 +773,24 @@ export function useLessonAudioEngine({
     startSectionPlayback(activeIndexRef.current, offsetAtStartSecRef.current);
   }, [startSectionPlayback]);
 
+  const seekTo = useCallback(
+    (offsetMs: number) => {
+      const clampedMs = Math.max(0, Math.round(offsetMs));
+      const idx = activeIndexRef.current;
+      const sec = sectionsRef.current[idx];
+      const durMs = getSectionDurationMs(sec);
+      const safeMs = Math.min(Math.max(0, durMs - 100), clampedMs);
+      const offsetSec = safeMs / 1000;
+      offsetAtStartSecRef.current = offsetSec;
+      virtualElapsedMsRef.current = safeMs;
+      setSectionElapsedMs(safeMs);
+      if (isPlayingRef.current) {
+        startSectionPlayback(idx, offsetSec);
+      }
+    },
+    [startSectionPlayback]
+  );
+
   const isBuffering =
     !isPlaying &&
     wantAutoPlay &&
@@ -785,6 +819,7 @@ export function useLessonAudioEngine({
     togglePlay,
     restart,
     selectSection,
+    seekTo,
     pause,
   };
 }

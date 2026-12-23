@@ -19,9 +19,9 @@ export const DEFAULT_PROFESSOR_VOICE: ProfessorVoiceId = "Charon";
 export const LECTURER_PROFESSOR_VOICES: ProfessorVoicePersona[] = [
   {
     id: "Charon",
-    name: "Prof. Kareem",
-    displayName: "Prof. Kareem (Male)",
-    displayNameAr: "د. كريم",
+    name: "Ascleon",
+    displayName: "Ascleon (Male)",
+    displayNameAr: "أسكليون",
     gender: "Male",
     tone: "Senior Clinical Attending",
     description:
@@ -33,9 +33,9 @@ export const LECTURER_PROFESSOR_VOICES: ProfessorVoicePersona[] = [
   },
   {
     id: "Sulafat",
-    name: "Prof. Salma",
-    displayName: "Prof. Salma (Female)",
-    displayNameAr: "د. سلمى",
+    name: "Ascleona",
+    displayName: "Ascleona (Female)",
+    displayNameAr: "أسكليونا",
     gender: "Female",
     tone: "Senior Academic Professor",
     description:
@@ -96,9 +96,22 @@ export function normalizeLecturerNarrationForSpeech(
       .replace(/\s*->\s*/g, "، وده بيؤدي لـ ")
       .replace(/\s*>=\s*/g, " أكبر من أو يساوي ")
       .replace(/\s*<=\s*/g, " أقل من أو يساوي ")
+      .replace(/\s*≥\s*/g, " أكبر من أو يساوي ")
+      .replace(/\s*≤\s*/g, " أقل من أو يساوي ")
       .replace(/\s*>\s*/g, " أكبر من ")
       .replace(/\s*<\s*/g, " أقل من ")
+      .replace(/\bPaO2\b/gi, "P a O 2")
+      .replace(/\bSpO2\b/gi, "S p O 2")
+      .replace(/\bCURB[\s-]?65\b/gi, "CURB sixty-five")
+      .replace(/\bCRB[\s-]?65\b/gi, "C R B sixty-five")
+      .replace(/\bAMTS\b/g, "A M T S")
+      .replace(/\bCXR\b/g, "chest X-ray")
+      .replace(/\bABG\b/g, "A B G")
+      .replace(/\bCRP\b/g, "C R P")
+      .replace(/\bCAP\b/g, "C A P")
+      .replace(/\bHAP\b/g, "H A P")
       .replace(/\bmg\/dL\b/gi, "milligrams per deciliter")
+      .replace(/\bmg\/L\b/gi, "milligrams per liter")
       .replace(/\bmmol\/L\b/gi, "millimoles per liter")
       .replace(/\bmEq\/L\b/gi, "milliequivalents per liter")
       .replace(/\bmmHg\b/gi, "millimeters of mercury")
@@ -111,9 +124,19 @@ export function normalizeLecturerNarrationForSpeech(
     .replace(/\s*->\s*/g, ", leading to ")
     .replace(/\s*>=\s*/g, " greater than or equal to ")
     .replace(/\s*<=\s*/g, " less than or equal to ")
+    .replace(/\s*≥\s*/g, " greater than or equal to ")
+    .replace(/\s*≤\s*/g, " less than or equal to ")
     .replace(/\s*>\s*/g, " greater than ")
     .replace(/\s*<\s*/g, " less than ")
+    .replace(/\bPaO2\b/gi, "P a O 2")
+    .replace(/\bSpO2\b/gi, "S p O 2")
+    .replace(/\bCURB[\s-]?65\b/gi, "CURB sixty-five")
+    .replace(/\bCRB[\s-]?65\b/gi, "C R B sixty-five")
+    .replace(/\bAMTS\b/g, "A M T S")
+    .replace(/\bCXR\b/g, "chest X-ray")
+    .replace(/\bABG\b/g, "A B G")
     .replace(/\bmg\/dL\b/gi, "milligrams per deciliter")
+    .replace(/\bmg\/L\b/gi, "milligrams per liter")
     .replace(/\bmmol\/L\b/gi, "millimoles per liter")
     .replace(/\bmEq\/L\b/gi, "milliequivalents per liter")
     .replace(/\bmmHg\b/gi, "millimeters of mercury")

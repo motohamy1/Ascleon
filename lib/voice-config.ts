@@ -9,7 +9,7 @@ export interface LiveVoice {
 export const LECTURER_VOICES: LiveVoice[] = [
   {
     id: "Charon",
-    name: "Prof. Kareem",
+    name: "Ascleon",
     gender: "Male",
     tone: "Senior Clinical Attending",
     description:
@@ -17,7 +17,7 @@ export const LECTURER_VOICES: LiveVoice[] = [
   },
   {
     id: "Sulafat",
-    name: "Prof. Salma",
+    name: "Ascleona",
     gender: "Female",
     tone: "Senior Academic Professor",
     description:

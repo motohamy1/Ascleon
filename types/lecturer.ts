@@ -151,7 +151,11 @@ export type ThoughtWidgetSpec = z.infer<typeof ThoughtWidgetSpecSchema>;
 export const SocraticCheckInSpecSchema = z.object({
   prompt: z.string().trim().min(1).max(280),
   options: z.array(z.string().trim().min(1).max(160)).min(2).max(4).optional(),
+  correctIndex: z.number().int().min(0).max(3).optional(),
   expectedInsight: z.string().trim().min(1).max(260).optional(),
+  feedbackCorrect: z.string().trim().min(1).max(280).optional(),
+  feedbackIncorrect: z.string().trim().min(1).max(280).optional(),
+  feedbackSkip: z.string().trim().min(1).max(280).optional(),
 });
 
 export type SocraticCheckInSpec = z.infer<typeof SocraticCheckInSpecSchema>;
@@ -165,6 +169,7 @@ export const TeachingCueSchema = z.object({
   thoughtBubble: ThoughtWidgetSpecSchema.optional(),
   revealOpIndices: z.array(z.number().int().min(0).max(12)).optional(),
   socraticCheckIn: SocraticCheckInSpecSchema.optional(),
+  pdfQuote: z.string().trim().max(240).optional(),
   startMs: z.number().int().min(0),
   endMs: z.number().int().min(0),
 });
@@ -338,6 +343,17 @@ export interface LectureOutlineItem {
   title: string;
   clinicalPhase: ClinicalPhase;
   pageAnchor: number;
+  mustTeach?: string[];
+  forbiddenDuplicates?: string[];
+  openingBridge?: string;
+  closingHandoff?: string;
+}
+
+export interface MasterLecturePlan {
+  title: string;
+  objective: string;
+  caseThread: string;
+  outline: LectureOutlineItem[];
 }
 
 export interface LectureSessionDTO {

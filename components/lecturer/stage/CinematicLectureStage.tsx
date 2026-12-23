@@ -14,21 +14,15 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
-  BookOpen,
   Eraser,
   Highlighter,
   Loader2,
-  Map as MapIcon,
   MessageCircleQuestion,
   Mic,
   MicOff,
-  Pause,
   Pen,
   PhoneOff,
-  Play,
-  RotateCcw,
   Send,
-  SlidersHorizontal,
   Sparkles,
   Undo2,
   Volume2,
@@ -69,6 +63,7 @@ import { QuizNode } from "../nodes/QuizNode";
 import { ThoughtBubbleNode } from "../nodes/ThoughtBubbleNode";
 import { WhiteboardNode } from "../nodes/WhiteboardNode";
 import { BackstagePrepLobby } from "./BackstagePrepLobby";
+import { LecturerRightDock } from "./LecturerRightDock";
 import { VirtualCameraRig } from "./VirtualCameraRig";
 
 const STAGE_NODE_TYPES = {
@@ -146,6 +141,10 @@ function CinematicLectureStageInner({
   const [retryFeedback, setRetryFeedback] = useState<string | null>(null);
   const [handsFree, setHandsFree] = useState(false);
   const [activeCheckInCueKey, setActiveCheckInCueKey] = useState<string | null>(null);
+  const [checkInFeedback, setCheckInFeedback] = useState<{
+    tone: "correct" | "incorrect" | "skip";
+    text: string;
+  } | null>(null);
   const handledCheckInsRef = useRef<Set<string>>(new Set());
 
   const [isFreeRoam, setIsFreeRoam] = useState(false);
@@ -235,16 +234,20 @@ function CinematicLectureStageInner({
     onNavigateToPage,
   ]);
 
-  // Proactive Socratic Check-In auto-pause (unless Hands-free is enabled)
+  // Proactive Socratic Check-In auto-pause: trigger strictly AFTER the professor
+  // finishes speaking the full vignette & question (near cue.endMs), NEVER at cue.startMs!
   useEffect(() => {
     if (handsFree || preload.lifecycle !== "ready" || liveBridge.isLiveActive) return;
     const checkIn = clock.directorState.socraticCheckIn;
     const cue = clock.directorState.activeTeachingCue;
     if (!checkIn || !cue || !clock.isPlaying) return;
+    const triggerAtMs = Math.max(cue.startMs + 800, cue.endMs - 250);
+    if (clock.sectionElapsedMs < triggerAtMs) return;
     const key = `${clock.activeSectionIndex}:${cue.id}`;
     if (handledCheckInsRef.current.has(key)) return;
     handledCheckInsRef.current.add(key);
     clock.pause();
+    setCheckInFeedback(null);
     setActiveCheckInCueKey(key);
   }, [
     handsFree,
@@ -253,6 +256,7 @@ function CinematicLectureStageInner({
     clock.directorState.socraticCheckIn,
     clock.directorState.activeTeachingCue,
     clock.activeSectionIndex,
+    clock.sectionElapsedMs,
     clock.isPlaying,
     clock.pause,
   ]);
@@ -502,8 +506,8 @@ function CinematicLectureStageInner({
   const hasRightPanelCard = Boolean(activeThoughtBubble || activeCheckIn);
 
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--study-canvas-bg)] text-[var(--study-text)]">
-      <div className="relative flex-1 min-h-0">
+    <div className="relative flex h-full w-full flex-row overflow-hidden bg-[var(--study-canvas-bg)] text-[var(--study-text)]">
+      <div className="relative flex-1 min-w-0 min-h-0">
         {/* Clean studio backdrop revealed smoothly during Direct Talk Mode */}
         <div
           className={`pointer-events-none absolute inset-0 z-0 transition-opacity duration-500 ${
@@ -610,8 +614,15 @@ function CinematicLectureStageInner({
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveCheckInCueKey(null);
-                    if (!clock.isPlaying) clock.togglePlay();
+                    const msg =
+                      activeCheckIn.feedbackSkip ||
+                      "Let's walk through the clinical reasoning together.";
+                    setCheckInFeedback({ tone: "skip", text: msg });
+                    setTimeout(() => {
+                      setActiveCheckInCueKey(null);
+                      setCheckInFeedback(null);
+                      if (!clock.isPlaying) clock.togglePlay();
+                    }, 900);
                   }}
                   className="cursor-pointer text-[11px] font-semibold text-[var(--study-text-muted)] hover:text-[var(--study-text)]"
                 >
@@ -621,15 +632,43 @@ function CinematicLectureStageInner({
               <p className="text-sm font-semibold leading-relaxed text-[var(--study-text)]">
                 <BiDiText text={activeCheckIn.prompt} />
               </p>
-              {activeCheckIn.options && activeCheckIn.options.length > 0 && (
+              {checkInFeedback && (
+                <div
+                  className={`rounded-xl border px-3 py-2 text-xs font-medium leading-relaxed ${
+                    checkInFeedback.tone === "correct"
+                      ? "border-emerald-500/50 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                      : checkInFeedback.tone === "incorrect"
+                        ? "border-amber-500/50 bg-amber-500/12 text-amber-800 dark:text-amber-300"
+                        : "border-[var(--study-border)] bg-[var(--study-surface-muted)] text-[var(--study-text-soft)]"
+                  }`}
+                >
+                  <BiDiText text={checkInFeedback.text} />
+                </div>
+              )}
+              {activeCheckIn.options && activeCheckIn.options.length > 0 && !checkInFeedback && (
                 <div className="space-y-1.5">
                   {activeCheckIn.options.map((opt, idx) => (
                     <button
                       key={idx}
                       type="button"
                       onClick={() => {
-                        setActiveCheckInCueKey(null);
-                        if (!clock.isPlaying) clock.togglePlay();
+                        if (typeof activeCheckIn.correctIndex === "number") {
+                          const isCorrect = idx === activeCheckIn.correctIndex;
+                          setCheckInFeedback({
+                            tone: isCorrect ? "correct" : "incorrect",
+                            text: isCorrect
+                              ? activeCheckIn.feedbackCorrect ||
+                                activeCheckIn.expectedInsight ||
+                                "Strong clinical reasoning."
+                              : activeCheckIn.feedbackIncorrect ||
+                                activeCheckIn.expectedInsight ||
+                                "Close — watch the clinical trap here.",
+                          });
+                        } else {
+                          setActiveCheckInCueKey(null);
+                          setCheckInFeedback(null);
+                          if (!clock.isPlaying) clock.togglePlay();
+                        }
                       }}
                       className="w-full cursor-pointer rounded-xl border border-[var(--study-border)] bg-[var(--study-surface-muted)] px-3 py-2 text-left text-xs font-medium transition hover:border-[color:var(--orange)]"
                     >
@@ -643,6 +682,7 @@ function CinematicLectureStageInner({
                   type="button"
                   onClick={() => {
                     setActiveCheckInCueKey(null);
+                    setCheckInFeedback(null);
                     void liveBridge.startLiveInterruption();
                   }}
                   className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[color:var(--orange)] px-3 py-2 text-xs font-bold text-[color:var(--ink)]"
@@ -654,6 +694,7 @@ function CinematicLectureStageInner({
                   type="button"
                   onClick={() => {
                     setActiveCheckInCueKey(null);
+                    setCheckInFeedback(null);
                     if (!clock.isPlaying) clock.togglePlay();
                   }}
                   className="cursor-pointer rounded-xl border border-[var(--study-border)] px-3 py-2 text-xs font-semibold hover:bg-[var(--study-glass-hover)]"
@@ -710,7 +751,7 @@ function CinematicLectureStageInner({
         )}
 
         {remediationPrompt && (
-          <div className="pointer-events-none absolute inset-x-4 bottom-24 z-30 flex justify-center">
+          <div className="pointer-events-none absolute inset-x-4 bottom-4 z-30 flex justify-center">
             <div className="pointer-events-auto flex max-w-lg items-center gap-3 rounded-2xl border border-amber-500/60 bg-[var(--study-surface-solid)]/95 px-4 py-2.5 text-xs shadow-[var(--study-shadow-lg)] backdrop-blur-md">
               <Sparkles className="size-4 shrink-0 text-amber-500" />
               <span className="flex-1 font-medium">
@@ -783,18 +824,10 @@ function CinematicLectureStageInner({
             </div>
           )}
 
-        {clock.activeCue?.text && (
-          <div className="pointer-events-none absolute inset-x-4 bottom-20 z-20 flex justify-center">
-            <div className="max-w-2xl rounded-2xl border border-[var(--study-border-strong)] bg-[var(--study-surface-solid)]/90 px-4 py-2 text-center text-xs font-medium leading-relaxed text-[var(--study-text)] shadow-[var(--study-shadow-lg)] backdrop-blur-md">
-              <BiDiText text={clock.activeCue.text} />
-            </div>
-          </div>
-        )}
-
         {isAskOpen && (
           <form
             onSubmit={handleAskSubmit}
-            className="absolute bottom-20 right-4 z-30 flex w-80 flex-col gap-2 rounded-2xl border border-[var(--study-border-strong)] bg-[var(--study-surface-solid)] p-3 shadow-[var(--study-shadow-lg)]"
+            className="absolute bottom-4 right-4 z-30 flex w-80 max-w-[calc(100%-2rem)] flex-col gap-2 rounded-2xl border border-[var(--study-border-strong)] bg-[var(--study-surface-solid)] p-3 shadow-[var(--study-shadow-lg)]"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-[color:var(--orange)]">
@@ -830,174 +863,69 @@ function CinematicLectureStageInner({
             </button>
           </form>
         )}
-
-        <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-center">
-          <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-[var(--study-border-strong)] bg-[var(--study-surface-solid)]/95 px-3 py-2 shadow-[var(--study-shadow-lg)] backdrop-blur-md">
-            <button
-              type="button"
-              onClick={clock.togglePlay}
-              className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-[color:var(--orange)] px-3 py-1.5 text-xs font-bold text-[color:var(--ink)]"
-            >
-              {clock.isPlaying ? (
-                <>
-                  <Pause className="size-3.5" />
-                  <span>Pause</span>
-                </>
-              ) : (
-                <>
-                  <Play className="size-3.5" />
-                  <span>Play</span>
-                </>
-              )}
-            </button>
-
-            <div className="flex items-center gap-1 px-1">
-              {preload.outline.map((item, idx) => {
-                const isCurrent = idx === clock.activeSectionIndex;
-                const isReady = preload.sections[idx]?.status === "ready";
-                return (
-                  <button
-                    key={item.sectionIndex}
-                    type="button"
-                    onClick={() => {
-                      setIsFreeRoam(false);
-                      clock.selectSection(idx);
-                    }}
-                    title={`${idx + 1}. ${item.title}`}
-                    className={`flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[11px] font-bold transition ${
-                      isCurrent
-                        ? "bg-[color:var(--orange)]/20 text-[color:var(--orange)] ring-1 ring-[color:var(--orange)]/50"
-                        : isReady
-                          ? "bg-[var(--study-surface-muted)] text-[var(--study-text)] hover:bg-[var(--study-glass-hover)]"
-                          : "bg-[var(--study-surface-muted)]/50 text-[var(--study-text-muted)]"
-                    }`}
-                  >
-                    <span>{idx + 1}</span>
-                    {!isReady && <Loader2 className="size-2.5 animate-spin" />}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              onClick={nextSpeed}
-              className="cursor-pointer rounded-xl border border-[var(--study-border)] px-2.5 py-1.5 text-[11px] font-bold hover:bg-[var(--study-glass-hover)]"
-              title="Playback speed"
-            >
-              {clock.playbackSpeed}×
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setIsFreeRoam(false);
-                clock.toggleOverview();
-              }}
-              className={`flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold ${
-                clock.isOverview
-                  ? "border-[color:var(--orange)] bg-[color:var(--orange)]/15 text-[color:var(--orange)]"
-                  : "border-[var(--study-border)] hover:bg-[var(--study-glass-hover)]"
-              }`}
-              title="Journey Overview"
-            >
-              <MapIcon className="size-3.5" />
-              <span>Map</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                liveBridge.isLiveActive
-                  ? void liveBridge.endLiveInterruption(true)
-                  : void liveBridge.startLiveInterruption()
-              }
-              className={`flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold ${
-                liveBridge.isLiveActive
-                  ? "border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                  : "border-[var(--study-border)] hover:border-[color:var(--orange)] hover:bg-[var(--study-glass-hover)]"
-              }`}
-              title="Interrupt by voice (Gemini Live)"
-            >
-              <Mic className="size-3.5 text-[color:var(--orange)]" />
-              <span>{liveBridge.isLiveActive ? "Live" : "Interrupt"}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsAskOpen((prev) => !prev)}
-              className="flex cursor-pointer items-center gap-1 rounded-xl border border-[var(--study-border)] px-2.5 py-1.5 text-[11px] font-semibold hover:border-[color:var(--orange)] hover:bg-[var(--study-glass-hover)]"
-              title="Ask a text question"
-            >
-              <MessageCircleQuestion className="size-3.5 text-[color:var(--orange)]" />
-              <span>Ask</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                preload.persistPermissions({
-                  syncPdfPages: !preload.permissions.syncPdfPages,
-                })
-              }
-              className={`flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold ${
-                preload.permissions.syncPdfPages
-                  ? "border-[color:var(--orange)] bg-[color:var(--orange)]/15 text-[color:var(--orange)]"
-                  : "border-[var(--study-border)] hover:bg-[var(--study-glass-hover)]"
-              }`}
-              title="Auto-sync Left Panel PDF pages"
-            >
-              <BookOpen className="size-3.5" />
-              <span>PDF</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setHandsFree((prev) => !prev);
-                setActiveCheckInCueKey(null);
-              }}
-              className={`flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold ${
-                handsFree
-                  ? "border-[color:var(--orange)] bg-[color:var(--orange)]/15 text-[color:var(--orange)]"
-                  : "border-[var(--study-border)] hover:bg-[var(--study-glass-hover)]"
-              }`}
-              title={
-                handsFree
-                  ? "Hands-free ON (skips proactive check-in pauses)"
-                  : "Hands-free OFF (Dr. Ascleon pauses for Socratic check-ins)"
-              }
-            >
-              <span>{handsFree ? "Continuous" : "Check-ins"}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setIsFreeRoam(false);
-                clock.restart();
-              }}
-              className="cursor-pointer rounded-xl border border-[var(--study-border)] p-1.5 hover:bg-[var(--study-glass-hover)]"
-              title="Restart lecture"
-            >
-              <RotateCcw className="size-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                clock.pause();
-                preload.reset();
-              }}
-              className="flex cursor-pointer items-center gap-1 rounded-xl border border-[var(--study-border)] px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[var(--study-glass-hover)]"
-              title="Change scope"
-            >
-              <SlidersHorizontal className="size-3.5" />
-              <span>Scope</span>
-            </button>
-          </div>
-        </div>
       </div>
+
+      {/* Collapsible vertical controls & synced transcript on the right side of the canvas */}
+      <LecturerRightDock
+        outline={preload.outline}
+        sections={preload.sections}
+        sectionStatuses={preload.sectionStatuses}
+        sectionErrors={preload.sectionErrors}
+        activeSectionIndex={clock.activeSectionIndex}
+        sectionElapsedMs={clock.sectionElapsedMs}
+        sectionDurationMs={clock.sectionDurationMs}
+        activeCue={clock.activeCue}
+        isPlaying={clock.isPlaying}
+        isBuffering={clock.isBuffering}
+        playbackSpeed={clock.playbackSpeed}
+        isOverview={clock.isOverview}
+        isLiveActive={liveBridge.isLiveActive}
+        syncPdfPages={preload.permissions.syncPdfPages}
+        handsFree={handsFree}
+        isAskOpen={isAskOpen}
+        onTogglePlay={clock.togglePlay}
+        onNextSpeed={nextSpeed}
+        onSelectSection={(idx) => {
+          setIsFreeRoam(false);
+          setActiveCheckInCueKey(null);
+          setCheckInFeedback(null);
+          clock.selectSection(idx);
+        }}
+        onSeek={clock.seekTo}
+        onRetrySection={(idx) => {
+          void preload.retrySection(idx);
+        }}
+        onToggleOverview={() => {
+          setIsFreeRoam(false);
+          clock.toggleOverview();
+        }}
+        onToggleLive={() =>
+          liveBridge.isLiveActive
+            ? void liveBridge.endLiveInterruption(true)
+            : void liveBridge.startLiveInterruption()
+        }
+        onToggleAsk={() => setIsAskOpen((prev) => !prev)}
+        onTogglePdfSync={() =>
+          preload.persistPermissions({
+            syncPdfPages: !preload.permissions.syncPdfPages,
+          })
+        }
+        onToggleHandsFree={() => {
+          setHandsFree((prev) => !prev);
+          setActiveCheckInCueKey(null);
+          setCheckInFeedback(null);
+        }}
+        onRestart={() => {
+          setIsFreeRoam(false);
+          setActiveCheckInCueKey(null);
+          setCheckInFeedback(null);
+          clock.restart();
+        }}
+        onChangeScope={() => {
+          clock.pause();
+          preload.reset();
+        }}
+      />
 
       {focusLayout && focusSection && (
         <div className="absolute inset-0 z-40 flex flex-col bg-[var(--study-surface-solid)]/95 p-4 backdrop-blur-xl">
