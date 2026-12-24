@@ -4,11 +4,12 @@
  * spikes on preview/flagship tiers never stall user requests into timeouts.
  */
 
-export const PRIMARY_GEMINI_MODEL = "gemini-3.6-flash";
+export const PRIMARY_GEMINI_MODEL = "gemini-4-helium";
 export const FALLBACK_GEMINI_MODELS = [
-  "gemini-3.5-flash-lite",
-  "gemini-3.8-flash",
   "gemini-4-hydrogen",
+  "gemini-3.5-flash-lite",
+  "gemini-3.6-flash",
+  "gemini-3.8-flash",
   "gemini-3.5-flash",
 ] as const;
 
@@ -18,10 +19,10 @@ export const GEMINI_MODEL_CHAIN = [
 ] as const;
 
 export const FAST_GEMINI_MODEL_CHAIN = [
-  "gemini-3.6-flash",
-  "gemini-3.5-flash-lite",
-  "gemini-3.8-flash",
+  "gemini-4-helium",
   "gemini-4-hydrogen",
+  "gemini-3.5-flash-lite",
+  "gemini-3.6-flash",
 ] as const;
 
 const TRANSIENT_COOLDOWN_MS = 180_000; // 3 min

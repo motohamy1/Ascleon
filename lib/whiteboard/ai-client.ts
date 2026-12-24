@@ -108,8 +108,9 @@ async function callGeminiGenerateContentJson(params: {
   schema: Record<string, unknown>;
   temperature: number;
   timeoutMs: number;
+  thinkingConfig?: Record<string, unknown>;
 }): Promise<string> {
-  const { apiKey, model, prompt, schema, temperature, timeoutMs } = params;
+  const { apiKey, model, prompt, schema, temperature, timeoutMs, thinkingConfig } = params;
   const resp = await fetch(`${GEMINI_BASE}/models/${model}:generateContent`, {
     method: "POST",
     headers: {
@@ -122,6 +123,7 @@ async function callGeminiGenerateContentJson(params: {
         temperature,
         responseMimeType: "application/json",
         responseJsonSchema: schema,
+        ...(thinkingConfig ? { thinkingConfig } : {}),
       },
     }),
     signal: AbortSignal.timeout(timeoutMs),
@@ -284,18 +286,35 @@ export async function callStructuredJson<T>(params: {
 
   const attempts: ProviderAttempt[] = [];
   if (hasGemini && geminiKey) {
-    for (const model of ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]) {
+    const primaryGeminiModels: Array<{
+      model: string;
+      thinkingConfig: Record<string, unknown>;
+      capMs: number;
+    }> = [
+      {
+        model: "gemini-4-helium",
+        thinkingConfig: { thinkingLevel: "minimal" },
+        capMs: 12_000,
+      },
+      {
+        model: "gemini-4-hydrogen",
+        thinkingConfig: { thinkingLevel: "low" },
+        capMs: 14_000,
+      },
+    ];
+    for (const entry of primaryGeminiModels) {
       attempts.push({
-        key: `gc:${model}`,
-        baseTimeoutMs: timeoutMs,
+        key: `gc:${entry.model}`,
+        baseTimeoutMs: Math.min(timeoutMs, entry.capMs),
         run: (effectiveTimeoutMs) =>
           callGeminiGenerateContentJson({
             apiKey: geminiKey,
-            model,
+            model: entry.model,
             prompt,
             schema,
             temperature,
             timeoutMs: effectiveTimeoutMs,
+            thinkingConfig: entry.thinkingConfig,
           }),
       });
     }
@@ -305,7 +324,7 @@ export async function callStructuredJson<T>(params: {
     for (const model of ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]) {
       attempts.push({
         key: `groq:${model}`,
-        baseTimeoutMs: timeoutMs,
+        baseTimeoutMs: Math.min(timeoutMs, 10_000),
         run: (effectiveTimeoutMs) =>
           callGroqJson({
             apiKey: groqKey,
@@ -320,8 +339,8 @@ export async function callStructuredJson<T>(params: {
   }
 
   if (hasGemini && geminiKey) {
-    const secondaryTimeout = Math.min(timeoutMs, 12_000);
-    for (const model of ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.8-flash"]) {
+    const secondaryTimeout = Math.min(timeoutMs, 10_000);
+    for (const model of ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.8-flash"]) {
       attempts.push({
         key: `gc:${model}`,
         baseTimeoutMs: secondaryTimeout,

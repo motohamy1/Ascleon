@@ -77,23 +77,20 @@ export function usePreloadQueue({
 
   const setBeatStatus = useCallback(
     (sectionIndex: number, status: BeatCompileStatus, error?: string) => {
-      setSectionStatuses((prev) => {
-        const next = { ...prev, [sectionIndex]: status };
-        sectionStatusesRef.current = next;
-        return next;
-      });
-      setSectionErrors((prev) => {
-        if (error) {
-          const next = { ...prev, [sectionIndex]: error };
-          sectionErrorsRef.current = next;
-          return next;
-        }
-        if (!(sectionIndex in prev)) return prev;
-        const copy = { ...prev };
+      const nextStatuses = { ...sectionStatusesRef.current, [sectionIndex]: status };
+      sectionStatusesRef.current = nextStatuses;
+      setSectionStatuses(nextStatuses);
+
+      if (error) {
+        const nextErrors = { ...sectionErrorsRef.current, [sectionIndex]: error };
+        sectionErrorsRef.current = nextErrors;
+        setSectionErrors(nextErrors);
+      } else if (sectionIndex in sectionErrorsRef.current) {
+        const copy = { ...sectionErrorsRef.current };
         delete copy[sectionIndex];
         sectionErrorsRef.current = copy;
-        return copy;
-      });
+        setSectionErrors(copy);
+      }
     },
     []
   );

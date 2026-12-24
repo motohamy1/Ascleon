@@ -1094,8 +1094,8 @@ export async function compileLectureSection(params: {
   }>({
     prompt,
     schema: SECTION_JSON_SCHEMA,
-    timeoutMs: 20_000,
-    totalTimeoutMs: 28_000,
+    timeoutMs: 16_000,
+    totalTimeoutMs: 32_000,
     validate: (raw: unknown) => {
       const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
       if (!obj || typeof obj.narrationScript !== "string") {
