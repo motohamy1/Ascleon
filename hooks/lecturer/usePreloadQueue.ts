@@ -64,12 +64,14 @@ export function usePreloadQueue({
   const inFlightRef = useRef<Set<number>>(new Set());
   const sectionsRef = useRef<Array<LectureSectionSpec | undefined>>([]);
   const sectionStatusesRef = useRef<Record<number, BeatCompileStatus>>({});
+  const sectionErrorsRef = useRef<Record<number, string>>({});
   const outlineRef = useRef<LectureOutlineItem[]>([]);
   const sessionIdRef = useRef<string | null>(null);
   const bgPumpRunningRef = useRef<boolean>(false);
 
   sectionsRef.current = sections;
   sectionStatusesRef.current = sectionStatuses;
+  sectionErrorsRef.current = sectionErrors;
   outlineRef.current = outline;
   sessionIdRef.current = sessionId;
 
@@ -81,10 +83,15 @@ export function usePreloadQueue({
         return next;
       });
       setSectionErrors((prev) => {
-        if (error) return { ...prev, [sectionIndex]: error };
+        if (error) {
+          const next = { ...prev, [sectionIndex]: error };
+          sectionErrorsRef.current = next;
+          return next;
+        }
         if (!(sectionIndex in prev)) return prev;
         const copy = { ...prev };
         delete copy[sectionIndex];
+        sectionErrorsRef.current = copy;
         return copy;
       });
     },
@@ -405,7 +412,11 @@ export function usePreloadQueue({
           const beat0 = await compileSection(resolvedSessionId, 0, controller.signal, false, 2);
           if (controller.signal.aborted) return;
           if (!beat0) {
-            throw new Error("Opening beat failed to prepare");
+            throw new Error(sectionErrorsRef.current[0] || "Opening beat failed to prepare");
+          }
+          if (!beat0.audioUrl) {
+            await compileSection(resolvedSessionId, 0, controller.signal, true, 1);
+            if (controller.signal.aborted) return;
           }
           cachedReady.add(0);
           setChecklist((prev) => ({

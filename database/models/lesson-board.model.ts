@@ -30,6 +30,7 @@ export interface ILessonBoardDocument extends Document {
   status: LessonStatus;
   voiceTracks: Record<string, LessonVoiceTrack>;
   activeVoiceId: string;
+  compileLeases?: Record<string, Date>;
   compileLeaseExpiresAt?: Date;
   lastAccessedAt: Date;
   createdAt: Date;
@@ -66,6 +67,7 @@ const LessonBoardSchema = new Schema<ILessonBoardDocument>(
     },
     voiceTracks: { type: Schema.Types.Mixed, default: {} },
     activeVoiceId: { type: String, default: DEFAULT_WHITEBOARD_VOICE },
+    compileLeases: { type: Schema.Types.Mixed, default: {} },
     compileLeaseExpiresAt: { type: Date },
     lastAccessedAt: { type: Date, default: Date.now, index: true },
   },

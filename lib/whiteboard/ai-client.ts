@@ -248,7 +248,8 @@ async function callGroqJson(params: {
 
 type ProviderAttempt = {
   key: string;
-  run: () => Promise<string>;
+  baseTimeoutMs: number;
+  run: (effectiveTimeoutMs: number) => Promise<string>;
 };
 
 /**
@@ -261,8 +262,17 @@ export async function callStructuredJson<T>(params: {
   validate: (parsed: unknown) => T;
   temperature?: number;
   timeoutMs?: number;
+  totalTimeoutMs?: number;
 }): Promise<{ data: T; model: string }> {
-  const { prompt, schema, validate, temperature = 0.25, timeoutMs = 18_000 } = params;
+  const {
+    prompt,
+    schema,
+    validate,
+    temperature = 0.25,
+    timeoutMs = 18_000,
+    totalTimeoutMs,
+  } = params;
+  const deadline = typeof totalTimeoutMs === "number" ? Date.now() + totalTimeoutMs : null;
   const geminiKey = process.env.GEMINI_API_KEY;
   const groqKey = process.env.GROQ_API_KEY;
 
@@ -274,17 +284,18 @@ export async function callStructuredJson<T>(params: {
 
   const attempts: ProviderAttempt[] = [];
   if (hasGemini && geminiKey) {
-    for (const model of ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]) {
+    for (const model of ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]) {
       attempts.push({
         key: `gc:${model}`,
-        run: () =>
+        baseTimeoutMs: timeoutMs,
+        run: (effectiveTimeoutMs) =>
           callGeminiGenerateContentJson({
             apiKey: geminiKey,
             model,
             prompt,
             schema,
             temperature,
-            timeoutMs,
+            timeoutMs: effectiveTimeoutMs,
           }),
       });
     }
@@ -294,43 +305,47 @@ export async function callStructuredJson<T>(params: {
     for (const model of ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]) {
       attempts.push({
         key: `groq:${model}`,
-        run: () =>
+        baseTimeoutMs: timeoutMs,
+        run: (effectiveTimeoutMs) =>
           callGroqJson({
             apiKey: groqKey,
             model,
             prompt,
             schema,
             temperature,
-            timeoutMs,
+            timeoutMs: effectiveTimeoutMs,
           }),
       });
     }
   }
 
   if (hasGemini && geminiKey) {
-    for (const model of ["gemini-3.6-flash", "gemini-3.5-flash"]) {
+    const secondaryTimeout = Math.min(timeoutMs, 12_000);
+    for (const model of ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.8-flash"]) {
       attempts.push({
         key: `gc:${model}`,
-        run: () =>
+        baseTimeoutMs: secondaryTimeout,
+        run: (effectiveTimeoutMs) =>
           callGeminiGenerateContentJson({
             apiKey: geminiKey,
             model,
             prompt,
             schema,
             temperature,
-            timeoutMs: Math.min(timeoutMs, 12_000),
+            timeoutMs: effectiveTimeoutMs,
           }),
       });
     }
     attempts.push({
       key: "ix:gemini-3.8-flash",
-      run: () =>
+      baseTimeoutMs: secondaryTimeout,
+      run: (effectiveTimeoutMs) =>
         callGeminiInteractionJson({
           apiKey: geminiKey,
           model: "gemini-3.8-flash",
           prompt,
           schema,
-          timeoutMs: Math.min(timeoutMs, 12_000),
+          timeoutMs: effectiveTimeoutMs,
         }),
     });
   }
@@ -343,8 +358,17 @@ export async function callStructuredJson<T>(params: {
 
   const errors: string[] = [];
   for (const candidate of ordered) {
+    let effectiveTimeoutMs = candidate.baseTimeoutMs;
+    if (deadline !== null) {
+      const remaining = deadline - Date.now();
+      if (remaining < 2_500) {
+        errors.push(`budget_exhausted_before:${candidate.key}`);
+        break;
+      }
+      effectiveTimeoutMs = Math.min(effectiveTimeoutMs, remaining);
+    }
     try {
-      const raw = await candidate.run();
+      const raw = await candidate.run(effectiveTimeoutMs);
       const parsed = parseJsonStrict(raw);
       const validated = validate(parsed);
       clearCooldown(candidate.key);
@@ -593,9 +617,15 @@ export async function callGeminiTtsAudioWithMeta(params: {
     ...baseOrder.filter((m) => isCoolingDown(`tts:${m}`)),
   ];
 
+  const deadline = Date.now() + timeoutMs;
   const errors: string[] = [];
   let sawRateLimit = false;
   for (const model of ordered) {
+    const remaining = deadline - Date.now();
+    if (remaining < 3_000) {
+      errors.push(`budget_exhausted_before:${model}`);
+      break;
+    }
     try {
       const buffer = await requestGeminiTtsModel({
         apiKey,
@@ -603,7 +633,7 @@ export async function callGeminiTtsAudioWithMeta(params: {
         text,
         style,
         voiceId,
-        timeoutMs,
+        timeoutMs: remaining,
       });
       return { buffer, model };
     } catch (err) {
@@ -613,9 +643,14 @@ export async function callGeminiTtsAudioWithMeta(params: {
     }
   }
 
-  if (sawRateLimit) {
+  if (sawRateLimit && deadline - Date.now() >= 6_000) {
     await new Promise((r) => setTimeout(r, 2500));
     for (const model of ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"]) {
+      const remaining = deadline - Date.now();
+      if (remaining < 3_000) {
+        errors.push(`budget_exhausted_before:${model}-retry`);
+        break;
+      }
       try {
         const buffer = await requestGeminiTtsModel({
           apiKey,
@@ -623,7 +658,7 @@ export async function callGeminiTtsAudioWithMeta(params: {
           text,
           style,
           voiceId,
-          timeoutMs,
+          timeoutMs: remaining,
         });
         return { buffer, model };
       } catch (err) {

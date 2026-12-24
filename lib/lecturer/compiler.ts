@@ -666,7 +666,8 @@ async function ensureEgyptianBilingualNarration(params: {
         `Original draft to rewrite:\n${narrationScript}`,
       ].join("\n\n"),
       schema: BILINGUAL_REWRITE_SCHEMA,
-      timeoutMs: 14_000,
+      timeoutMs: 7_000,
+      totalTimeoutMs: 9_000,
       validate: (raw: unknown) => {
         const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
         if (!obj || typeof obj.narrationScript !== "string" || !obj.narrationScript.trim()) {
@@ -999,6 +1000,8 @@ export async function compileLectureSection(params: {
     segments,
   } = params;
 
+  const startedAt = Date.now();
+  const TOTAL_BUDGET_MS = 48_000;
   const safeVoiceId = resolveProfessorVoiceId(voiceId);
   const clampedAnchor = clampPageToScope(outlineItem.pageAnchor, scope);
   const context = buildCanonicalSegmentContext(segments, clampedAnchor, scope);
@@ -1091,7 +1094,8 @@ export async function compileLectureSection(params: {
   }>({
     prompt,
     schema: SECTION_JSON_SCHEMA,
-    timeoutMs: 36_000,
+    timeoutMs: 20_000,
+    totalTimeoutMs: 28_000,
     validate: (raw: unknown) => {
       const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
       if (!obj || typeof obj.narrationScript !== "string") {
@@ -1186,18 +1190,22 @@ export async function compileLectureSection(params: {
     },
   });
 
-  // Bilingual gate per cue (rewrites only cues that drifted into English)
-  const bilingualCues = await Promise.all(
-    data.teachingCues.map(async (cue) => {
-      if (!needsBilingualRewrite(cue.spokenText, language)) return cue;
-      const rewrittenText = await ensureEgyptianBilingualNarration({
-        narrationScript: cue.spokenText,
-        language,
-        beatTitle: outlineItem.title,
-      });
-      return { ...cue, spokenText: rewrittenText };
-    })
-  );
+  // Bilingual gate per cue (rewrites only cues that drifted into English, if budget allows)
+  const remainingForRewrite = TOTAL_BUDGET_MS - (Date.now() - startedAt);
+  const bilingualCues =
+    remainingForRewrite > 18_000
+      ? await Promise.all(
+          data.teachingCues.map(async (cue) => {
+            if (!needsBilingualRewrite(cue.spokenText, language)) return cue;
+            const rewrittenText = await ensureEgyptianBilingualNarration({
+              narrationScript: cue.spokenText,
+              language,
+              beatTitle: outlineItem.title,
+            });
+            return { ...cue, spokenText: rewrittenText };
+          })
+        )
+      : data.teachingCues;
   // Pre-TTS deterministic QA gate: strips rogue greetings on Beat 2+ & fake praise after check-ins
   const rewrittenCues = sanitizeAndGuardNarrativeContinuity(bilingualCues, sectionIndex);
   const finalNarration = rewrittenCues.map((c) => c.spokenText).join(" ").trim();
@@ -1205,57 +1213,63 @@ export async function compileLectureSection(params: {
   const resolvedExhibitKind = data.exhibitKind ?? "whiteboard";
   const scopeHashFallback = `${scope.type}-${scope.startPage}-${scope.endPage}`;
 
-  // Single-pass synthesis per beat for 100% consistent professor timbre,
-  // natural prosody across cues, and dramatic latency/timeout reduction.
-  const [audioOutcome, layeredExhibit] = await Promise.all([
-    synthesizeLecturerBeatAudio({
-      lessonId: lessonBoardId,
-      sectionIndex,
-      narration: finalNarration,
-      language,
-      voiceId: safeVoiceId,
-      preferredModel,
-      strictPin: Boolean(preferredModel),
-    })
-      .then((single) => ({
-        ...single,
-        cueTimings: null as Array<{ startMs: number; endMs: number }> | null,
-      }))
-      .catch(async (singleErr) => {
-        console.warn(
-          `[Lecturer] Single-pass TTS failed for section ${sectionIndex}; retrying without strict pin:`,
-          singleErr instanceof Error ? singleErr.message : singleErr
-        );
-        return synthesizeLecturerBeatAudio({
+  const remainingForMedia = TOTAL_BUDGET_MS - (Date.now() - startedAt) - 2_000;
+  const ttsBudgetMs = Math.min(20_000, remainingForMedia);
+  const exhibitBudgetMs = Math.max(0, Math.min(10_000, remainingForMedia));
+
+  // Single-pass synthesis per beat for consistent professor timbre, natural prosody across cues,
+  // and bounded latency inside the 60s serverless limit.
+  const audioPromise =
+    remainingForMedia >= 6_000
+      ? synthesizeLecturerBeatAudio({
           lessonId: lessonBoardId,
           sectionIndex,
           narration: finalNarration,
           language,
           voiceId: safeVoiceId,
           preferredModel,
-          strictPin: false,
+          strictPin: Boolean(preferredModel),
+          timeoutMs: ttsBudgetMs,
         })
-          .then((retryRes) => ({
-            ...retryRes,
+          .then((single) => ({
+            ...single,
             cueTimings: null as Array<{ startMs: number; endMs: number }> | null,
           }))
-          .catch((retryErr) => {
+          .catch((singleErr) => {
             console.warn(
-              `[Lecturer] Single-pass TTS retry also failed for section ${sectionIndex}:`,
-              retryErr instanceof Error ? retryErr.message : retryErr
+              `[Lecturer] Single-pass TTS failed for section ${sectionIndex}:`,
+              singleErr instanceof Error ? singleErr.message : singleErr
             );
             return null;
+          })
+      : Promise.resolve(null);
+
+  const exhibitPromise: Promise<LayeredExhibitPayload | undefined> =
+    exhibitBudgetMs >= 3_000
+      ? (() => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          return Promise.race([
+            buildLayeredExhibitForBeat({
+              scopeHash: scopeHashFallback,
+              sectionIndex,
+              title: outlineItem.title,
+              exhibitKind: resolvedExhibitKind,
+              visualPrompt: data.visualPrompt,
+              callouts: data.exhibitCallouts || [],
+              sourceText: context,
+            }).catch((): LayeredExhibitPayload | undefined => undefined),
+            new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), exhibitBudgetMs);
+            }),
+          ]).finally(() => {
+            if (timer) clearTimeout(timer);
           });
-      }),
-    buildLayeredExhibitForBeat({
-      scopeHash: scopeHashFallback,
-      sectionIndex,
-      title: outlineItem.title,
-      exhibitKind: resolvedExhibitKind,
-      visualPrompt: data.visualPrompt,
-      callouts: data.exhibitCallouts || [],
-      sourceText: context,
-    }).catch((): LayeredExhibitPayload | undefined => undefined),
+        })()
+      : Promise.resolve(undefined);
+
+  const [audioOutcome, layeredExhibit] = await Promise.all([
+    audioPromise,
+    exhibitPromise,
   ]);
 
   let audioUrl: string | undefined;

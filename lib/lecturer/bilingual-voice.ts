@@ -21,6 +21,7 @@ export async function synthesizeLecturerBeatAudio(params: {
   voiceId?: string;
   preferredModel?: string;
   strictPin?: boolean;
+  timeoutMs?: number;
 }): Promise<{
   audioUrl: string;
   audioDurationMs: number;
@@ -35,6 +36,7 @@ export async function synthesizeLecturerBeatAudio(params: {
     voiceId,
     preferredModel,
     strictPin = false,
+    timeoutMs,
   } = params;
 
   const resolvedVoice = resolveProfessorVoiceId(voiceId);
@@ -49,7 +51,7 @@ export async function synthesizeLecturerBeatAudio(params: {
     preferredModel,
     strictPin,
     allowFallbackOnPinFailure: true,
-    timeoutMs: 38_000,
+    timeoutMs: timeoutMs ?? 30_000,
   });
 
   const uploaded = await uploadWhiteboardAsset(
