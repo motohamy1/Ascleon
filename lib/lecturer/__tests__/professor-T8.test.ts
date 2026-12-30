@@ -203,7 +203,7 @@ describe("Professor T8 — Held-Out Generalization, Legacy Sessions & Matrices",
       });
       expect(res.board.relationKind).toBe(c.expectedRelation);
       expect(res.projection.boardVisible).toBe(true);
-      expect(res.perf.stickVisible).toBe(true);
+      expect(res.perf.stickVisible).toBe(false);
       expect(res.recap.sessionComplete).toBe(true);
       expect(res.recap.distinctions.length).toBeGreaterThanOrEqual(1);
     }
@@ -236,7 +236,8 @@ describe("Professor T8 — Held-Out Generalization, Legacy Sessions & Matrices",
     expect(res.projection.legacyFallback).toBe(true);
     expect(res.projection.precisionGesturesAllowed).toBe(false);
     expect(res.perf.precisionAllowed).toBe(false);
-    expect(res.perf.stickPose).toBe("rest_ready");
+    expect(res.perf.stickPose).toBe("none");
+    expect(res.perf.stickVisible).toBe(false);
     expect(res.recap.distinctions[0].label).toBe("Old summary text.");
   });
 

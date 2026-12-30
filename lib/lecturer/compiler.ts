@@ -5,11 +5,16 @@ import { callStructuredJson } from "@/lib/whiteboard/ai-client";
 import type { BoardOp } from "@/types/lesson-board";
 import {
   buildBilingualLanguageDirective,
+  getOpeningAngleForBeat,
   needsBilingualRewrite,
   resolveProfessorVoiceId,
   synthesizeLecturerBeatAudio,
 } from "./bilingual-voice";
 import { stripLecturerBoilerplate } from "./professor/speech";
+import {
+  sanitizeQuizCheckpointSpec,
+  sanitizeSocraticCheckInSpec,
+} from "./professor/grading";
 import {
   collectSectionClaimSurfaces,
   deriveSectionClaimsAndEvidence,
@@ -89,10 +94,11 @@ export function buildInitialBeatOutlineFromSegments(
   const targetCount = computeAdaptiveBeatCount(span);
 
   const segByPage = new Map<number, SegmentSnippet>();
-  for (const seg of segments) {
-    if (seg && Number.isFinite(seg.pageNumber)) {
-      segByPage.set(seg.pageNumber, seg);
-    }
+  const scopedSegs = segments.filter(
+    (s) => s && Number.isFinite(s.pageNumber) && s.pageNumber >= start && s.pageNumber <= end
+  );
+  for (const seg of scopedSegs) {
+    segByPage.set(seg.pageNumber, seg);
   }
 
   const phasesForIndex = (idx: number, total: number): ClinicalPhase => {
@@ -115,7 +121,7 @@ export function buildInitialBeatOutlineFromSegments(
 
     let matchedSeg = segByPage.get(pageAnchor);
     if (!matchedSeg) {
-      matchedSeg = segments.find((s) => s.pageNumber >= pageAnchor) || segments[0];
+      matchedSeg = scopedSegs.find((s) => s.pageNumber >= pageAnchor) || scopedSegs[0];
     }
 
     const heading = matchedSeg?.headings
@@ -198,7 +204,12 @@ function buildCanonicalSegmentContext(
   const scoped = scope
     ? segments.filter((s) => isPageWithinScope(s.pageNumber, scope))
     : segments;
-  const ordered = [...(scoped.length > 0 ? scoped : segments)].sort((a, b) => {
+  if (scoped.length === 0) {
+    return scope
+      ? `--- No extracted text available strictly inside selected pages ${scope.startPage}-${scope.endPage}. Stay strictly within the scope title and do not import content from other pages. ---`
+      : "";
+  }
+  const ordered = [...scoped].sort((a, b) => {
     if (pageAnchor !== undefined) {
       const da = Math.abs(a.pageNumber - pageAnchor);
       const db = Math.abs(b.pageNumber - pageAnchor);
@@ -207,8 +218,11 @@ function buildCanonicalSegmentContext(
     return a.pageNumber - b.pageNumber;
   });
 
-  return ordered
-    .slice(0, 8)
+  const maxPages = Math.min(ordered.length, 25);
+  const selected = ordered.slice(0, maxPages);
+  const perPageBodyBudget = Math.max(420, Math.min(1800, Math.floor(14_000 / Math.max(1, selected.length))));
+
+  return selected
     .map((s) => {
       const headings = s.headings?.length ? ` [${s.headings.join(" / ")}]` : "";
       const entities = s.clinicalEntities?.length
@@ -217,7 +231,7 @@ function buildCanonicalSegmentContext(
       const gs = s.goldStandards?.length
         ? `\nGold Standards: ${s.goldStandards.slice(0, 8).join("; ")}`
         : "";
-      const body = (s.content || "").slice(0, 1600);
+      const body = (s.content || "").slice(0, perPageBodyBudget);
       return `--- Page ${s.pageNumber}${headings} ---\n${body}${entities}${gs}`;
     })
     .join("\n\n");
@@ -932,6 +946,7 @@ export interface PreviousBeatLedgerEntry {
   sectionIndex: number;
   title: string;
   summary: string;
+  firstSentence?: string;
   lastSentence?: string;
   coveredTopics?: string[];
   lastHeardClaim?: string;
@@ -1000,6 +1015,9 @@ function sanitizeTeachingCues(params: {
 
       const thoughtParsed = ThoughtWidgetSpecSchema.safeParse(rec.thoughtBubble);
       const socraticParsed = SocraticCheckInSpecSchema.safeParse(rec.socraticCheckIn);
+      const safeSocratic = socraticParsed.success
+        ? sanitizeSocraticCheckInSpec(socraticParsed.data)
+        : undefined;
 
       const revealOpIndices = Array.isArray(rec.revealOpIndices)
         ? rec.revealOpIndices
@@ -1030,7 +1048,7 @@ function sanitizeTeachingCues(params: {
         focusTarget,
         thoughtBubble: thoughtParsed.success ? thoughtParsed.data : undefined,
         revealOpIndices: revealOpIndices?.length ? revealOpIndices : undefined,
-        socraticCheckIn: socraticParsed.success ? socraticParsed.data : undefined,
+        socraticCheckIn: safeSocratic,
         pdfQuote,
       });
     }
@@ -1178,6 +1196,7 @@ export async function compileLectureSection(params: {
             (b) =>
               `  Beat ${b.sectionIndex + 1} ("${b.title}") already taught: ${b.summary}` +
               (b.coveredTopics?.length ? ` [${b.coveredTopics.join("; ")}]` : "") +
+              (b.firstSentence ? ` | Opened with (DO NOT REPEAT): "${b.firstSentence}"` : "") +
               (b.lastHeardClaim ? ` | Last claim: "${b.lastHeardClaim}"` : "") +
               (b.openQuestion ? ` | Open question: "${b.openQuestion}"` : "") +
               (b.introducedTerms?.length ? ` | Terms already introduced: ${b.introducedTerms.join(", ")}` : "") +
@@ -1185,6 +1204,7 @@ export async function compileLectureSection(params: {
           )
           .join("\n")
       : "";
+  const openingAngle = getOpeningAngleForBeat(sectionIndex);
 
   const prompt = [
     `You are Dr. Ascleon, a deeply experienced senior attending physician teaching hospital residents Beat ${sectionIndex + 1} of ${totalBeats}: "${outlineItem.title}" (phase: ${outlineItem.clinicalPhase}, anchor page: ${clampedAnchor}) from "${bookTitle}".`,
@@ -1207,7 +1227,9 @@ export async function compileLectureSection(params: {
     `  3. **Atypical / Twisted Presentation ("atypicalTwist")**: Give 1 realistic masked or disguised scenario (e.g., elderly, diabetic, pregnant, immunocompromised, or silent presentation that tricks juniors). If this clinical twist goes beyond the literal text on the page, briefly signpost it naturally aloud (e.g., "وخلي بالك، دي نقطة إكلينيكية مهمة بره السطر المكتوب في الصفحة..." / "وَأُضِيفُ هُنَا مَلحُوظَةً سَرِيرِيَّةً مُهِمَّةً تُكَمِّلُ مَا فِي الصَّفحَةِ..."). NEVER contradict the book's numbers or drift into a different disease topic from other pages.`,
     `  4. **Differential Discriminator ("differentialDiscriminator")**: Name the single bedside clue or test that separates the top look-alike diagnoses.`,
     `  5. **Board Exam Trap ("examTrap")**: Expose the exact phrasing trap examiners use and why the #1 distractor is wrong. Make quizSpec and socraticCheckIn mini-vignette reasoning questions, never trivial recall definitions.`,
-    `CONTINUITY & GREETING/OUTRO CONTRACT (STRICT):`,
+    `CONTINUITY, OPENING VARIETY & GREETING/OUTRO CONTRACT (STRICT):`,
+    `- REQUIRED OPENING ANGLE FOR THIS BEAT: ${openingAngle}`,
+    `- BANNED REPETITIVE OPENERS: NEVER open with "Imagine this", "Picture this", "Let's imagine", "Let's picture", "تخيل معايا", "تخيل معي", "تصور معايا", or "تَخَيَّلْ". Do NOT reuse any opening line shown in ALREADY COVERED above.`,
     isFirstBeat
       ? `- Beat 1 of ${totalBeats}: Open cue 0 in "direct_talk" mode with a sharp, realistic bedside case hook or high-stakes clinical question. Do NOT give a lecture wrap-up or closing outro at the end of Beat 1!`
       : `- Beat ${sectionIndex + 1} of ${totalBeats}: NO greeting ("أهلاً", "Welcome", etc.)! Bridge directly from the previous beat's last idea (${outlineItem.openingBridge || "continue naturally mid-rounds"}).`,
@@ -1224,7 +1246,8 @@ export async function compileLectureSection(params: {
     `  * Put the FULL clinical scenario and question inside that cue's "spokenText" (the UI pauses AFTER spokenText ends so the resident hears the entire case first!).`,
     `  * Populate options (2-3 crisp choices), correctIndex (0-based), expectedInsight, feedbackCorrect (affirm why), feedbackIncorrect (address the trap), and feedbackSkip (neutral bridge, NEVER fake praise!).`,
     `  * CRITICAL: The cue IMMEDIATELY AFTER a socraticCheckIn MUST NOT assume the user answered correctly (NEVER start with "ممتاز! أكيد لأ!" or "Great job!"). Begin neutrally explaining the reasoning.`,
-    `- Set "focusTarget" to "board-${sectionIndex}", "exhibit-${sectionIndex}", "quiz-${sectionIndex}", or "beat-${sectionIndex}".`,
+    `- Set "focusTarget" to "board-${sectionIndex}", "exhibit-${sectionIndex}", "chart-${sectionIndex}", "quiz-${sectionIndex}", or "beat-${sectionIndex}".`,
+    `- ZERO UNUSED ASSETS RULE (CRITICAL): Every exhibit, chartSpec, and quizSpec you emit MUST be explicitly referenced by at least one teachingCue's "focusTarget" AND discussed aloud in that cue's spokenText. Do NOT emit a chartSpec or exhibit that the narration never points to or explains.`,
     `- Populate "narrationScript" with the full concatenation of all cue spokenTexts.`,
     `WHITEBOARD VISUAL DENSITY BUDGET (ZERO CLIPPING / ZERO OVERLAP):`,
     language === "mixed"
@@ -1330,13 +1353,7 @@ export async function compileLectureSection(params: {
 
       const quizParsed = QuizCheckpointSpecSchema.safeParse(obj.quizSpec);
       const quizSpec = quizParsed.success
-        ? {
-            ...quizParsed.data,
-            correctIndex: Math.min(
-              quizParsed.data.correctIndex,
-              Math.max(0, quizParsed.data.options.length - 1)
-            ),
-          }
+        ? sanitizeQuizCheckpointSpec(quizParsed.data)
         : undefined;
 
       const boardOps = sanitizeBoardOps(obj.boardOps, outlineItem.title, explanationCard.bullets);
@@ -1349,6 +1366,19 @@ export async function compileLectureSection(params: {
         hasExhibit: exhibitKind !== "whiteboard",
         hasQuiz: Boolean(quizSpec),
       });
+
+      // Prune unreferenced orphan chart/quiz assets so the canvas only contains taught material
+      const targetedSet = new Set(
+        rawTeachingCues.map((c) => c.focusTarget).filter((t): t is string => Boolean(t))
+      );
+      const effectiveChartSpec =
+        chartSpec && targetedSet.has(`chart-${sectionIndex}`) ? chartSpec : undefined;
+      const effectiveQuizSpec =
+        quizSpec &&
+        (targetedSet.has(`quiz-${sectionIndex}`) ||
+          outlineItem.clinicalPhase === "recall_check")
+          ? quizSpec
+          : undefined;
 
       const rawSuggestions = Array.isArray(obj.highYieldSuggestions)
         ? obj.highYieldSuggestions
@@ -1379,43 +1409,49 @@ export async function compileLectureSection(params: {
         exhibitKind,
         visualPrompt,
         exhibitCallouts: sanitizeExhibitCallouts(obj.exhibitCallouts),
-        chartSpec,
+        chartSpec: effectiveChartSpec,
         teachingCues: rawTeachingCues,
         rawClaims: obj.claims,
-        quizSpec,
+        quizSpec: effectiveQuizSpec,
         highYieldSuggestions,
       };
     },
   });
 
-  // Launch NotebookLM-style infographic / comic image generation IMMEDIATELY in parallel
-  // with bilingual rewrite & TTS so it gets the full ~20s budget instead of starving at the end.
+  // Launch NotebookLM-style infographic / comic generation ONLY when a teachingCue actually references it
+  // (prevents wasting budget or leaving unused orphan visuals on the canvas).
   const resolvedExhibitKind = data.exhibitKind ?? "concept_infographic";
+  const exhibitIsReferenced = data.teachingCues.some(
+    (c) => c.focusTarget === `exhibit-${sectionIndex}`
+  );
   const scopeHashFallback = `${scope.type}-${scope.startPage}-${scope.endPage}`;
   const earlyExhibitBudgetMs = Math.max(
     6_000,
     Math.min(20_000, TOTAL_BUDGET_MS - (Date.now() - startedAt) - 3_000)
   );
-  const exhibitPromise: Promise<LayeredExhibitPayload | undefined> = (() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    return Promise.race([
-      buildLayeredExhibitForBeat({
-        scopeHash: scopeHashFallback,
-        sectionIndex,
-        title: outlineItem.title,
-        exhibitKind: resolvedExhibitKind,
-        visualPrompt: data.visualPrompt || data.explanationCard.summary,
-        callouts: data.exhibitCallouts || [],
-        sourceText: context,
-        timeoutMs: earlyExhibitBudgetMs,
-      }).catch((): LayeredExhibitPayload | undefined => undefined),
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), earlyExhibitBudgetMs);
-      }),
-    ]).finally(() => {
-      if (timer) clearTimeout(timer);
-    });
-  })();
+  const exhibitPromise: Promise<LayeredExhibitPayload | undefined> =
+    exhibitIsReferenced && resolvedExhibitKind !== "whiteboard"
+      ? (() => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          return Promise.race([
+            buildLayeredExhibitForBeat({
+              scopeHash: scopeHashFallback,
+              sectionIndex,
+              title: outlineItem.title,
+              exhibitKind: resolvedExhibitKind,
+              visualPrompt: data.visualPrompt || data.explanationCard.summary,
+              callouts: data.exhibitCallouts || [],
+              sourceText: context,
+              timeoutMs: earlyExhibitBudgetMs,
+            }).catch((): LayeredExhibitPayload | undefined => undefined),
+            new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), earlyExhibitBudgetMs);
+            }),
+          ]).finally(() => {
+            if (timer) clearTimeout(timer);
+          });
+        })()
+      : Promise.resolve(undefined);
 
   // Bilingual gate per cue (rewrites only cues that drifted from the chosen language/dialect)
   const remainingForRewrite = TOTAL_BUDGET_MS - (Date.now() - startedAt);
@@ -1576,7 +1612,7 @@ export async function compileLectureSection(params: {
     explanationCard: data.explanationCard,
     boardOps: data.boardOps,
     thoughtWidget: data.thoughtWidget,
-    exhibitKind: resolvedExhibitKind,
+    exhibitKind: layeredExhibit ? resolvedExhibitKind : "whiteboard",
     visualPrompt: data.visualPrompt,
     layeredExhibit,
     chartSpec: data.chartSpec,

@@ -323,41 +323,56 @@ export function validateWavBuffer(wavBuffer: Buffer): WavValidationReport {
 
 export function normalizeWavLoudness(
   wavBuffer: Buffer,
-  targetRms = 0.14,
+  targetRms = 0.158,
   fadeMs = 4
 ): Buffer {
   const parsed = parseWavPcm(wavBuffer);
   if (parsed.bitsPerSample !== 16 || parsed.pcm.length < 4) return wavBuffer;
 
   const sampleCount = Math.floor(parsed.pcm.length / 2);
+  let sum = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    sum += parsed.pcm.readInt16LE(i * 2) / 32768;
+  }
+  const dcOffset = sum / Math.max(1, sampleCount);
+
+  // Remove DC offset and pre-compute float samples
+  const samples = new Float32Array(sampleCount);
   let overallSumSq = 0;
   let peak = 0;
   for (let i = 0; i < sampleCount; i++) {
-    const sample = parsed.pcm.readInt16LE(i * 2) / 32768;
-    const abs = Math.abs(sample);
+    const s = parsed.pcm.readInt16LE(i * 2) / 32768 - dcOffset;
+    samples[i] = s;
+    const abs = Math.abs(s);
     if (abs > peak) peak = abs;
-    overallSumSq += sample * sample;
+    overallSumSq += s * s;
   }
 
   const overallRms = Math.sqrt(overallSumSq / Math.max(1, sampleCount));
   if (overallRms < 1e-4 || peak < 1e-4) return wavBuffer;
 
-  // Measure integrated RMS across active 20ms speech frames so pauses do not distort loudness gain
+  // Measure integrated RMS across active 20ms speech frames gated against overall RMS
+  // so pauses AND isolated plosive spikes cannot skew loudness normalization across beats.
   const frameSamples = Math.max(1, Math.round((parsed.sampleRate * 0.02) * parsed.channels));
-  const gateThreshold = Math.max(0.005, peak * 0.05);
-  let activeSumSq = 0;
-  let activeSamples = 0;
+  const frameEnergies: Array<{ sumSq: number; len: number; rms: number }> = [];
   for (let start = 0; start < sampleCount; start += frameSamples) {
     const end = Math.min(sampleCount, start + frameSamples);
     let fSumSq = 0;
     for (let i = start; i < end; i++) {
-      const s = parsed.pcm.readInt16LE(i * 2) / 32768;
-      fSumSq += s * s;
+      fSumSq += samples[i] * samples[i];
     }
-    const fRms = Math.sqrt(fSumSq / Math.max(1, end - start));
-    if (fRms >= gateThreshold) {
-      activeSumSq += fSumSq;
-      activeSamples += end - start;
+    const len = Math.max(1, end - start);
+    frameEnergies.push({ sumSq: fSumSq, len, rms: Math.sqrt(fSumSq / len) });
+  }
+  const sortedRms = frameEnergies.map((f) => f.rms).sort((a, b) => a - b);
+  const medianRms = sortedRms[Math.floor(sortedRms.length * 0.5)] ?? overallRms;
+  const gateThreshold = Math.max(0.005, medianRms * 0.45);
+  let activeSumSq = 0;
+  let activeSamples = 0;
+  for (const f of frameEnergies) {
+    if (f.rms >= gateThreshold) {
+      activeSumSq += f.sumSq;
+      activeSamples += f.len;
     }
   }
 
@@ -366,7 +381,8 @@ export function normalizeWavLoudness(
       ? Math.sqrt(activeSumSq / activeSamples)
       : overallRms;
 
-  const desiredGain = Math.min(targetRms / Math.max(1e-4, activeRms), 0.9 / peak, 12.0);
+  // Allow full target RMS gain even with occasional loud plosives; soft-knee limiter handles peaks smoothly
+  const desiredGain = Math.min(targetRms / Math.max(1e-4, activeRms), 12.0);
   const outPcm = Buffer.alloc(parsed.pcm.length);
   const fadeSamples = Math.min(
     Math.floor(sampleCount / 8),
@@ -374,14 +390,17 @@ export function normalizeWavLoudness(
   );
 
   for (let i = 0; i < sampleCount; i++) {
-    let val = (parsed.pcm.readInt16LE(i * 2) / 32768) * desiredGain;
+    let val = samples[i] * desiredGain;
+    // Soft-knee limiter above 0.65 so isolated consonants never pull down an entire beat's volume
+    const abs = Math.abs(val);
+    if (abs > 0.65) {
+      const sign = val < 0 ? -1 : 1;
+      val = sign * (0.65 + 0.29 * Math.tanh((abs - 0.65) / 0.35));
+    }
     if (fadeSamples > 0) {
       if (i < fadeSamples) val *= i / fadeSamples;
       else if (i >= sampleCount - fadeSamples) val *= (sampleCount - 1 - i) / fadeSamples;
     }
-    // Soft clip guard to prevent digital harshness
-    if (val > 0.94) val = 0.94 + Math.tanh(val - 0.94) * 0.05;
-    else if (val < -0.94) val = -0.94 + Math.tanh(val + 0.94) * 0.05;
     const intVal = Math.max(-32768, Math.min(32767, Math.round(val * 32767)));
     outPcm.writeInt16LE(intVal, i * 2);
   }

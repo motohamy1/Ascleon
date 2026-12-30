@@ -13,17 +13,26 @@ export type ProfessorIntentKind =
   | "recap";
 
 export type BookPoseKind = "held_rest" | "open_consult" | "turn_page";
-export type StickPoseKind = "rest_ready" | "point_target" | "trace_curve" | "tuck_for_question";
+export type StickPoseKind = "none" | "rest_ready" | "point_target" | "trace_curve" | "tuck_for_question";
+export type HandGestureKind =
+  | "rest"
+  | "present"
+  | "emphasize"
+  | "compare"
+  | "welcome"
+  | "think"
+  | "consult";
 export type GazeTargetKind = "student" | "board_target" | "book" | "thinking_up";
 
 export interface ProfessorPerformanceState {
   intent: ProfessorIntentKind;
   bookPose: BookPoseKind;
   stickPose: StickPoseKind;
+  handGesture: HandGestureKind;
   gazeTarget: GazeTargetKind;
   pageFlipToken: number;
   pageFlipCount: number;
-  stickVisible: true;
+  stickVisible: boolean;
   headBiasX: number;
   headBiasY: number;
   headBiasZ: number;
@@ -68,11 +77,12 @@ export function resolveProfessorPerformance(params: {
     return {
       intent: isListening ? "listen_student" : "orient",
       bookPose: "held_rest",
-      stickPose: "tuck_for_question",
+      stickPose: "none",
+      handGesture: isListening ? "rest" : "present",
       gazeTarget: "student",
       pageFlipToken,
       pageFlipCount,
-      stickVisible: true,
+      stickVisible: false,
       headBiasX: isListening ? 0.04 : 0,
       headBiasY: 0,
       headBiasZ: isListening ? 0.06 : 0,
@@ -84,11 +94,12 @@ export function resolveProfessorPerformance(params: {
     return {
       intent: "ask_student",
       bookPose: "held_rest",
-      stickPose: "tuck_for_question",
+      stickPose: "none",
+      handGesture: "welcome",
       gazeTarget: "student",
       pageFlipToken,
       pageFlipCount,
-      stickVisible: true,
+      stickVisible: false,
       headBiasX: 0.02,
       headBiasY: 0,
       headBiasZ: 0.08,
@@ -100,11 +111,12 @@ export function resolveProfessorPerformance(params: {
     return {
       intent: "recap",
       bookPose: "open_consult",
-      stickPose: "rest_ready",
+      stickPose: "none",
+      handGesture: "present",
       gazeTarget: "student",
       pageFlipToken,
       pageFlipCount,
-      stickVisible: true,
+      stickVisible: false,
       headBiasX: 0,
       headBiasY: 0,
       headBiasZ: 0,
@@ -116,11 +128,12 @@ export function resolveProfessorPerformance(params: {
     return {
       intent: "consult_book",
       bookPose: "turn_page",
-      stickPose: "rest_ready",
+      stickPose: "none",
+      handGesture: "consult",
       gazeTarget: "book",
       pageFlipToken,
       pageFlipCount,
-      stickVisible: true,
+      stickVisible: false,
       headBiasX: 0.16,
       headBiasY: 0.22,
       headBiasZ: -0.04,
@@ -132,11 +145,12 @@ export function resolveProfessorPerformance(params: {
     return {
       intent: "consult_book",
       bookPose: "open_consult",
-      stickPose: "rest_ready",
+      stickPose: "none",
+      handGesture: "consult",
       gazeTarget: "book",
       pageFlipToken,
       pageFlipCount,
-      stickVisible: true,
+      stickVisible: false,
       headBiasX: 0.14,
       headBiasY: 0.2,
       headBiasZ: -0.03,
@@ -148,11 +162,12 @@ export function resolveProfessorPerformance(params: {
     return {
       intent: "compare_two",
       bookPose: "held_rest",
-      stickPose: !isPaused && precisionAllowed && activeMarkId ? "point_target" : "rest_ready",
+      stickPose: "none",
+      handGesture: isPaused ? "rest" : "compare",
       gazeTarget: activeMarkId ? "board_target" : "student",
       pageFlipToken,
       pageFlipCount,
-      stickVisible: true,
+      stickVisible: false,
       headBiasX: -0.02,
       headBiasY: -0.18,
       headBiasZ: 0,
@@ -164,11 +179,12 @@ export function resolveProfessorPerformance(params: {
     return {
       intent: "orient",
       bookPose: "held_rest",
-      stickPose: "rest_ready",
+      stickPose: "none",
+      handGesture: "think",
       gazeTarget: "thinking_up",
       pageFlipToken,
       pageFlipCount,
-      stickVisible: true,
+      stickVisible: false,
       headBiasX: -0.1,
       headBiasY: -0.08,
       headBiasZ: 0.04,
@@ -181,11 +197,12 @@ export function resolveProfessorPerformance(params: {
     return {
       intent: isTrace ? "trace_path" : "point_mark",
       bookPose: "held_rest",
-      stickPose: isTrace ? "trace_curve" : "point_target",
+      stickPose: "none",
+      handGesture: isTrace ? "emphasize" : "present",
       gazeTarget: "board_target",
       pageFlipToken,
       pageFlipCount,
-      stickVisible: true,
+      stickVisible: false,
       headBiasX: -0.03,
       headBiasY: -0.16,
       headBiasZ: 0,
@@ -196,11 +213,12 @@ export function resolveProfessorPerformance(params: {
   return {
     intent: "orient",
     bookPose: "held_rest",
-    stickPose: "rest_ready",
+    stickPose: "none",
+    handGesture: isPaused ? "rest" : "present",
     gazeTarget: "student",
     pageFlipToken,
     pageFlipCount,
-    stickVisible: true,
+    stickVisible: false,
     headBiasX: 0,
     headBiasY: -0.06,
     headBiasZ: 0,

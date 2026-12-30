@@ -46,7 +46,7 @@ import {
   buildSpatialStageGraph,
   type QuizAnswerPayload,
 } from "@/lib/lecturer/spatial-stage";
-import { clampPageToScope } from "@/lib/lecturer/scope";
+import { clampPageToScope, MAX_LECTURER_PAGE_SPAN } from "@/lib/lecturer/scope";
 import {
   getProfessorFlagsClientSnapshot,
   getProfessorFlagsServerSnapshot,
@@ -60,6 +60,7 @@ import {
   detectUserManualPdfMove,
   type ScopedEvidencePage,
 } from "@/lib/lecturer/professor/evidence";
+import { gradeMultipleChoiceAnswer } from "@/lib/lecturer/professor/grading";
 import { resolveProfessorPerformance } from "@/lib/lecturer/professor/performance";
 import {
   projectProfessorStageState,
@@ -182,12 +183,15 @@ function CinematicLectureStageInner({
       const viewer = pdfViewerRef.current;
       if (!viewer?.extractPageText) return [];
       const clampedStart = Math.max(1, Math.round(startPage));
-      const clampedEnd = Math.min(clampedStart + 11, Math.max(clampedStart, Math.round(endPage)));
+      const clampedEnd = Math.min(
+        clampedStart + MAX_LECTURER_PAGE_SPAN - 1,
+        Math.max(clampedStart, Math.round(endPage))
+      );
       const pages: Array<{ pageNumber: number; content: string }> = [];
       for (let p = clampedStart; p <= clampedEnd; p++) {
         try {
           const text = (await viewer.extractPageText(p)).trim();
-          if (text.length >= 25) {
+          if (text.length >= 20) {
             pages.push({ pageNumber: p, content: text.slice(0, 3500) });
           }
         } catch {
@@ -234,7 +238,8 @@ function CinematicLectureStageInner({
   const [activeCheckInCueKey, setActiveCheckInCueKey] = useState<string | null>(null);
   const [dismissedCheckInKeys, setDismissedCheckInKeys] = useState<string[]>([]);
   const [checkInFeedback, setCheckInFeedback] = useState<{
-    tone: "correct" | "incorrect" | "skip";
+    cueKey: string;
+    tone: "correct" | "incorrect" | "recorded" | "skip";
     text: string;
   } | null>(null);
   const triggeredCheckInsRef = useRef<Set<string>>(new Set());
@@ -944,6 +949,10 @@ function CinematicLectureStageInner({
 
   const activeCheckIn =
     activeCheckInCueKey !== null ? clock.directorState.socraticCheckIn : null;
+  const activeCheckInFeedback =
+    checkInFeedback && checkInFeedback.cueKey === activeCheckInCueKey
+      ? checkInFeedback
+      : null;
   const isDirectTalkMode =
     !professorFlags.professorStage &&
     !clock.isOverview &&
@@ -1299,6 +1308,7 @@ function CinematicLectureStageInner({
                 <Controls showInteractive={false} position="top-left" />
                 <VirtualCameraRig
                   shot={clock.directorState.shot}
+                  focusTarget={clock.directorState.focusTarget}
                   sectionIndex={clock.activeSectionIndex}
                   totalBeats={preload.outline.length}
                   hasThought={Boolean(clock.activeSection?.thoughtWidget)}
@@ -1560,7 +1570,11 @@ function CinematicLectureStageInner({
                     const msg =
                       activeCheckIn.feedbackSkip ||
                       "Let's walk through the clinical reasoning together.";
-                    setCheckInFeedback({ tone: "skip", text: msg });
+                    setCheckInFeedback({
+                      cueKey: activeCheckInCueKey || "",
+                      tone: "skip",
+                      text: msg,
+                    });
                     setTimeout(() => {
                       setActiveCheckInCueKey(null);
                       setCheckInFeedback(null);
@@ -1575,31 +1589,57 @@ function CinematicLectureStageInner({
               <p className="text-sm font-semibold leading-relaxed text-[var(--study-text)]">
                 <BiDiText text={activeCheckIn.prompt} />
               </p>
-              {checkInFeedback && (
+              {activeCheckInFeedback && (
                 <div
-                  className={`rounded-xl border px-3 py-2 text-xs font-medium leading-relaxed ${
-                    checkInFeedback.tone === "correct"
+                  className={`space-y-2 rounded-xl border px-3 py-2 text-xs font-medium leading-relaxed ${
+                    activeCheckInFeedback.tone === "correct"
                       ? "border-emerald-500/50 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                      : checkInFeedback.tone === "incorrect"
+                      : activeCheckInFeedback.tone === "incorrect"
                         ? "border-amber-500/50 bg-amber-500/12 text-amber-800 dark:text-amber-300"
                         : "border-[var(--study-border)] bg-[var(--study-surface-muted)] text-[var(--study-text-soft)]"
                   }`}
                 >
-                  <BiDiText text={checkInFeedback.text} />
+                  <p>
+                    <BiDiText text={activeCheckInFeedback.text} />
+                  </p>
+                  {activeCheckInFeedback.tone === "incorrect" && (
+                    <button
+                      type="button"
+                      onClick={() => setCheckInFeedback(null)}
+                      className="cursor-pointer rounded-lg border border-[var(--study-border-strong)] bg-[var(--study-surface-solid)] px-2.5 py-1 text-[11px] font-semibold text-[var(--study-text)]"
+                    >
+                      Try again
+                    </button>
+                  )}
                 </div>
               )}
-              {activeCheckIn.options && activeCheckIn.options.length > 0 && !checkInFeedback && (
+              {activeCheckIn.options &&
+                activeCheckIn.options.length > 0 &&
+                !activeCheckInFeedback && (
                 <div className="space-y-1.5">
                   {activeCheckIn.options.map((opt, idx) => (
                     <button
                       key={idx}
                       type="button"
                       onClick={() => {
-                        if (typeof activeCheckIn.correctIndex === "number") {
-                          const isCorrect = idx === activeCheckIn.correctIndex;
+                        const graded = gradeMultipleChoiceAnswer({
+                          selectedIndex: idx,
+                          correctIndex: activeCheckIn.correctIndex,
+                          optionsLength: activeCheckIn.options?.length ?? 0,
+                        });
+                        if (graded.isGraded) {
+                          void recordQuizAttempt({
+                            topicTitle: clock.activeSection?.title || bookTitle,
+                            question: activeCheckIn.prompt,
+                            selectedIndex: idx,
+                            isCorrect: graded.isCorrect,
+                            source: "lecturer",
+                            lectureSessionId: preload.sessionId || undefined,
+                          });
                           setCheckInFeedback({
-                            tone: isCorrect ? "correct" : "incorrect",
-                            text: isCorrect
+                            cueKey: activeCheckInCueKey || "",
+                            tone: graded.isCorrect ? "correct" : "incorrect",
+                            text: graded.isCorrect
                               ? activeCheckIn.feedbackCorrect ||
                                 activeCheckIn.expectedInsight ||
                                 "Strong clinical reasoning."
@@ -1608,9 +1648,13 @@ function CinematicLectureStageInner({
                                 "Close — watch the clinical trap here.",
                           });
                         } else {
-                          setActiveCheckInCueKey(null);
-                          setCheckInFeedback(null);
-                          if (!clock.isPlaying) clock.togglePlay();
+                          setCheckInFeedback({
+                            cueKey: activeCheckInCueKey || "",
+                            tone: "recorded",
+                            text:
+                              activeCheckIn.expectedInsight ||
+                              "Thought noted — let's walk through the clinical reasoning together.",
+                          });
                         }
                       }}
                       className="w-full cursor-pointer rounded-xl border border-[var(--study-border)] bg-[var(--study-surface-muted)] px-3 py-2 text-left text-xs font-medium transition hover:border-[color:var(--orange)]"

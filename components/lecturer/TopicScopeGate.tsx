@@ -104,11 +104,16 @@ export function TopicScopeGate({
   }>(() => {
     if (
       initialStudyScope &&
-      (initialStudyScope.type === "topic" || initialStudyScope.type === "range")
+      (initialStudyScope.type === "topic" ||
+        initialStudyScope.type === "range" ||
+        initialStudyScope.type === "page")
     ) {
       const s = Math.max(1, Math.min(safeTotalPages, initialStudyScope.startPage || safeCurrentPage));
       const maxE = Math.min(safeTotalPages, s + MAX_LECTURER_PAGE_SPAN - 1);
-      const e = Math.max(s, Math.min(maxE, initialStudyScope.endPage || s));
+      const e =
+        initialStudyScope.type === "page"
+          ? s
+          : Math.max(s, Math.min(maxE, initialStudyScope.endPage || s));
       return {
         scopeMode:
           initialStudyScope.type === "topic" && initialStudyScope.topicTitle

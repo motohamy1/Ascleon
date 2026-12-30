@@ -368,16 +368,19 @@ export async function POST(
       const previousBeatsLedger = priorSections
         .slice(0, sectionIndex)
         .filter((s): s is LectureSectionSpec => Boolean(s && s.status === "ready"))
-        .map((s) => ({
-          sectionIndex: s.sectionIndex,
-          title: s.title,
-          summary: s.explanationCard?.summary || "",
-          lastSentence: (s.narrationScript || "")
+        .map((s) => {
+          const sentences = (s.narrationScript || "")
             .split(/(?<=[.!?؟])\s+/)
-            .filter(Boolean)
-            .slice(-1)[0],
-          coveredTopics: (s.explanationCard?.bullets || []).slice(0, 4),
-        }));
+            .filter(Boolean);
+          return {
+            sectionIndex: s.sectionIndex,
+            title: s.title,
+            summary: s.explanationCard?.summary || "",
+            firstSentence: sentences[0],
+            lastSentence: sentences.slice(-1)[0],
+            coveredTopics: (s.explanationCard?.bullets || []).slice(0, 4),
+          };
+        });
 
       const { section, ttsModel } = await compileLectureSection({
         lessonBoardId: String(board._id),

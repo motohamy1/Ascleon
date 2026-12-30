@@ -5,6 +5,10 @@ import { Handle, Position } from "@xyflow/react";
 import { FileText, Image as ImageIcon, Layers, Loader2, Maximize2, Sparkles, X } from "lucide-react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import { BiDiText } from "@/components/ui/BiDiText";
+import {
+  ExhibitComicRenderer,
+  ExhibitInfographicRenderer,
+} from "../stage/ExhibitVisualRenderer";
 import type { FigureRectPct, LayeredExhibitPayload } from "@/types/lecturer";
 
 interface LayeredExhibitNodeProps {
@@ -56,6 +60,9 @@ export function LayeredExhibitNode({ data }: LayeredExhibitNodeProps) {
   const activeCallout = highlightedIdx !== null ? callouts[highlightedIdx] : callouts[0];
 
   const visualSrc = isPdfFigure ? cropUrl : exhibit.imageUrl;
+  const hasVectorComic = Boolean(!visualSrc && exhibit.comicSpec);
+  const hasVectorInfographic = Boolean(!visualSrc && !exhibit.comicSpec && exhibit.infographicSpec);
+  const canZoom = Boolean(visualSrc || hasVectorComic || hasVectorInfographic);
 
   const badgeLabel =
     exhibit.kind === "concept_infographic"
@@ -141,8 +148,42 @@ export function LayeredExhibitNode({ data }: LayeredExhibitNodeProps) {
             <Loader2 className="size-4 animate-spin text-[color:var(--orange)]" />
             <span>Cropping figure p. {figureRef?.pageNumber}...</span>
           </div>
+        ) : hasVectorComic && exhibit.comicSpec ? (
+          <>
+            <div
+              className="nodrag cursor-zoom-in"
+              onClick={() => setIsZoomOpen(true)}
+            >
+              <ExhibitComicRenderer spec={exhibit.comicSpec} />
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsZoomOpen(true)}
+              className="nodrag absolute right-2 top-2 z-20 flex size-7 cursor-pointer items-center justify-center rounded-full border border-slate-300/80 bg-white/90 text-slate-700 shadow-xs hover:border-[color:var(--orange)] hover:text-[color:var(--orange)]"
+              title="Zoom comic"
+            >
+              <Maximize2 className="size-3.5" />
+            </button>
+          </>
+        ) : hasVectorInfographic && exhibit.infographicSpec ? (
+          <>
+            <div
+              className="nodrag cursor-zoom-in"
+              onClick={() => setIsZoomOpen(true)}
+            >
+              <ExhibitInfographicRenderer spec={exhibit.infographicSpec} />
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsZoomOpen(true)}
+              className="nodrag absolute right-2 top-2 z-20 flex size-7 cursor-pointer items-center justify-center rounded-full border border-slate-300/80 bg-white/90 text-slate-700 shadow-xs hover:border-[color:var(--orange)] hover:text-[color:var(--orange)]"
+              title="Zoom infographic"
+            >
+              <Maximize2 className="size-3.5" />
+            </button>
+          </>
         ) : (
-          /* Structured Visual Concept Map fallback (when raster image quota is unavailable) */
+          /* Structured Visual Concept Map fallback (legacy exhibits without image or vector spec) */
           <div className="flex min-h-[195px] flex-col justify-center gap-2 bg-gradient-to-br from-[#FCFBF8] via-[#FAF6EE] to-[#F3EDE0] p-3">
             {callouts.length > 0 ? (
               callouts.map((pin, idx) => {
@@ -243,7 +284,7 @@ export function LayeredExhibitNode({ data }: LayeredExhibitNodeProps) {
         </div>
       )}
 
-      {isZoomOpen && visualSrc && (
+      {isZoomOpen && canZoom && (
         <div
           role="dialog"
           aria-modal="true"
@@ -252,25 +293,33 @@ export function LayeredExhibitNode({ data }: LayeredExhibitNodeProps) {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="relative max-h-[88vh] max-w-[92vw] overflow-hidden rounded-3xl border border-white/15 bg-[#FCFBF8] p-4 shadow-2xl"
+            className="relative max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-white/15 bg-[#FCFBF8] p-4 shadow-2xl"
           >
             <button
               type="button"
               onClick={() => setIsZoomOpen(false)}
-              className="absolute right-3 top-3 flex size-8 cursor-pointer items-center justify-center rounded-full bg-slate-900/80 text-white hover:bg-slate-900"
+              className="absolute right-3 top-3 z-10 flex size-8 cursor-pointer items-center justify-center rounded-full bg-slate-900/80 text-white hover:bg-slate-900"
               aria-label="Close zoom preview"
             >
               <X className="size-4" />
             </button>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={visualSrc}
-              alt={exhibit.title}
-              className="max-h-[78vh] w-auto rounded-2xl object-contain"
-            />
-            <p className="mt-2 text-center text-xs font-bold text-slate-700">
-              <BiDiText text={exhibit.title} />
-            </p>
+            {visualSrc ? (
+              <>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={visualSrc}
+                  alt={exhibit.title}
+                  className="mx-auto max-h-[78vh] w-auto rounded-2xl object-contain"
+                />
+                <p className="mt-2 text-center text-xs font-bold text-slate-700">
+                  <BiDiText text={exhibit.title} />
+                </p>
+              </>
+            ) : exhibit.comicSpec ? (
+              <ExhibitComicRenderer spec={exhibit.comicSpec} expanded />
+            ) : exhibit.infographicSpec ? (
+              <ExhibitInfographicRenderer spec={exhibit.infographicSpec} expanded />
+            ) : null}
           </div>
         </div>
       )}

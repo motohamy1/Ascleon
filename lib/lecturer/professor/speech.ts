@@ -339,6 +339,9 @@ const FAKE_PRAISE_RE =
 const PREMATURE_OUTRO_RE =
   /(?:now\s+you['’]?re\s+ready\s+to\s+handle\s+any\s+case[^.!?]*[.!?]?|that\s+wraps\s+up\s+(?:our|today['’]?s)\s+lecture[^.!?]*[.!?]?|كده\s+إحنا\s+خلصنا\s+المحاضرة[^.!?؟]*[.!?؟]?)\s*$/i;
 
+const REPETITIVE_IMAGINE_OPENER_RE =
+  /^\s*(?:(?:now\s+)?(?:just\s+)?(?:let['’]?s\s+)?(?:imagine|picture)(?:\s+this|\s+that|\s+a|\s+for\s+a\s+moment)?\s*[:.,—–-]?\s*|(?:تخيل|تصور)(?:(?:\s+معايا|\s+معي|\s+كذا|\s+كده))?\s*[:.,،—–-]?\s*|تَخَيَّلْ\s+)/i;
+
 export function stripLecturerBoilerplate(
   text: string,
   opts: { sectionIndex: number; isFinalBeat: boolean; afterCheckIn?: boolean }
@@ -354,6 +357,14 @@ export function stripLecturerBoilerplate(
   if (opts.sectionIndex > 0 && ROGUE_GREETING_RE.test(out)) {
     const stripped = out.replace(ROGUE_GREETING_RE, "").trim();
     if (stripped.length >= 12) out = stripped;
+  }
+
+  // Beat 2+: trim repetitive "Imagine this / Picture this / تخيل معايا" stock openers
+  if (opts.sectionIndex > 0 && REPETITIVE_IMAGINE_OPENER_RE.test(out)) {
+    const stripped = out.replace(REPETITIVE_IMAGINE_OPENER_RE, "").trim();
+    if (stripped.length >= 18) {
+      out = stripped.charAt(0).toUpperCase() + stripped.slice(1);
+    }
   }
 
   // Immediately after a Socratic check-in: never assume/praise an unverified answer

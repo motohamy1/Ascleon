@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Handle, Position } from "@xyflow/react";
 import { CheckCircle2, HelpCircle, StickyNote, XCircle } from "lucide-react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import { BiDiText } from "@/components/ui/BiDiText";
+import { gradeMultipleChoiceAnswer } from "@/lib/lecturer/professor/grading";
 import type { LectureSectionSpec, LiveCanvasArtifact } from "@/types/lecturer";
 
 interface QuizNodeProps {
@@ -35,8 +36,19 @@ interface QuizNodeProps {
 export function QuizNode({ data }: QuizNodeProps) {
   const { recordQuizAttempt } = useStudyWorkspace();
   const [localSelectedIdx, setLocalSelectedIdx] = useState<number | null>(null);
-
   const quiz = data.artifact?.quizSpec || data.section?.quizSpec;
+  const quizKey = quiz
+    ? `${data.artifact?.id ?? data.sectionIndex ?? "q"}::${quiz.question}`
+    : "";
+  const prevQuizKeyRef = useRef<string>(quizKey);
+
+  useEffect(() => {
+    if (prevQuizKeyRef.current !== quizKey) {
+      prevQuizKeyRef.current = quizKey;
+      setLocalSelectedIdx(null);
+    }
+  }, [quizKey]);
+
   if (!quiz) return null;
 
   const selectedIdx =
@@ -44,34 +56,48 @@ export function QuizNode({ data }: QuizNodeProps) {
       ? data.artifact.answeredIndex
       : localSelectedIdx;
 
+  const graded =
+    selectedIdx !== null
+      ? gradeMultipleChoiceAnswer({
+          selectedIndex: selectedIdx,
+          correctIndex: quiz.correctIndex,
+          optionsLength: quiz.options.length,
+        })
+      : null;
   const isAnswered = selectedIdx !== null;
-  const isCorrect = selectedIdx === quiz.correctIndex;
+  const isCorrect = Boolean(graded?.isCorrect);
   const isLockedUntilReady = Boolean(data.hideFutureAnswers && !isAnswered);
 
   const handleSelect = (idx: number) => {
     if (isAnswered || isLockedUntilReady) return;
     setLocalSelectedIdx(idx);
-    const correct = idx === quiz.correctIndex;
+    const result = gradeMultipleChoiceAnswer({
+      selectedIndex: idx,
+      correctIndex: quiz.correctIndex,
+      optionsLength: quiz.options.length,
+    });
     const optionText = quiz.options[idx] || "";
     const topicTitle =
       data.topicTitle || data.artifact?.title || data.section?.title || "Recall Check";
 
-    void recordQuizAttempt({
-      topicTitle,
-      question: quiz.question,
-      selectedIndex: idx,
-      isCorrect: correct,
-      source: "lecturer",
-      lectureSessionId: data.sessionId || undefined,
-    });
+    if (result.isGraded) {
+      void recordQuizAttempt({
+        topicTitle,
+        question: quiz.question,
+        selectedIndex: idx,
+        isCorrect: result.isCorrect,
+        source: "lecturer",
+        lectureSessionId: data.sessionId || undefined,
+      });
+    }
 
     if (data.artifact) {
-      data.onSelectOption?.(data.artifact.id, idx, correct, optionText);
+      data.onSelectOption?.(data.artifact.id, idx, result.isCorrect, optionText);
     }
-    if (typeof data.sectionIndex === "number") {
+    if (typeof data.sectionIndex === "number" && result.isGraded) {
       data.onAnswerSectionQuiz?.({
         sectionIndex: data.sectionIndex,
-        isCorrect: correct,
+        isCorrect: result.isCorrect,
         selectedOption: optionText,
         question: quiz.question,
       });

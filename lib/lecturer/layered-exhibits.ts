@@ -1,6 +1,10 @@
 import { GoogleGenAI } from "@google/genai";
 import { uploadWhiteboardAsset } from "@/lib/whiteboard/blob";
 import {
+  generateVisualComicSpec,
+  generateVisualInfographicSpec,
+} from "./visual-comic";
+import {
   LayeredExhibitCalloutSchema,
   type ExhibitKindV3,
   type LayeredExhibitCallout,
@@ -9,6 +13,20 @@ import {
 } from "@/types/lecturer";
 
 export const EXHIBIT_ART_TIMEOUT_MS = 20_000;
+const GEMINI_IMAGE_QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
+const IMAGE_MODEL_CASCADE = [
+  "gemini-3.1-flash-image",
+  "gemini-3.1-flash-lite-image",
+  "gemini-2.5-flash-image",
+  "gemini-nano-banana-2.1",
+  "gemini-nano-banana-3",
+] as const;
+
+let geminiImageQuotaCooldownUntil = 0;
+
+export function resetExhibitImageQuotaCooldown(): void {
+  geminiImageQuotaCooldownUntil = 0;
+}
 
 export function sanitizeExhibitCallouts(raw: unknown): LayeredExhibitCallout[] {
   if (!Array.isArray(raw)) return [];
@@ -118,7 +136,12 @@ export async function generateExhibitArt(params: {
   visualPrompt: string;
   callouts?: LayeredExhibitCallout[];
   timeoutMs?: number;
-}): Promise<{ imageUrl: string | null; fallbackMode?: "board_diagram" }> {
+}): Promise<{
+  imageUrl: string | null;
+  fallbackMode?: "board_diagram";
+  providerModel?: string;
+  fallbackReason?: string;
+}> {
   const {
     scopeHash,
     sectionIndex,
@@ -131,58 +154,103 @@ export async function generateExhibitArt(params: {
 
   const apiKey = process.env.GEMINI_API_KEY;
   if (process.env.VITEST || !apiKey || !visualPrompt.trim()) {
-    return { imageUrl: null, fallbackMode: "board_diagram" };
+    return {
+      imageUrl: null,
+      fallbackMode: "board_diagram",
+      fallbackReason: process.env.VITEST ? "vitest" : !apiKey ? "missing_api_key" : "empty_prompt",
+    };
   }
 
-  const model = process.env.GEMINI_LECTURER_IMAGE_MODEL || "gemini-2.5-flash-image";
+  if (Date.now() < geminiImageQuotaCooldownUntil) {
+    return {
+      imageUrl: null,
+      fallbackMode: "board_diagram",
+      fallbackReason: "gemini_image_quota_cooldown",
+    };
+  }
+
+  const configuredModel = process.env.GEMINI_LECTURER_IMAGE_MODEL?.trim();
+  const candidates = configuredModel
+    ? [configuredModel, ...IMAGE_MODEL_CASCADE.filter((m) => m !== configuredModel)]
+    : [...IMAGE_MODEL_CASCADE];
   const prompt = buildExhibitPrompt({ kind, title, visualPrompt, callouts });
+  const deadline = Date.now() + timeoutMs;
+  const ai = new GoogleGenAI({ apiKey });
+  let lastReason = "no_image_returned";
 
-  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const ai = new GoogleGenAI({ apiKey });
-    const genPromise = ai.models.generateContent({
-      model,
-      contents: prompt,
-      config: {
-        responseModalities: ["IMAGE"],
-      },
-    });
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutHandle = setTimeout(() => reject(new Error("Exhibit art timeout")), timeoutMs);
-    });
-
-    const response = await Promise.race([genPromise, timeoutPromise]);
-    const img = extractInlineImageFromResponse(response);
-    if (!img) {
-      return { imageUrl: null, fallbackMode: "board_diagram" };
+  for (const model of candidates) {
+    const remaining = deadline - Date.now();
+    if (remaining < 2_500) {
+      lastReason = "budget_exhausted";
+      break;
     }
 
-    const buffer = Buffer.from(img.base64, "base64");
-    if (buffer.length < 100) {
-      return { imageUrl: null, fallbackMode: "board_diagram" };
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const genPromise = ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          responseModalities: ["IMAGE"],
+        },
+      });
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(
+          () => reject(new Error("Exhibit art timeout")),
+          Math.min(remaining, 12_000)
+        );
+      });
+
+      const response = await Promise.race([genPromise, timeoutPromise]);
+      const img = extractInlineImageFromResponse(response);
+      if (!img) {
+        lastReason = `${model}:empty_inline_image`;
+        continue;
+      }
+
+      const buffer = Buffer.from(img.base64, "base64");
+      if (buffer.length < 100) {
+        lastReason = `${model}:tiny_buffer`;
+        continue;
+      }
+
+      const ext = img.mimeType.includes("webp")
+        ? "webp"
+        : img.mimeType.includes("jpeg") || img.mimeType.includes("jpg")
+          ? "jpg"
+          : "png";
+      const uploaded = await uploadWhiteboardAsset(
+        `lecturer/exhibits/${scopeHash}/beat-${sectionIndex}-${kind}.${ext}`,
+        buffer,
+        img.mimeType
+      );
+
+      return { imageUrl: uploaded.url, providerModel: model };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      lastReason = `${model}:${msg.slice(0, 120)}`;
+      // Account-level 429 quota exceeded hits every Gemini image model — enter cooldown immediately
+      if (/429|quota|RESOURCE_EXHAUSTED|billing/i.test(msg)) {
+        geminiImageQuotaCooldownUntil = Date.now() + GEMINI_IMAGE_QUOTA_COOLDOWN_MS;
+        console.warn(
+          `[Lecturer] Gemini image quota unavailable for beat ${sectionIndex}; switching to illustrated vector comic/infographic for 10m.`
+        );
+        break;
+      }
+      console.warn(
+        `[Lecturer] Exhibit raster model ${model} failed for beat ${sectionIndex}:`,
+        msg
+      );
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
     }
-
-    const ext = img.mimeType.includes("webp")
-      ? "webp"
-      : img.mimeType.includes("jpeg") || img.mimeType.includes("jpg")
-        ? "jpg"
-        : "png";
-    const uploaded = await uploadWhiteboardAsset(
-      `lecturer/exhibits/${scopeHash}/beat-${sectionIndex}-${kind}.${ext}`,
-      buffer,
-      img.mimeType
-    );
-
-    return { imageUrl: uploaded.url };
-  } catch (err) {
-    console.warn(
-      `[Lecturer] Exhibit art (${kind}) degraded to board_diagram for beat ${sectionIndex}:`,
-      err instanceof Error ? err.message : err
-    );
-    return { imageUrl: null, fallbackMode: "board_diagram" };
-  } finally {
-    if (timeoutHandle) clearTimeout(timeoutHandle);
   }
+
+  return {
+    imageUrl: null,
+    fallbackMode: "board_diagram",
+    fallbackReason: lastReason,
+  };
 }
 
 export const generateZeroTextExhibitArt = generateExhibitArt;
@@ -227,6 +295,8 @@ export async function buildLayeredExhibitForBeat(params: {
     exhibitKind === "layered_illustration" ||
     exhibitKind === "analogy_comic"
   ) {
+    const startedAt = Date.now();
+    const rasterTimeoutMs = Math.min(timeoutMs, 11_000);
     const art = visualPrompt?.trim()
       ? await generateExhibitArt({
           scopeHash,
@@ -235,15 +305,61 @@ export async function buildLayeredExhibitForBeat(params: {
           title,
           visualPrompt,
           callouts,
-          timeoutMs,
+          timeoutMs: rasterTimeoutMs,
         })
-      : { imageUrl: null, fallbackMode: "board_diagram" as const };
+      : {
+          imageUrl: null,
+          fallbackMode: "board_diagram" as const,
+          fallbackReason: "empty_prompt",
+        };
 
+    if (art.imageUrl) {
+      return {
+        kind: exhibitKind,
+        title,
+        imageUrl: art.imageUrl,
+        generationStatus: "raster_ai",
+        providerModel: art.providerModel,
+        callouts,
+      };
+    }
+
+    const remainingMs = Math.max(4_000, timeoutMs - (Date.now() - startedAt));
+    if (exhibitKind === "analogy_comic") {
+      const { comicSpec, model } = await generateVisualComicSpec({
+        title,
+        visualPrompt: visualPrompt || title,
+        callouts,
+        sourceText: params.sourceText,
+        timeoutMs: remainingMs,
+      });
+      return {
+        kind: exhibitKind,
+        title,
+        fallbackMode: "board_diagram",
+        generationStatus: "vector_illustrated",
+        providerModel: model,
+        fallbackReason: art.fallbackReason,
+        comicSpec,
+        callouts,
+      };
+    }
+
+    const { infographicSpec, model } = await generateVisualInfographicSpec({
+      title,
+      visualPrompt: visualPrompt || title,
+      callouts,
+      sourceText: params.sourceText,
+      timeoutMs: remainingMs,
+    });
     return {
       kind: exhibitKind,
       title,
-      imageUrl: art.imageUrl ?? undefined,
-      fallbackMode: art.fallbackMode,
+      fallbackMode: "board_diagram",
+      generationStatus: "vector_illustrated",
+      providerModel: model,
+      fallbackReason: art.fallbackReason,
+      infographicSpec,
       callouts,
     };
   }

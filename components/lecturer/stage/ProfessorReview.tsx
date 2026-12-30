@@ -63,6 +63,7 @@ export function ProfessorReview({
       type: "select",
       optionIndex: idx,
       correctIndex: tq.correctIndex,
+      optionsLength: tq.options.length,
     });
     setPracticeState(next);
     if (shouldRecordAttempt) {

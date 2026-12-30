@@ -18,10 +18,11 @@ import {
 } from "lucide-react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import { BiDiText } from "@/components/ui/BiDiText";
+import { gradeMultipleChoiceAnswer } from "@/lib/lecturer/professor/grading";
 import type { LiveVoiceStatus } from "@/hooks/useLiveVoice";
 import type { SocraticCheckInSpec } from "@/types/lecturer";
 
-export type CheckInOutcomeKind = "idle" | "correct" | "incorrect" | "skipped";
+export type CheckInOutcomeKind = "idle" | "correct" | "incorrect" | "recorded" | "skipped";
 
 export interface CheckInInteractionState {
   cueKey: string | null;
@@ -33,7 +34,12 @@ export interface CheckInInteractionState {
 
 export type CheckInInteractionAction =
   | { type: "reset"; cueKey: string | null }
-  | { type: "select"; optionIndex: number; correctIndex?: number }
+  | {
+      type: "select";
+      optionIndex: number;
+      correctIndex?: number;
+      optionsLength?: number;
+    }
   | { type: "retry" }
   | { type: "skip" };
 
@@ -54,21 +60,40 @@ export function reduceCheckInInteraction(
         shouldRecordAttempt: false,
       };
     case "select": {
-      if (state.outcome === "correct" || state.outcome === "skipped") {
+      if (
+        state.outcome === "correct" ||
+        state.outcome === "recorded" ||
+        state.outcome === "skipped"
+      ) {
         return { next: state, shouldRecordAttempt: false };
       }
       // Prevent duplicate graded submits on the same attempt while incorrect feedback is active
       if (state.outcome === "incorrect" && state.selectedIndex === action.optionIndex) {
         return { next: state, shouldRecordAttempt: false };
       }
-      const isGraded = typeof action.correctIndex === "number";
-      const isCorrect = isGraded ? action.optionIndex === action.correctIndex : true;
-      const shouldRecordAttempt = isGraded && !state.recordedAttempt;
+      const inferredLen =
+        typeof action.optionsLength === "number"
+          ? action.optionsLength
+          : Math.max(
+              action.optionIndex + 1,
+              typeof action.correctIndex === "number" ? action.correctIndex + 1 : 0,
+              2
+            );
+      const graded = gradeMultipleChoiceAnswer({
+        selectedIndex: action.optionIndex,
+        correctIndex: action.correctIndex,
+        optionsLength: inferredLen,
+      });
+      const shouldRecordAttempt = graded.isGraded && !state.recordedAttempt;
       return {
         next: {
           ...state,
           selectedIndex: action.optionIndex,
-          outcome: isCorrect ? "correct" : "incorrect",
+          outcome: graded.isGraded
+            ? graded.isCorrect
+              ? "correct"
+              : "incorrect"
+            : "recorded",
           attemptCount: state.attemptCount + 1,
           recordedAttempt: state.recordedAttempt || shouldRecordAttempt,
         },
@@ -193,18 +218,25 @@ export function ProfessorQuestion({
 
   const handleSelectOption = (idx: number) => {
     if (!checkIn) return;
+    const optionsLength = checkIn.options?.length ?? 0;
     const { next, shouldRecordAttempt } = reduceCheckInInteraction(state, {
       type: "select",
       optionIndex: idx,
       correctIndex: checkIn.correctIndex,
+      optionsLength,
     });
     setState(next);
-    if (shouldRecordAttempt && typeof checkIn.correctIndex === "number") {
+    const graded = gradeMultipleChoiceAnswer({
+      selectedIndex: idx,
+      correctIndex: checkIn.correctIndex,
+      optionsLength,
+    });
+    if (shouldRecordAttempt && graded.isGraded) {
       void recordQuizAttempt({
         topicTitle: sectionTitle || "Professor Check-In",
         question: checkIn.prompt,
         selectedIndex: idx,
-        isCorrect: idx === checkIn.correctIndex,
+        isCorrect: graded.isCorrect,
         source: "lecturer",
         lectureSessionId: sessionId || undefined,
       });
@@ -351,7 +383,10 @@ export function ProfessorQuestion({
 
   if (!checkIn) return null;
 
-  const isAnswered = state.outcome === "correct" || state.outcome === "incorrect";
+  const isAnswered =
+    state.outcome === "correct" ||
+    state.outcome === "incorrect" ||
+    state.outcome === "recorded";
   const feedbackText =
     state.outcome === "correct"
       ? checkIn.feedbackCorrect || checkIn.expectedInsight || "Strong clinical reasoning."
@@ -359,9 +394,12 @@ export function ProfessorQuestion({
         ? checkIn.feedbackIncorrect ||
           checkIn.expectedInsight ||
           "Review the distinguishing clue on the board and textbook page."
-        : state.outcome === "skipped"
-          ? checkIn.feedbackSkip || "Skipped — let's continue together."
-          : "";
+        : state.outcome === "recorded"
+          ? checkIn.expectedInsight ||
+            "Thought noted — let's compare it with the clinical reasoning next."
+          : state.outcome === "skipped"
+            ? checkIn.feedbackSkip || "Skipped — let's continue together."
+            : "";
 
   return (
     <div
@@ -411,7 +449,9 @@ export function ProfessorQuestion({
             className={`space-y-2 rounded-xl border px-3.5 py-2.5 text-[14px] leading-relaxed ${
               state.outcome === "correct"
                 ? "border-emerald-500/55 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200"
-                : "border-amber-500/55 bg-amber-500/12 text-amber-900 dark:text-amber-200"
+                : state.outcome === "recorded"
+                  ? "border-[var(--study-border-strong)] bg-[var(--study-surface-muted)] text-[var(--study-text)]"
+                  : "border-amber-500/55 bg-amber-500/12 text-amber-900 dark:text-amber-200"
             }`}
           >
             <div className="flex items-center gap-1.5 font-bold">
@@ -419,6 +459,11 @@ export function ProfessorQuestion({
                 <>
                   <CheckCircle2 className="size-4 shrink-0 text-emerald-500" />
                   <span>Correct</span>
+                </>
+              ) : state.outcome === "recorded" ? (
+                <>
+                  <MessageCircleQuestion className="size-4 shrink-0 text-[color:var(--orange)]" />
+                  <span>Response noted</span>
                 </>
               ) : (
                 <>

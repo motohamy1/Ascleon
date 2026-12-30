@@ -1,3 +1,4 @@
+import { normalizeMultipleChoiceIndex } from "@/lib/lecturer/professor/grading";
 import type { BoardOp, LessonTone } from "@/types/lesson-board";
 import type {
   LectureOutlineItem,
@@ -300,13 +301,16 @@ export function materializeArtifactFromToolCall(
     const options = Array.isArray(args.options)
       ? args.options.map((o) => String(o || "").trim()).filter(Boolean).slice(0, 5)
       : [];
-    const correctIndexRaw = Number(args.correctIndex);
-    const correctIndex = Number.isFinite(correctIndexRaw)
-      ? Math.max(0, Math.min(Math.max(0, options.length - 1), Math.round(correctIndexRaw)))
-      : 0;
+    const correctIndexRaw =
+      typeof args.correctIndex === "number"
+        ? args.correctIndex
+        : typeof args.correctIndex === "string" && args.correctIndex.trim() !== ""
+          ? Number(args.correctIndex)
+          : NaN;
+    const correctIndex = normalizeMultipleChoiceIndex(correctIndexRaw, options.length);
     const rationale = String(args.rationale || "Recall clinical reasoning carefully.").trim();
 
-    if (!question || options.length < 2) return null;
+    if (!question || options.length < 2 || correctIndex === undefined) return null;
 
     return {
       id: uniqueId,

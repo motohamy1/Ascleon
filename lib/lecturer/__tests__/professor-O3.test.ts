@@ -4,8 +4,8 @@ import {
   resolveProfessorPerformance,
 } from "../professor/performance";
 
-describe("Professor O3 — Book, Stick, Gaze & Lip-Sync Performance", () => {
-  it("never hides the pointer stick on pause and performs zero extra page flips on repeated same page", () => {
+describe("Professor O3 — Book, Pointerless Gestures, Gaze & Lip-Sync Performance", () => {
+  it("keeps the pointer stick removed and performs zero extra page flips on repeated same page", () => {
     const paused = resolveProfessorPerformance({
       stageMode: "teaching",
       cue: null,
@@ -17,8 +17,9 @@ describe("Professor O3 — Book, Stick, Gaze & Lip-Sync Performance", () => {
       isPaused: true,
       isLiveActive: false,
     });
-    expect(paused.stickVisible).toBe(true);
-    expect(paused.stickPose).toBe("rest_ready");
+    expect(paused.stickVisible).toBe(false);
+    expect(paused.stickPose).toBe("none");
+    expect(paused.handGesture).toBe("rest");
     expect(paused.pageFlipCount).toBe(1);
     expect(paused.bookPose).not.toBe("turn_page");
 
@@ -33,8 +34,9 @@ describe("Professor O3 — Book, Stick, Gaze & Lip-Sync Performance", () => {
       isPaused: false,
       isLiveActive: false,
     });
-    expect(turned.stickVisible).toBe(true);
+    expect(turned.stickVisible).toBe(false);
     expect(turned.bookPose).toBe("turn_page");
+    expect(turned.handGesture).toBe("consult");
     expect(turned.gazeTarget).toBe("book");
     expect(turned.pageFlipCount).toBe(2);
     expect(turned.pageFlipToken).toBe(2);
@@ -53,10 +55,11 @@ describe("Professor O3 — Book, Stick, Gaze & Lip-Sync Performance", () => {
       isLiveActive: false,
     });
     expect(degraded.precisionAllowed).toBe(false);
-    expect(degraded.stickPose).toBe("rest_ready");
+    expect(degraded.stickPose).toBe("none");
+    expect(degraded.stickVisible).toBe(false);
   });
 
-  it("looks at the student and tucks the stick while listening or checking understanding", () => {
+  it("looks at the student and relaxes hands while listening or checking understanding", () => {
     const listening = resolveProfessorPerformance({
       stageMode: "listening_aside",
       cue: null,
@@ -71,8 +74,9 @@ describe("Professor O3 — Book, Stick, Gaze & Lip-Sync Performance", () => {
     });
     expect(listening.intent).toBe("listen_student");
     expect(listening.gazeTarget).toBe("student");
-    expect(listening.stickPose).toBe("tuck_for_question");
-    expect(listening.stickVisible).toBe(true);
+    expect(listening.stickPose).toBe("none");
+    expect(listening.handGesture).toBe("rest");
+    expect(listening.stickVisible).toBe(false);
   });
 
   it("keeps mouth strictly closed during student speech, pause, mute, or interrupt, and opens swiftly for professor speech", () => {

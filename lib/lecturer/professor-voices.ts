@@ -204,6 +204,22 @@ export function validateMixedModeContent(params: {
   return { valid: issues.length === 0, issues };
 }
 
+export const OPENING_ANGLE_POOL: ReadonlyArray<string> = [
+  "Lead directly with a concrete bedside observation (vital sign, physical finding, or symptom mismatch) — do NOT say 'imagine' or 'picture this'.",
+  "Open with a sharp causal 'why' question that connects directly from the previous idea.",
+  "Start with a paradoxical lab value or counterintuitive twist that surprises juniors.",
+  "Begin by contrasting two look-alike presentations in one crisp sentence before unpacking the mechanism.",
+  "Open with the exact board-exam phrasing trap and immediately reveal why it matters.",
+  "Lead with the single clinical threshold or decision pivot that changes management.",
+  "Start mid-mechanism right at the physiological bottleneck causing the patient's symptoms.",
+  "Open with the hidden clue that most clinicians miss on initial rounds.",
+];
+
+export function getOpeningAngleForBeat(sectionIndex: number): string {
+  const idx = Math.max(0, Math.floor(sectionIndex || 0));
+  return OPENING_ANGLE_POOL[idx % OPENING_ANGLE_POOL.length];
+}
+
 export function buildBilingualLanguageDirective(
   language: StudyLanguage,
   arabicDialect: ArabicDialect = "egyptian"
@@ -217,18 +233,20 @@ export function buildBilingualLanguageDirective(
         `- Write for natural **silent pausal endings (وقف ساكن)** at sentence and comma breaks — avoid heavy broadcast-news tanween.`,
         `- Keep ALL medical diagnoses, anatomy, drugs, labs, scores, units, and numeric thresholds in crisp standard English.`,
         `- NEVER glue Arabic "الـ" directly to English Latin letters! Write "مستوى potassium" or "حالة hyperglycemia" or "مؤشر ST elevation" instead of "الـpotassium".`,
+        `- Vary your sentence openings naturally — NEVER default to "تَخَيَّلْ" or "تَصَوَّرْ" on every beat.`,
         `- At least 55% of the script MUST be Arabic script. NEVER write full English paragraphs.`,
-        `- Authentic style example: "تَخَيَّلْ مريضاً يَصِلُ إِلَى الطَّوارِئِ بِتَنَفُّسٍ سَرِيعٍ ورَائِحَةِ acetone. المُشْكِلَةُ الأَسَاسِيَّةُ هُنَا هِيَ نَقْصُ insulin، فَلا يَسْتَطِيعُ glucose الدُّخُولَ إِلَى داخل cells. لِذٰلِكَ يَبْدَأُ الجِسْمُ بِتَكْسِيرِ fatty acids وَيُنتِجُ ketone bodies مِمَّا يُسَبِّبُ high anion gap metabolic acidosis. انْتَبِهْ جَيِّداً لِفَخِّ الامْتِحَان: يُمْنَعُ البَدْءُ بِدَوَاءِ insulin قَبْلَ التَّأَكُّدِ مِن أَنَّ serum potassium أَعْلَى مِن 3.3."`,
+        `- Authentic style example: "مريضٌ يَصِلُ إِلَى الطَّوارِئِ بِتَنَفُّسٍ سَرِيعٍ ورَائِحَةِ acetone. المُشْكِلَةُ الأَسَاسِيَّةُ هُنَا هِيَ نَقْصُ insulin، فَلا يَسْتَطِيعُ glucose الدُّخُولَ إِلَى داخل cells. لِذٰلِكَ يَبْدَأُ الجِسْمُ بِتَكْسِيرِ fatty acids وَيُنتِجُ ketone bodies مِمَّا يُسَبِّبُ high anion gap metabolic acidosis. انْتَبِهْ جَيِّداً لِفَخِّ الامْتِحَان: يُمْنَعُ البَدْءُ بِدَوَاءِ insulin قَبْلَ التَّأَكُّدِ مِن أَنَّ serum potassium أَعْلَى مِن 3.3."`,
       ].join("\n");
     }
     return [
       `LANGUAGE & DIALECT CONTRACT (CRITICAL — EGYPTIAN COLLOQUIAL MIX):`,
       `- Write narrationScript in natural, warm Egyptian university medical professor Arabic (العامية المصرية الطبية المثقفة), NOT formal MSA and NOT English sentences with an Arabic greeting.`,
-      `- Use pure Egyptian conversational framing with silent word endings ("علشان كده", "خد بالك بقى", "تخيل معايا", "السر هنا في", "أوعى تغلط وتدي") — zero formal MSA case endings or classical grammar.`,
+      `- Use pure Egyptian conversational framing with silent word endings ("علشان كده", "خد بالك بقى", "السر هنا في", "لما تبص على", "أوعى تغلط وتدي", "السؤال الأهم هنا") — zero formal MSA case endings or classical grammar.`,
+      `- Vary your openings naturally across beats — avoid repeating "تخيل معايا" or "تصور معايا" on consecutive beats.`,
       `- Keep ALL core medical, anatomical, pathophysiological, drug, lab, and numeric terms in crisp standard English separated cleanly by spaces.`,
       `- NEVER glue Arabic "الـ" onto Latin letters without a space ("الـ potassium" or "مستوى potassium", never "الـpotassium").`,
       `- At least 55% of the script MUST be Arabic script. NEVER switch into writing full English paragraphs.`,
-      `- Authentic style example: "تخيل معايا مريض جالك الطوارئ بنفس سريع وريحته acetone... هنا المشكلة الأساسية إن الـ insulin وقع، فالـ glucose مش قادر يدخل جوه الـ cells. علشان كده الجسم بيضطر يكسر الـ fatty acids ويطلع ketone bodies ترفع الـ anion gap acidosis. خد بالك بقى من الفخ الكبير في الامتحان: أوعى تبدأ insulin قبل ما تتأكد إن الـ serum potassium فوق 3.3!"`,
+      `- Authentic style example: "مريض جالك الطوارئ بنفس سريع وريحته acetone... المشكلة الأساسية هنا إن الـ insulin وقع، فالـ glucose مش قادر يدخل جوه الـ cells. علشان كده الجسم بيضطر يكسر الـ fatty acids ويطلع ketone bodies ترفع الـ anion gap acidosis. خد بالك بقى من الفخ الكبير في الامتحان: أوعى تبدأ insulin قبل ما تتأكد إن الـ serum potassium فوق 3.3!"`,
     ].join("\n");
   }
 
@@ -237,6 +255,7 @@ export function buildBilingualLanguageDirective(
       return [
         `LANGUAGE & DIALECT CONTRACT (CRITICAL — MODERN STANDARD ARABIC):`,
         `- Write narrationScript in clear, warm, fluent modern academic Arabic (الفصحى الطبية المعاصرة السلسة) for all Arabic-speaking students.`,
+        `- Vary your sentence openings across beats — avoid repeating "تَخَيَّلْ" or "تَصَوَّرْ".`,
         `- Add light functional diacritics (تشكيل وظيفي) ONLY on ambiguous words and passive verbs, and keep natural silent pausal endings at breaks.`,
         `- At least 65% of the script MUST be Arabic script while keeping essential medical, anatomical, and drug terms paired in accurate English.`,
       ].join("\n");
@@ -244,6 +263,7 @@ export function buildBilingualLanguageDirective(
     return [
       `LANGUAGE & DIALECT CONTRACT (CRITICAL — EGYPTIAN COLLOQUIAL ARABIC):`,
       `- Write narrationScript strictly in warm, natural Egyptian Colloquial Arabic (العامية المصرية الطبية السلسة) with zero stiff MSA case endings.`,
+      `- Vary your openings naturally — avoid repeating "تخيل معايا" across beats.`,
       `- At least 65% of the script MUST be Arabic script while keeping essential medical, anatomical, and drug terms paired in accurate English.`,
     ].join("\n");
   }
@@ -252,5 +272,6 @@ export function buildBilingualLanguageDirective(
     `LANGUAGE & TONE CONTRACT:`,
     `- Write narrationScript in warm, conversational senior attending physician English.`,
     `- Use crisp bedside phrasing, short rhythmic sentences, and natural spoken transitions — never stiff textbook prose.`,
+    `- Vary your openings deliberately — never default to "Imagine this" or "Picture this" across beats.`,
   ].join("\n");
 }

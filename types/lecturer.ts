@@ -272,6 +272,58 @@ export const LayeredExhibitCalloutSchema = z.object({
 
 export type LayeredExhibitCallout = z.infer<typeof LayeredExhibitCalloutSchema>;
 
+export type ExhibitSceneIcon =
+  | "heart"
+  | "lungs"
+  | "brain"
+  | "kidney"
+  | "cell"
+  | "shield"
+  | "lock_key"
+  | "pipe"
+  | "scale"
+  | "lightning"
+  | "alert"
+  | "pill"
+  | "drop"
+  | "chart_up"
+  | "chart_down"
+  | "clock"
+  | "check"
+  | "microscope"
+  | "flame"
+  | "compass";
+
+export interface ExhibitComicPanel {
+  badge: string;
+  title: string;
+  sceneCaption: string;
+  speechBubble?: string;
+  icon: ExhibitSceneIcon;
+  tone: "normal" | "pathology" | "pearl";
+}
+
+export interface ExhibitComicSpec {
+  headline: string;
+  panels: ExhibitComicPanel[];
+  bridgeTakeaway: string;
+}
+
+export interface ExhibitInfographicNode {
+  label: string;
+  value?: string;
+  detail?: string;
+  icon: ExhibitSceneIcon;
+  tone: "normal" | "pathology" | "pearl";
+}
+
+export interface ExhibitInfographicSpec {
+  headline: string;
+  layout: "flow" | "split_compare" | "grid";
+  nodes: ExhibitInfographicNode[];
+  keyRule?: string;
+}
+
 export interface LayeredExhibitPayload {
   kind: ExhibitKindV3;
   title: string;
@@ -280,6 +332,11 @@ export interface LayeredExhibitPayload {
   callouts: LayeredExhibitCallout[];
   organKey?: string;
   fallbackMode?: "board_diagram";
+  comicSpec?: ExhibitComicSpec;
+  infographicSpec?: ExhibitInfographicSpec;
+  generationStatus?: "raster_ai" | "vector_illustrated" | "structured_cards";
+  providerModel?: string;
+  fallbackReason?: string;
 }
 
 export interface LectureCue {

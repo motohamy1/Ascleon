@@ -55,7 +55,17 @@ export function VirtualCameraRig({
       return;
     }
 
-    const key = `${effectiveShot}:${focusTarget || ""}:${sectionIndex}:${totalBeats}`;
+    const preferredRaw = focusTarget || `board-${sectionIndex}`;
+    const preferredId = preferredRaw.startsWith("beat-")
+      ? `board-${sectionIndex}`
+      : preferredRaw.startsWith("thought-")
+        ? `board-${sectionIndex}`
+        : preferredRaw;
+    const preNode = getInternalNode(preferredId) || getInternalNode(`board-${sectionIndex}`);
+    const measuredW = preNode?.measured?.width ?? 0;
+    const measuredH = preNode?.measured?.height ?? 0;
+
+    const key = `${effectiveShot}:${preferredId}:${sectionIndex}:${totalBeats}:${Math.round(measuredW)}x${Math.round(measuredH)}`;
     if (lastCameraKeyRef.current === key) return;
     lastCameraKeyRef.current = key;
 
@@ -64,7 +74,7 @@ export function VirtualCameraRig({
     lastSectionRef.current = sectionIndex;
     hasCenteredOnceRef.current = true;
 
-    const duration = isInitialMove ? 0 : 700;
+    const duration = isInitialMove ? 0 : isStationChange ? 650 : 520;
 
     const rafId = window.requestAnimationFrame(() => {
       if (isOverview) {
@@ -85,51 +95,29 @@ export function VirtualCameraRig({
           if (Number.isFinite(minX) && Number.isFinite(maxX)) {
             void fitBounds(
               { x: minX, y: minY, width: Math.max(400, maxX - minX), height: Math.max(300, maxY - minY) },
-              { padding: 0.14, duration: 750 }
+              { padding: 0.14, duration: 700 }
             );
             return;
           }
         }
       }
 
-      // Compute exact measured bounds for the active station / active target node
-      const preferredId = focusTarget || `board-${sectionIndex}`;
+      // Frame the exact target node tightly so text on cards/whiteboards is crisp and readable
       const targetNode = getInternalNode(preferredId) || getInternalNode(`board-${sectionIndex}`);
-      const headerNode = getInternalNode(`station-${sectionIndex}`);
-
-      if (isStationChange && headerNode) {
-        // Brief station establishing framing showing header + hero board + right visual
-        const hx = headerNode.internals.positionAbsolute.x;
-        const hy = headerNode.internals.positionAbsolute.y;
-        const hw = headerNode.measured?.width ?? 940;
-        const stationRect = {
-          x: hx - 20,
-          y: hy - 16,
-          width: hw + 140,
-          height: 620,
-        };
-        void fitBounds(stationRect, {
-          padding: 0.12,
-          duration,
-        });
-        return;
-      }
-
       if (targetNode) {
         const tx = targetNode.internals.positionAbsolute.x;
         const ty = targetNode.internals.positionAbsolute.y;
-        const tw = targetNode.measured?.width ?? 440;
-        const th = targetNode.measured?.height ?? 320;
-        // Shift slightly down-right inside bounds so the owl standing area on the bottom-right stays unobstructed
+        const tw = targetNode.measured?.width ?? (preferredId.startsWith("quiz-") ? 340 : preferredId.startsWith("exhibit-") || preferredId.startsWith("chart-") ? 420 : 464);
+        const th = targetNode.measured?.height ?? (preferredId.startsWith("quiz-") ? 260 : 320);
         void fitBounds(
           {
-            x: tx - 24,
-            y: ty - 36,
-            width: tw + 110,
-            height: th + 95,
+            x: tx - 14,
+            y: ty - 16,
+            width: tw + 44,
+            height: th + 54,
           },
           {
-            padding: 0.16,
+            padding: 0.08,
             duration,
           }
         );

@@ -12,6 +12,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { BiDiText } from "@/components/ui/BiDiText";
+import { gradeMultipleChoiceAnswer } from "@/lib/lecturer/professor/grading";
 import type { SectionQuizResolution } from "@/lib/lecturer/professor/project";
 import type { QuizAnswerPayload } from "@/lib/lecturer/spatial-stage";
 import type { QuizCheckpointSpec } from "@/types/lecturer";
@@ -24,7 +25,7 @@ export const INITIAL_SECTION_QUIZ_RESOLUTION: SectionQuizResolution = {
 };
 
 export type SectionQuizAction =
-  | { type: "select"; optionIndex: number; correctIndex: number }
+  | { type: "select"; optionIndex: number; correctIndex: number; optionsLength?: number }
   | { type: "retry" }
   | { type: "skip" }
   | { type: "reset" };
@@ -46,7 +47,19 @@ export function reduceSectionQuizInteraction(
       if (state.status === "incorrect" && state.selectedIndex === action.optionIndex) {
         return { next: state, shouldRecordAttempt: false };
       }
-      const isCorrect = action.optionIndex === action.correctIndex;
+      const inferredLen =
+        typeof action.optionsLength === "number"
+          ? action.optionsLength
+          : Math.max(action.optionIndex + 1, action.correctIndex + 1, 2);
+      const graded = gradeMultipleChoiceAnswer({
+        selectedIndex: action.optionIndex,
+        correctIndex: action.correctIndex,
+        optionsLength: inferredLen,
+      });
+      if (!graded.isGraded) {
+        return { next: state, shouldRecordAttempt: false };
+      }
+      const isCorrect = graded.isCorrect;
       const shouldRecordAttempt = !state.recordedAttempt;
       return {
         next: {
@@ -129,9 +142,16 @@ export function ProfessorSectionQuiz({
       type: "select",
       optionIndex: idx,
       correctIndex: quiz.correctIndex,
+      optionsLength: quiz.options.length,
     });
     onUpdateResolution(next);
-    const isCorrect = idx === quiz.correctIndex;
+    const graded = gradeMultipleChoiceAnswer({
+      selectedIndex: idx,
+      correctIndex: quiz.correctIndex,
+      optionsLength: quiz.options.length,
+    });
+    if (!graded.isGraded) return;
+    const isCorrect = graded.isCorrect;
     if (shouldRecordAttempt) {
       onRecordQuizAttempt?.({
         topicTitle: sectionTitle || "Recall Checkpoint",

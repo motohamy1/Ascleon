@@ -462,7 +462,8 @@ export function useLessonAudioEngine({
         const { gain } = ensureOutputChain(ctx);
         try {
           gain.gain.cancelScheduledValues(ctx.currentTime);
-          gain.gain.setValueAtTime(1, ctx.currentTime);
+          gain.gain.setValueAtTime(0.01, ctx.currentTime);
+          gain.gain.linearRampToValueAtTime(1, ctx.currentTime + 0.018);
         } catch {}
 
         const finishSection = () => {

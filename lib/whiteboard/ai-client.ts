@@ -656,45 +656,58 @@ export async function callGeminiTtsAudioWithMeta(params: {
     }
   }
 
-  const isLegacyPinnedTts =
-    preferredModel === "gemini-2.5-flash-preview-tts" ||
-    preferredModel === "gemini-2.5-pro-preview-tts" ||
-    preferredModel === "gemini-3.1-flash-tts-preview";
   const models = [...TTS_MODEL_PRIORITY];
   const baseOrder =
     preferredModel &&
-    !isLegacyPinnedTts &&
     models.includes(preferredModel as (typeof TTS_MODEL_PRIORITY)[number])
       ? [preferredModel, ...models.filter((m) => m !== preferredModel)]
-      : models;
-  const ordered = [
-    ...baseOrder.filter((m) => !isCoolingDown(`tts:${m}`)),
-    ...baseOrder.filter((m) => isCoolingDown(`tts:${m}`)),
-  ];
+      : preferredModel
+        ? [preferredModel, ...models]
+        : models;
+  // Respect session voice pin first so transient cooldowns don't silently shift timbre mid-lecture
+  const ordered = preferredModel
+    ? baseOrder
+    : [
+        ...baseOrder.filter((m) => !isCoolingDown(`tts:${m}`)),
+        ...baseOrder.filter((m) => isCoolingDown(`tts:${m}`)),
+      ];
 
   const deadline = Date.now() + timeoutMs;
   const errors: string[] = [];
   let sawRateLimit = false;
   for (const model of ordered) {
-    const remaining = deadline - Date.now();
-    if (remaining < 3_000) {
-      errors.push(`budget_exhausted_before:${model}`);
-      break;
-    }
-    try {
-      const buffer = await requestGeminiTtsModel({
-        apiKey,
-        model,
-        text,
-        style,
-        voiceId,
-        timeoutMs: remaining,
-      });
-      return { buffer, model };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("429")) sawRateLimit = true;
-      errors.push(`${model}: ${msg}`);
+    const isPinnedAttempt = Boolean(preferredModel && model === preferredModel);
+    const maxTries = isPinnedAttempt ? 2 : 1;
+    for (let attempt = 0; attempt < maxTries; attempt++) {
+      const remaining = deadline - Date.now();
+      if (remaining < 3_000) {
+        errors.push(`budget_exhausted_before:${model}`);
+        break;
+      }
+      try {
+        const buffer = await requestGeminiTtsModel({
+          apiKey,
+          model,
+          text,
+          style,
+          voiceId,
+          timeoutMs: remaining,
+        });
+        return { buffer, model };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("429")) sawRateLimit = true;
+        errors.push(`${model}${attempt > 0 ? "-retry" : ""}: ${msg}`);
+        if (
+          attempt < maxTries - 1 &&
+          (msg.includes("429") || msg.includes("503") || msg.includes("500")) &&
+          deadline - Date.now() >= 6_000
+        ) {
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+        break;
+      }
     }
   }
 

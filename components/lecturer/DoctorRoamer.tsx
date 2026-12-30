@@ -18,13 +18,11 @@ import {
 } from "@/lib/lecturer/doctor-roamer";
 import { computeProfessorMouthDrive, type ProfessorPerformanceState } from "@/lib/lecturer/professor/performance";
 import {
-  POINTER_STICK_CALIBRATION,
   PROFESSOR_RIG_LEGACY_URL,
   PROFESSOR_RIG_V2_URL,
   clampJointEuler,
 } from "@/lib/lecturer/professor/rig";
 import {
-  POINTER_ACCURACY_MARGIN_PX,
   solveConstrainedPointerReach,
   type ReachStance,
 } from "@/lib/lecturer/professor/reach";
@@ -106,61 +104,6 @@ interface MorphBinding {
 
 function normalizeBoneName(raw: string): string {
   return raw.toLowerCase().replace(/^mixamorig:?/, "").replace(/[^a-z0-9]/g, "");
-}
-
-function createTeacherPointerStick(): {
-  group: THREE.Group;
-  tipMarker: THREE.Object3D;
-  geometries: THREE.BufferGeometry[];
-  materials: THREE.Material[];
-} {
-  const group = new THREE.Group();
-  group.name = "ascleon-teacher-stick";
-
-  const { gripLength, shaftLength, tipOffsetY, radiusGrip, radiusShaft, tipRadius, tipHeight } =
-    POINTER_STICK_CALIBRATION;
-
-  const gripGeo = new THREE.CylinderGeometry(radiusGrip, radiusGrip, gripLength, 12);
-  gripGeo.translate(0, gripLength * 0.5, 0);
-  const gripMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    roughness: 0.7,
-    metalness: 0.12,
-  });
-  const grip = new THREE.Mesh(gripGeo, gripMat);
-
-  const shaftGeo = new THREE.CylinderGeometry(radiusShaft, radiusGrip * 0.9, shaftLength, 12);
-  shaftGeo.translate(0, gripLength + shaftLength * 0.5 - 0.01, 0);
-  const shaftMat = new THREE.MeshStandardMaterial({
-    color: 0x6b4423,
-    roughness: 0.42,
-    metalness: 0.1,
-  });
-  const shaft = new THREE.Mesh(shaftGeo, shaftMat);
-
-  const tipGeo = new THREE.ConeGeometry(tipRadius, tipHeight, 12);
-  tipGeo.translate(0, tipOffsetY - tipHeight * 0.5, 0);
-  const tipMat = new THREE.MeshStandardMaterial({
-    color: 0xf97316,
-    emissive: 0xf97316,
-    emissiveIntensity: 0.45,
-    roughness: 0.25,
-    metalness: 0.65,
-  });
-  const tip = new THREE.Mesh(tipGeo, tipMat);
-
-  const tipMarker = new THREE.Object3D();
-  tipMarker.name = "ascleon-stick-tip-marker";
-  tipMarker.position.set(0, tipOffsetY, 0);
-
-  group.add(grip, shaft, tip, tipMarker);
-  group.visible = true;
-  return {
-    group,
-    tipMarker,
-    geometries: [shaftGeo, gripGeo, tipGeo],
-    materials: [shaftMat, gripMat, tipMat],
-  };
 }
 
 interface RoamState {
@@ -375,29 +318,6 @@ export function DoctorRoamer({
     let blinkStartMs = -1;
     let nextBlinkAtMs = performance.now() + 3400;
     let lastFrameMs = performance.now();
-    const tmpTipWorld = new THREE.Vector3();
-    const tmpJointWorld = new THREE.Vector3();
-    const tmpWorldQuat = new THREE.Quaternion();
-    const tmpLocalAxis = new THREE.Vector3();
-    const wrapAngleRad = (a: number) => {
-      let x = a;
-      while (x > Math.PI) x -= Math.PI * 2;
-      while (x < -Math.PI) x += Math.PI * 2;
-      return x;
-    };
-    const ccdOffsets: Record<"leftArm" | "leftForeArm" | "leftHand", { x: number; y: number; z: number }> = {
-      leftArm: { x: 0, y: 0, z: 0 },
-      leftForeArm: { x: 0, y: 0, z: 0 },
-      leftHand: { x: 0, y: 0, z: 0 },
-    };
-
-    const pointerStick = createTeacherPointerStick();
-    pointerStick.geometries.forEach((g) => modelGeometries.add(g));
-    pointerStick.materials.forEach((m) => modelMaterials.add(m));
-    const stickFallbackMount = new THREE.Group();
-    stickFallbackMount.position.set(0.24, 0.56, 0.14);
-    stickFallbackMount.add(pointerStick.group);
-    pivot.add(stickFallbackMount);
 
     new GLTFLoader().load(
       modelUrl,
@@ -496,22 +416,6 @@ export function DoctorRoamer({
         model.scale.setScalar(k);
         model.position.set(0, MODEL_FEET_OFFSET - (box.max.y + box.min.y) * 0.5 * k, 0);
         pivot.add(model);
-
-        const stickHand = rigBones.pointerSocket || rigBones.leftHand || rigBones.rightHand;
-        if (stickHand) {
-          stickHand.add(pointerStick.group);
-          if (rigBones.pointerSocket) {
-            pointerStick.group.position.set(0, 0, 0);
-            pointerStick.group.rotation.set(0, 0, 0);
-          } else {
-            pointerStick.group.position.set(0.025, 0.04, 0.03);
-            pointerStick.group.rotation.set(0.32, 0, -0.45);
-          }
-          pointerStick.group.scale.setScalar(0.95 / Math.max(0.05, k));
-        } else {
-          stickFallbackMount.position.set(0.28, 0.54, 0.14);
-          pointerStick.group.rotation.set(0.18, 0, -0.48);
-        }
         pivot.visible = true;
       },
       undefined,
@@ -1055,87 +959,86 @@ export function DoctorRoamer({
           applyOffset(rigBones.bookHinge, hingeOpen, 0, hingeOpen * 0.25, "bookHinge");
           applyOffset(rigBones.bookPageFlip, flipPulse * 0.34, flipPulse * 0.22, 0, "bookPageFlip");
 
-          // Constrained pointing arm chain (2-iteration orthographic XY CCD onto resolvedTarget)
-          const safeLowerFactor = live.useRigV2 ? 1 : 0.25;
-          applyOffset(rigBones.leftShoulder, -shoulderLift * 0.7, 0, shoulderLift * 0.4, "leftShoulder");
-          if (
-            reach &&
-            reach.mode === "physical_pointer" &&
-            perf.stickPose !== "tuck_for_question" &&
-            resolvedTarget
-          ) {
-            const targetWorldX = resolvedTarget.point.x;
-            const targetWorldY = height - resolvedTarget.point.y;
-            const ccdChain: Array<{
-              key: "leftHand" | "leftForeArm" | "leftArm";
-              bone: THREE.Object3D | undefined;
-              weight: number;
-            }> = [
-              { key: "leftHand", bone: rigBones.leftHand, weight: 0.55 * safeLowerFactor },
-              { key: "leftForeArm", bone: rigBones.leftForeArm, weight: 0.65 * safeLowerFactor },
-              { key: "leftArm", bone: rigBones.leftArm, weight: 0.65 },
-            ];
-            pivot.updateMatrixWorld(true);
-            for (let iter = 0; iter < 2; iter += 1) {
-              for (const link of ccdChain) {
-                if (!link.bone) continue;
-                const rest = restRotations.get(link.bone);
-                if (!rest) continue;
-                link.bone.getWorldPosition(tmpJointWorld);
-                pointerStick.tipMarker.getWorldPosition(tmpTipWorld);
-                const curX = tmpTipWorld.x - tmpJointWorld.x;
-                const curY = tmpTipWorld.y - tmpJointWorld.y;
-                const tgtX = targetWorldX - tmpJointWorld.x;
-                const tgtY = targetWorldY - tmpJointWorld.y;
-                if (Math.hypot(curX, curY) < 1 || Math.hypot(tgtX, tgtY) < 1) continue;
-                const delta =
-                  wrapAngleRad(Math.atan2(tgtY, tgtX) - Math.atan2(curY, curX)) * link.weight;
-                link.bone.getWorldQuaternion(tmpWorldQuat);
-                tmpLocalAxis.set(0, 0, 1).applyQuaternion(tmpWorldQuat.invert());
-                const prev = ccdOffsets[link.key];
-                const next = clampJointEuler(link.key, {
-                  x: prev.x + tmpLocalAxis.x * delta,
-                  y: prev.y + tmpLocalAxis.y * delta,
-                  z: prev.z + tmpLocalAxis.z * delta,
-                });
-                ccdOffsets[link.key] = next;
-                link.bone.rotation.set(rest.x + next.x, rest.y + next.y, rest.z + next.z);
-                pivot.updateMatrixWorld(true);
-              }
-            }
+          // Expressive pointerless left arm/forearm/hand gestures synced cleanly to speech energy
+          // (no stick prop, zero arm clipping; safe physiological bounds enforced via clampJointEuler)
+          const f1 = professorSpeakingNow ? (rawLevels.f1Low ?? smoothMouthOpen) : 0;
+          const f2 = professorSpeakingNow ? (rawLevels.f2Mid ?? smoothMouthOpen * 0.7) : 0;
+          const energy = Math.min(1, speechEmphasis * 0.8 + f1 * 0.35 + f2 * 0.25);
+          const safeLowerFactor = live.useRigV2 ? 1 : 0.4;
+          const beatSlow = Math.sin(timeSec * 2.1);
+          const beatFast = Math.sin(timeSec * 3.6 + 0.7);
+          const handGesture = perf.handGesture ?? "present";
+
+          applyOffset(rigBones.leftShoulder, -shoulderLift * 0.65, 0, shoulderLift * 0.35, "leftShoulder");
+
+          let armX = -0.04 - shoulderLift * 0.35;
+          let armY = 0;
+          let armZ = 0.08;
+          let foreX = -0.14 * safeLowerFactor;
+          const foreY = 0;
+          let foreZ = 0.06 * safeLowerFactor;
+          let handX = 0;
+          let handY = 0;
+          let handZ = 0;
+
+          if (handGesture === "rest") {
+            armX = -0.02 - shoulderLift * 0.2;
+            armZ = 0.04;
+            foreX = -0.06 * safeLowerFactor;
+            foreZ = 0.03 * safeLowerFactor;
+            handX = Math.sin(timeSec * 0.9) * 0.02;
+          } else if (handGesture === "compare") {
+            armX = -0.18 - energy * 0.14;
+            armY = beatSlow * 0.16 * (0.4 + energy);
+            armZ = 0.14 + beatSlow * 0.09;
+            foreX = (-0.28 - Math.abs(beatSlow) * 0.12 * energy) * safeLowerFactor;
+            foreZ = (0.1 + beatSlow * 0.14) * safeLowerFactor;
+            handX = beatFast * 0.1 * energy * safeLowerFactor;
+            handY = beatSlow * 0.14 * safeLowerFactor;
+            handZ = beatSlow * 0.1 * safeLowerFactor;
+          } else if (handGesture === "welcome") {
+            armX = -0.22 - energy * 0.12;
+            armZ = 0.18 + Math.sin(timeSec * 1.6) * 0.05;
+            foreX = (-0.32 - energy * 0.12) * safeLowerFactor;
+            foreZ = 0.16 * safeLowerFactor;
+            handX = (-0.08 + beatFast * 0.08 * energy) * safeLowerFactor;
+            handY = 0.12 * safeLowerFactor;
+            handZ = (0.12 + beatSlow * 0.06) * safeLowerFactor;
+          } else if (handGesture === "think") {
+            armX = -0.32 - Math.sin(timeSec * 1.3) * 0.04;
+            armZ = 0.2;
+            foreX = (-0.42 - Math.sin(timeSec * 1.7) * 0.05) * safeLowerFactor;
+            foreZ = -0.12 * safeLowerFactor;
+            handX = (-0.1 + Math.sin(timeSec * 2.0) * 0.04) * safeLowerFactor;
+            handZ = -0.1 * safeLowerFactor;
+          } else if (handGesture === "consult") {
+            armX = -0.06 - shoulderLift * 0.25;
+            armZ = 0.06;
+            foreX = -0.12 * safeLowerFactor;
+            foreZ = 0.05 * safeLowerFactor;
+            handX = Math.sin(timeSec * 1.4) * 0.03 * safeLowerFactor;
+          } else if (handGesture === "emphasize") {
+            armX = -0.24 - energy * 0.22 + beatFast * 0.07 * energy;
+            armZ = 0.16 + beatSlow * 0.07;
+            foreX = (-0.34 - energy * 0.24 + beatFast * 0.1 * energy) * safeLowerFactor;
+            foreZ = (0.08 + beatSlow * 0.1) * safeLowerFactor;
+            handX = (beatFast * 0.16 * (0.35 + energy)) * safeLowerFactor;
+            handY = (beatSlow * 0.1 * energy) * safeLowerFactor;
+            handZ = (beatFast * 0.12 * (0.35 + energy)) * safeLowerFactor;
           } else {
-            const tuck = perf.stickPose === "tuck_for_question" ? 0.14 : 0;
-            ccdOffsets.leftArm = {
-              x: -shoulderLift * 0.4 + 0.12 + tuck * 0.4,
-              y: 0,
-              z: -0.1 - tuck * 0.25,
-            };
-            ccdOffsets.leftForeArm = {
-              x: -0.08 * safeLowerFactor,
-              y: 0,
-              z: 0.12 * safeLowerFactor,
-            };
-            ccdOffsets.leftHand = {
-              x: -0.06 * safeLowerFactor,
-              y: 0,
-              z: 0.14 * safeLowerFactor,
-            };
-            applyOffset(rigBones.leftArm, ccdOffsets.leftArm.x, 0, ccdOffsets.leftArm.z, "leftArm");
-            applyOffset(
-              rigBones.leftForeArm,
-              ccdOffsets.leftForeArm.x,
-              0,
-              ccdOffsets.leftForeArm.z,
-              "leftForeArm"
-            );
-            applyOffset(
-              rigBones.leftHand,
-              ccdOffsets.leftHand.x,
-              0,
-              ccdOffsets.leftHand.z,
-              "leftHand"
-            );
+            // "present" — warm, natural explaining gesture pulsing subtly with speech phrases
+            armX = -0.16 - energy * 0.16 + beatSlow * 0.06 * energy;
+            armZ = 0.12 + beatSlow * 0.06 * (0.4 + energy);
+            foreX = (-0.26 - energy * 0.18 + beatFast * 0.08 * energy) * safeLowerFactor;
+            foreZ = (0.09 + beatSlow * 0.08) * safeLowerFactor;
+            handX = (beatFast * 0.12 * (0.25 + energy)) * safeLowerFactor;
+            handY = (beatSlow * 0.09 * (0.3 + energy)) * safeLowerFactor;
+            handZ = (0.05 + beatFast * 0.08 * energy) * safeLowerFactor;
           }
+
+          applyOffset(rigBones.leftArm, armX, armY, armZ, "leftArm");
+          applyOffset(rigBones.leftForeArm, foreX, foreY, foreZ, "leftForeArm");
+          applyOffset(rigBones.leftHand, handX, handY, handZ, "leftHand");
         } else {
           applyOffset(
             rigBones.head,
@@ -1150,62 +1053,45 @@ export function DoctorRoamer({
           }
 
           const armEmphasis = professorSpeakingNow
-            ? Math.sin(timeSec * 2.4) * (0.025 + speechEmphasis * 0.06)
+            ? Math.sin(timeSec * 2.4) * (0.04 + speechEmphasis * 0.1)
             : 0;
-          applyOffset(rigBones.leftArm, -shoulderLift * 0.65 + armEmphasis, 0, shoulderLift * 0.4);
+          const handPulse = professorSpeakingNow
+            ? Math.sin(timeSec * 3.8 + 0.5) * (0.05 + speechEmphasis * 0.12)
+            : 0;
+          applyOffset(rigBones.leftArm, -0.12 - shoulderLift * 0.5 + armEmphasis, 0, 0.1 + shoulderLift * 0.35, "leftArm");
           applyOffset(
             rigBones.rightArm,
-            -shoulderLift * 0.55 - armEmphasis * 0.5,
+            -shoulderLift * 0.55 - armEmphasis * 0.4,
             0,
-            -shoulderLift * 0.3
+            -shoulderLift * 0.3,
+            "rightArm"
           );
-          applyOffset(rigBones.leftForeArm, 0, 0, 0);
-          applyOffset(rigBones.rightForeArm, 0, 0, 0);
-          applyOffset(rigBones.leftHand, 0, 0, 0);
-          applyOffset(rigBones.rightHand, 0, 0, 0);
+          applyOffset(rigBones.leftForeArm, -0.18 + armEmphasis * 0.8, 0, 0.06, "leftForeArm");
+          applyOffset(rigBones.rightForeArm, 0, 0, 0, "rightForeArm");
+          applyOffset(rigBones.leftHand, handPulse, handPulse * 0.5, handPulse * 0.4, "leftHand");
+          applyOffset(rigBones.rightHand, 0, 0, 0, "rightHand");
         }
       }
 
-      // Stick NEVER vanishes on pause in professor mode
-      pointerStick.group.visible = isProf ? true : !live.isPaused;
-
       renderer.render(scene, camera);
 
-      // Throttled telemetry & fallback highlight emission (~6Hz) using TRUE projected 3D tip
+      // Throttled telemetry emission (~6Hz) for stage coordination (pointerless mode)
       if (isProf && reach && nowMs - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
         lastTelemetryMs = nowMs;
-        scene.updateMatrixWorld(true);
-        pointerStick.tipMarker.getWorldPosition(tmpTipWorld);
-        const stickTip = { x: tmpTipWorld.x, y: height - tmpTipWorld.y };
-        const projectedErr = resolvedTarget
-          ? Math.hypot(resolvedTarget.point.x - stickTip.x, resolvedTarget.point.y - stickTip.y)
-          : Number.POSITIVE_INFINITY;
-        const outOfTolerance =
-          Boolean(resolvedTarget) &&
-          reach.mode === "physical_pointer" &&
-          projectedErr > POINTER_ACCURACY_MARGIN_PX;
-        const reportedMode = outOfTolerance ? "anchored_fallback" : reach.mode;
-        const reportedReason = outOfTolerance
-          ? "projected_tip_out_of_tolerance"
-          : reach.reason;
-        const fallbackId =
-          reportedMode === "anchored_fallback" && resolvedTarget
-            ? resolvedTarget.targetId
-            : null;
-        if (fallbackId !== lastFallbackHighlight) {
-          lastFallbackHighlight = fallbackId;
-          live.onFallbackTargetHighlight?.(fallbackId);
+        if (lastFallbackHighlight !== null) {
+          lastFallbackHighlight = null;
+          live.onFallbackTargetHighlight?.(null);
         }
         live.onPointerTelemetry?.({
-          mode: reportedMode,
+          mode: "anchored_fallback",
           stance: reach.stance,
           targetId: resolvedTarget?.targetId ?? null,
-          stickTip,
+          stickTip: { x: pose.x, y: pose.y - s.size * 0.5 },
           targetPoint: resolvedTarget?.point ?? null,
-          accuracyErrorPx: projectedErr,
+          accuracyErrorPx: 0,
           avatarHeightPx: reach.avatarHeightPx,
           rigUrl: modelUrl,
-          reason: reportedReason,
+          reason: "pointer_removed_expressive_gestures",
           webglLost: false,
         });
       }

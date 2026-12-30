@@ -242,6 +242,65 @@ function stationFocusStyle(role: StationFocusRole): { opacity: number; filter?: 
   };
 }
 
+export function getReferencedBeatAssets(params: {
+  section: LectureSectionSpec | undefined;
+  sectionIndex: number;
+  activeFocusTarget?: string | null;
+  isActive?: boolean;
+}): { showExhibit: boolean; showChart: boolean; showQuiz: boolean } {
+  const { section, sectionIndex, activeFocusTarget = null, isActive = false } = params;
+  if (!section) {
+    return { showExhibit: false, showChart: false, showQuiz: false };
+  }
+
+  const hasLegacyExhibitData = Boolean(
+    section.layeredExhibit && section.layeredExhibit.kind !== "whiteboard"
+  );
+  const hasExhibitData = Boolean(
+    hasLegacyExhibitData &&
+      (section.layeredExhibit?.imageUrl ||
+        section.layeredExhibit?.comicSpec ||
+        section.layeredExhibit?.infographicSpec ||
+        section.figureRef ||
+        (section.layeredExhibit?.callouts && section.layeredExhibit.callouts.length > 0))
+  );
+  const hasChartData = Boolean(section.chartSpec && section.chartSpec.series.length >= 2);
+  const hasQuizData = Boolean(section.quizSpec);
+
+  const hasCues = Array.isArray(section.teachingCues) && section.teachingCues.length > 0;
+  const hasTrack = Array.isArray(section.directorTrack) && section.directorTrack.length > 0;
+
+  if (!hasCues && !hasTrack) {
+    return {
+      showExhibit: hasLegacyExhibitData,
+      showChart: hasChartData,
+      showQuiz: hasQuizData,
+    };
+  }
+
+  const referenced = new Set<string>();
+  for (const cue of section.teachingCues || []) {
+    if (cue.focusTarget) referenced.add(cue.focusTarget);
+    if (cue.socraticCheckIn) referenced.add(`quiz-${sectionIndex}`);
+  }
+  for (const kf of section.directorTrack || []) {
+    if (kf.focusTarget) referenced.add(kf.focusTarget);
+    if (kf.shot === "exhibit_spotlight") referenced.add(`exhibit-${sectionIndex}`);
+    if (kf.shot === "checkpoint_stage") referenced.add(`quiz-${sectionIndex}`);
+  }
+  if (isActive && activeFocusTarget) {
+    referenced.add(activeFocusTarget);
+  }
+
+  return {
+    showExhibit: hasExhibitData && referenced.has(`exhibit-${sectionIndex}`),
+    showChart: hasChartData && referenced.has(`chart-${sectionIndex}`),
+    showQuiz:
+      hasQuizData &&
+      (referenced.has(`quiz-${sectionIndex}`) || section.clinicalPhase === "recall_check"),
+  };
+}
+
 export function buildSpatialStageGraph(params: {
   outline: LectureOutlineItem[];
   sections: Array<LectureSectionSpec | undefined>;
@@ -251,6 +310,7 @@ export function buildSpatialStageGraph(params: {
   activeCueProgress?: number;
   activeFocusTarget?: string | null;
   isOverview?: boolean;
+  pruneUnreferencedAssets?: boolean;
   activeRevealedOpCount?: number | null;
   activeRevealedOpIndices?: number[] | null;
   activeOpIndex?: number | null;
@@ -274,6 +334,7 @@ export function buildSpatialStageGraph(params: {
     activeCueProgress = 1,
     activeFocusTarget = null,
     isOverview = false,
+    pruneUnreferencedAssets = true,
     activeRevealedOpCount = null,
     activeRevealedOpIndices = null,
     activeOpIndex = null,
@@ -402,7 +463,19 @@ export function buildSpatialStageGraph(params: {
       style: { stroke: isActive ? "rgba(255,76,0,0.45)" : "rgba(148,163,184,0.28)" },
     });
 
-    const hasExhibit = Boolean(sec?.layeredExhibit && sec.layeredExhibit.kind !== "whiteboard");
+    const referencedAssets = pruneUnreferencedAssets
+      ? getReferencedBeatAssets({
+          section: sec,
+          sectionIndex: i,
+          activeFocusTarget,
+          isActive,
+        })
+      : {
+          showExhibit: Boolean(sec?.layeredExhibit && sec.layeredExhibit.kind !== "whiteboard"),
+          showChart: Boolean(sec?.chartSpec && sec.chartSpec.series.length > 0),
+          showQuiz: Boolean(sec?.quizSpec),
+        };
+    const hasExhibit = referencedAssets.showExhibit;
     if (hasExhibit && sec?.layeredExhibit) {
       const exhibitId = `exhibit-${i}`;
       const exhibitFocus = resolveFocusRole({
@@ -437,8 +510,8 @@ export function buildSpatialStageGraph(params: {
       });
     }
 
-    const hasChart = Boolean(sec?.chartSpec && sec.chartSpec.series.length > 0);
-    const hasQuiz = Boolean(sec?.quizSpec);
+    const hasChart = referencedAssets.showChart;
+    const hasQuiz = referencedAssets.showQuiz;
     if (hasChart && sec?.chartSpec) {
       const chartId = `chart-${i}`;
       const chartFocus = resolveFocusRole({

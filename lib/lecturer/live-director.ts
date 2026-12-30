@@ -349,19 +349,22 @@ export function mergeClientScopedPages(
   endPage: number,
   preferClientText = false
 ): DirectorSegmentContext[] {
+  const minPage = Math.min(startPage, endPage);
+  const maxPage = Math.max(startPage, endPage);
+  const scopedDb = dbSegments.filter(
+    (seg) => Number.isFinite(seg.pageNumber) && seg.pageNumber >= minPage && seg.pageNumber <= maxPage
+  );
   if (!Array.isArray(clientPages) || clientPages.length === 0) {
-    return dbSegments;
+    return scopedDb.sort((a, b) => a.pageNumber - b.pageNumber);
   }
   const byPage = new Map<number, DirectorSegmentContext>();
-  for (const seg of dbSegments) {
-    if (Number.isFinite(seg.pageNumber)) {
-      byPage.set(seg.pageNumber, seg);
-    }
+  for (const seg of scopedDb) {
+    byPage.set(seg.pageNumber, seg);
   }
   for (const cp of clientPages) {
     const p = Math.round(Number(cp.pageNumber));
     const text = String(cp.content || "").trim();
-    if (!Number.isFinite(p) || p < startPage || p > endPage || !text) continue;
+    if (!Number.isFinite(p) || p < minPage || p > maxPage || !text) continue;
     const existing = byPage.get(p);
     if (preferClientText || !existing || (existing.content || "").trim().length < 80) {
       byPage.set(p, {
