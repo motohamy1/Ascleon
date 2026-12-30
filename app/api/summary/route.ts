@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { GoogleGenAI } from "@google/genai";
-import { buildLanguageDirective, StudyLanguage } from "@/lib/language";
+import { StudyLanguage } from "@/lib/language";
+import { buildLanguageDirective } from "@/lib/ai/language-directive.server";
 import {
   clearModelCooldown,
   FAST_GEMINI_MODEL_CHAIN,

@@ -10,7 +10,7 @@ import {
   convertSchemaToLowercase,
   convertSchemaToGemini,
 } from "./tools";
-import { buildLanguageDirective } from "@/lib/language";
+import { buildLanguageDirective } from "@/lib/ai/language-directive.server";
 import { retrieveEnrichedContext } from "./knowledge/knowledge-retriever";
 import { EnrichedStudyContext } from "@/types/knowledge";
 import { normalizeScientificNotation } from "@/lib/formatting/scientific-text";

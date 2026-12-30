@@ -5,7 +5,7 @@ import { list } from "@vercel/blob";
 import { callGeminiTtsAudio } from "@/lib/whiteboard/ai-client";
 import { uploadWhiteboardAsset } from "@/lib/whiteboard/blob";
 import { isValidWhiteboardVoice, WHITEBOARD_NARRATOR_VOICES } from "@/lib/whiteboard/voices";
-import { StudyLanguage } from "@/lib/language";
+import { type ArabicDialect, StudyLanguage } from "@/lib/language";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
 
 export const maxDuration = 30;
@@ -13,6 +13,7 @@ export const maxDuration = 30;
 const PreviewVoiceSchema = z.object({
   voiceId: z.string().trim().min(1),
   language: z.enum(["en", "ar", "mixed"]).optional().default("en"),
+  arabicDialect: z.enum(["egyptian", "msa"]).optional().default("egyptian"),
 });
 
 export async function POST(req: NextRequest) {
@@ -30,8 +31,10 @@ export async function POST(req: NextRequest) {
 
     const voiceId = parsed.data.voiceId;
     const language = parsed.data.language as StudyLanguage;
+    const arabicDialect = parsed.data.arabicDialect as ArabicDialect;
     const voiceMeta = WHITEBOARD_NARRATOR_VOICES.find((v) => v.id === voiceId)!;
-    const langBucket = language === "ar" || language === "mixed" ? "ar" : "en";
+    const isAr = language === "ar" || language === "mixed";
+    const langBucket = !isAr ? "en" : arabicDialect === "msa" ? "ar-msa" : "ar";
     const pathname = `whiteboard/voice-previews/v2-${voiceId}-${langBucket}.wav`;
 
     // Return cached voice audition if already stored in Vercel Blob
@@ -53,11 +56,18 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const sampleText = langBucket === "ar" ? voiceMeta.sampleLineAr : voiceMeta.sampleLineEn;
+    const sampleText =
+      langBucket === "ar-msa"
+        ? "مَرْحَباً، أَنَا مُدَرِّسُكَ الطِّبِّيّ. سَنَشْرَحُ مَعاً serum potassium وارتفاع ST elevation بِوُضُوحٍ وَخُطْوَةً بِخُطْوَة."
+        : langBucket === "ar"
+          ? voiceMeta.sampleLineAr
+          : voiceMeta.sampleLineEn;
     const style =
-      langBucket === "ar"
-        ? "warm, clear Egyptian Arabic medical educator"
-        : "clear, warm educational whiteboard narrator";
+      langBucket === "ar-msa"
+        ? "warm, clear modern academic Arabic (الفصحى الطبية السلسة) medical professor with silent pausal endings and crisp English clinical terms"
+        : langBucket === "ar"
+          ? "warm, clear Egyptian Colloquial Arabic medical educator with crisp English clinical terms"
+          : "clear, warm educational whiteboard narrator";
 
     const wavBuffer = await callGeminiTtsAudio({
       text: sampleText,

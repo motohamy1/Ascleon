@@ -2,7 +2,8 @@ import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
 import Book from "@/database/models/book.model";
 import BookSegment from "@/database/models/book-segment.model";
-import { buildLanguageDirective, StudyLanguage } from "@/lib/language";
+import { StudyLanguage } from "@/lib/language";
+import { buildLanguageDirective } from "@/lib/ai/language-directive.server";
 import {
   clearModelCooldown,
   FAST_GEMINI_MODEL_CHAIN,

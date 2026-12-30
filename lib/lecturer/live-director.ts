@@ -1,11 +1,16 @@
-import { buildLanguageDirective, type StudyLanguage } from "@/lib/language";
-import type { BoardOp, LessonTone } from "@/types/lesson-board";
+import "server-only";
+import type { ArabicDialect, StudyLanguage } from "@/lib/language";
+import { buildLanguageDirective } from "@/lib/ai/language-directive.server";
 import type {
   LectureOutlineItem,
   LectureScope,
-  LiveCanvasArtifact,
   PrewarmedAssetBank,
 } from "@/types/lecturer";
+import {
+  materializeArtifactFromToolCall,
+  formatPrewarmedManifest,
+} from "@/lib/lecturer/artifact-client";
+export { materializeArtifactFromToolCall, formatPrewarmedManifest };
 
 export interface DirectorSegmentContext {
   pageNumber: number;
@@ -175,7 +180,7 @@ export const LECTURER_DIRECTOR_TOOL_DECLARATIONS = [
   {
     name: "present_visual_illustration",
     description:
-      "Shows an analogy comic, medical whiteboard sketch, cropped PDF figure, or interactive 3D anatomical organ (heart, kidney, lung, liver, brain, pancreas, cell, dna) on the Canvas.",
+      "Shows an analogy comic, medical whiteboard sketch, or cropped PDF figure on the Canvas.",
     behavior: "NON_BLOCKING",
     parameters: {
       type: "OBJECT",
@@ -186,7 +191,7 @@ export const LECTURER_DIRECTOR_TOOL_DECLARATIONS = [
         },
         visualKind: {
           type: "STRING",
-          enum: ["analogy_comic", "medical_sketch", "pdf_figure", "anatomy_3d"],
+          enum: ["analogy_comic", "medical_sketch", "pdf_figure"],
         },
         title: { type: "STRING" },
         caption: { type: "STRING" },
@@ -201,13 +206,36 @@ export const LECTURER_DIRECTOR_TOOL_DECLARATIONS = [
           type: "INTEGER",
           description: "Source PDF page number when visualKind is pdf_figure.",
         },
-        organKey: {
-          type: "STRING",
-          description:
-            "Anatomical or cellular 3D subject: heart, kidney, lung, liver, brain, pancreas, cell, dna, eye, spine.",
-        },
       },
       required: ["visualKind", "title", "caption"],
+    },
+  },
+  {
+    name: "focus_teaching_step",
+    description:
+      "Progressively reveals and points Dr. Ascleon's 3D stick at a specific 0-based step on the active whiteboard (and optionally highlights a verbatim quote on the source PDF page) without pausing speech.",
+    behavior: "NON_BLOCKING",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        artifactId: {
+          type: "STRING",
+          description: "Optional target whiteboard artifact ID (defaults to active whiteboard).",
+        },
+        stepIndex: {
+          type: "INTEGER",
+          description: "0-based step/row index currently being explained aloud.",
+        },
+        pdfPage: {
+          type: "INTEGER",
+          description: "Optional 1-based source PDF page number within the active scope.",
+        },
+        pdfQuote: {
+          type: "STRING",
+          description: "Optional verbatim 4-12 word quote from that PDF page to highlight live.",
+        },
+      },
+      required: ["stepIndex"],
     },
   },
   {
@@ -309,347 +337,6 @@ export const LECTURER_DIRECTOR_TOOL_DECLARATIONS = [
   },
 ] as const;
 
-function parsePairs(rawPairs: unknown): Array<{ left: string; right: string }> {
-  if (!Array.isArray(rawPairs)) return [];
-  return rawPairs
-    .map((entry) => {
-      const text = String(entry || "").trim();
-      const parts = text.split("||");
-      if (parts.length >= 2) {
-        return {
-          left: parts[0].trim(),
-          right: parts.slice(1).join(" ").trim(),
-        };
-      }
-      const colonIdx = text.indexOf(":");
-      if (colonIdx > 0 && colonIdx < text.length - 1) {
-        return {
-          left: text.slice(0, colonIdx).trim(),
-          right: text.slice(colonIdx + 1).trim(),
-        };
-      }
-      return { left: text, right: "—" };
-    })
-    .filter((r) => r.left.length > 0);
-}
-
-function buildBoardOpsFromArgs(
-  title: string,
-  args: Record<string, unknown>
-): BoardOp[] {
-  const ops: BoardOp[] = [{ t: "title", text: title }];
-  const drawKind = String(args.drawKind || "flow");
-  const items = Array.isArray(args.items)
-    ? args.items.map((x) => String(x || "").trim()).filter(Boolean)
-    : [];
-
-  if (drawKind === "compare") {
-    const rows = parsePairs(args.pairs);
-    if (rows.length > 0) {
-      ops.push({
-        t: "compare",
-        leftTitle: String(args.leftTitle || "Condition A"),
-        rightTitle: String(args.rightTitle || "Condition B"),
-        rows: rows.slice(0, 5),
-      });
-      return ops;
-    }
-  }
-
-  if (drawKind === "cycle" && items.length >= 2) {
-    ops.push({
-      t: "cycle",
-      title,
-      nodes: items.slice(0, 6).map((label, idx) => ({
-        label,
-        tone: idx === items.length - 1 ? "pathology" : "normal",
-      })),
-    });
-    return ops;
-  }
-
-  if (drawKind === "bullets" && items.length > 0) {
-    ops.push({
-      t: "bullets",
-      heading: title,
-      items: items.slice(0, 6),
-    });
-    return ops;
-  }
-
-  if (items.length >= 2) {
-    ops.push({
-      t: "flow",
-      steps: items.slice(0, 5).map((label, idx) => ({
-        label,
-        tone: idx === items.length - 1 ? "pathology" : "normal",
-      })),
-    });
-    return ops;
-  }
-
-  ops.push({
-    t: "bullets",
-    heading: title,
-    items: items.length > 0 ? items : [title],
-  });
-  return ops;
-}
-
-export function materializeArtifactFromToolCall(
-  toolName: string,
-  args: Record<string, unknown>,
-  prewarmedBank?: PrewarmedAssetBank | null,
-  scopeBounds?: { startPage: number; endPage: number } | null
-): LiveCanvasArtifact | null {
-  const nowIso = new Date().toISOString();
-  const requestedAssetId =
-    typeof args.assetId === "string" ? args.assetId.trim() : "";
-  const prewarmedMatch = requestedAssetId
-    ? prewarmedBank?.assets.find((a) => a.id === requestedAssetId)
-    : undefined;
-
-  const uniqueId =
-    requestedAssetId ||
-    `${toolName.replace("present_", "")}-${Date.now().toString(36)}-${Math.random()
-      .toString(36)
-      .slice(2, 6)}`;
-
-  const clampAnchor = (raw?: number): number | undefined => {
-    if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 1) return undefined;
-    const rounded = Math.round(raw);
-    if (!scopeBounds) return rounded;
-    return Math.max(scopeBounds.startPage, Math.min(scopeBounds.endPage, rounded));
-  };
-
-  const pageAnchorRaw = Number(args.pageAnchor ?? args.pageNumber);
-  const pageAnchor =
-    clampAnchor(pageAnchorRaw) ?? clampAnchor(prewarmedMatch?.pageAnchor);
-
-  if (toolName === "present_whiteboard") {
-    const title = String(args.title || prewarmedMatch?.title || "Clinical Mechanism").trim();
-    const boardOps =
-      prewarmedMatch?.boardOps && prewarmedMatch.boardOps.length > 0
-        ? prewarmedMatch.boardOps
-        : buildBoardOpsFromArgs(title, args);
-    return {
-      id: uniqueId,
-      kind: "whiteboard",
-      title,
-      pageAnchor,
-      createdAt: nowIso,
-      status: "ready",
-      boardOps,
-    };
-  }
-
-  if (toolName === "present_clinical_card") {
-    const title = String(args.title || prewarmedMatch?.title || "Clinical Pearl").trim();
-    const variantRaw = String(args.variant || prewarmedMatch?.cardVariant || "summary");
-    const cardVariant =
-      variantRaw === "comparison" || variantRaw === "pearl" ? variantRaw : "summary";
-    const summary = String(args.summary || prewarmedMatch?.summary || title).trim();
-    const bullets = Array.isArray(args.bullets)
-      ? args.bullets.map((x) => String(x || "").trim()).filter(Boolean)
-      : prewarmedMatch?.bullets || [];
-    const formulaLatex =
-      typeof args.formulaLatex === "string" && args.formulaLatex.trim()
-        ? [args.formulaLatex.trim()]
-        : prewarmedMatch?.katexFormulas;
-    const comparisonRows =
-      Array.isArray(args.pairs) && args.pairs.length > 0
-        ? parsePairs(args.pairs)
-        : prewarmedMatch?.comparisonRows;
-
-    return {
-      id: uniqueId,
-      kind: "clinical_card",
-      title,
-      pageAnchor,
-      createdAt: nowIso,
-      status: "ready",
-      cardVariant,
-      summary,
-      bullets,
-      katexFormulas: formulaLatex,
-      leftTitle:
-        typeof args.leftTitle === "string" ? args.leftTitle : prewarmedMatch?.leftTitle,
-      rightTitle:
-        typeof args.rightTitle === "string" ? args.rightTitle : prewarmedMatch?.rightTitle,
-      comparisonRows,
-    };
-  }
-
-  if (toolName === "present_infographic_chart") {
-    if (prewarmedMatch?.chartSpec) {
-      return {
-        ...prewarmedMatch,
-        id: uniqueId,
-        title: String(args.title || prewarmedMatch.title).trim(),
-        pageAnchor: pageAnchor ?? prewarmedMatch.pageAnchor,
-        createdAt: nowIso,
-        status: "ready",
-      };
-    }
-
-    const title = String(args.title || "Clinical Comparison Chart").trim();
-    const labels = Array.isArray(args.labels)
-      ? args.labels.map((l) => String(l || "").trim()).filter(Boolean)
-      : [];
-    const values = Array.isArray(args.values)
-      ? args.values.map((v) => Number(v) || 0)
-      : [];
-    const tones = Array.isArray(args.tones) ? args.tones.map(String) : [];
-
-    const series = labels.slice(0, 8).map((label, idx) => {
-      const rawTone = tones[idx];
-      const tone: LessonTone =
-        rawTone === "normal" || rawTone === "pathology" ? rawTone : "neutral";
-      return {
-        label,
-        value: Number.isFinite(values[idx]) ? values[idx] : 0,
-        tone,
-      };
-    });
-
-    if (series.length === 0) return null;
-
-    return {
-      id: uniqueId,
-      kind: "infographic_chart",
-      title,
-      pageAnchor,
-      createdAt: nowIso,
-      status: "ready",
-      chartSpec: {
-        chartType: args.chartType === "line" ? "line" : "bar",
-        yLabel: typeof args.yLabel === "string" ? args.yLabel : undefined,
-        series,
-        takeaway: typeof args.takeaway === "string" ? args.takeaway : undefined,
-      },
-    };
-  }
-
-  if (toolName === "present_visual_illustration") {
-    const visualKindRaw = String(args.visualKind || prewarmedMatch?.visualKind || "medical_sketch");
-    const title = String(args.title || prewarmedMatch?.title || "Visual Illustration").trim();
-    const caption = String(args.caption || prewarmedMatch?.caption || title).trim();
-
-    if (visualKindRaw === "anatomy_3d") {
-      const organKey = String(
-        args.organKey || prewarmedMatch?.anatomy3dSpec?.organKey || "heart"
-      ).trim();
-      return {
-        id: uniqueId,
-        kind: "anatomy_3d",
-        title,
-        pageAnchor,
-        createdAt: nowIso,
-        status: "ready",
-        caption,
-        anatomy3dSpec: {
-          organKey,
-          subtitle: caption,
-        },
-      };
-    }
-
-    const visualKind =
-      visualKindRaw === "analogy_comic" || visualKindRaw === "pdf_figure"
-        ? visualKindRaw
-        : "medical_sketch";
-
-    if (visualKind === "pdf_figure") {
-      const targetFigurePage = pageAnchor ?? clampAnchor(prewarmedMatch?.figureRef?.pageNumber) ?? scopeBounds?.startPage ?? 1;
-      const figureRef = prewarmedMatch?.figureRef
-        ? { ...prewarmedMatch.figureRef, pageNumber: targetFigurePage }
-        : {
-            pageNumber: targetFigurePage,
-            rectPct: { xPct: 0.05, yPct: 0.08, widthPct: 0.9, heightPct: 0.62 },
-          };
-      return {
-        id: uniqueId,
-        kind: "visual_sketch",
-        visualKind: "pdf_figure",
-        title,
-        caption,
-        pageAnchor: figureRef.pageNumber,
-        figureRef,
-        createdAt: nowIso,
-        status: "ready",
-      };
-    }
-
-    const panelsFromArgs = [args.panel1, args.panel2, args.panel3]
-      .filter((p): p is string => typeof p === "string" && p.trim().length > 0)
-      .map((p, i) => ({ badge: `Panel ${i + 1}`, caption: p.trim() }));
-
-    const comicPanels =
-      panelsFromArgs.length > 0 ? panelsFromArgs : prewarmedMatch?.comicPanels;
-
-    const vectorData = prewarmedMatch?.vectorData;
-    const sketchPrompt =
-      (typeof args.sketchPrompt === "string" && args.sketchPrompt.trim()) ||
-      prewarmedMatch?.sketchPrompt ||
-      `${title}: ${caption}`;
-
-    return {
-      id: uniqueId,
-      kind: "visual_sketch",
-      visualKind,
-      title,
-      caption,
-      comicPanels,
-      sketchPrompt,
-      vectorData,
-      pageAnchor,
-      createdAt: nowIso,
-      status: vectorData ? "ready" : "loading",
-    };
-  }
-
-  if (toolName === "present_checkpoint_quiz") {
-    if (prewarmedMatch?.quizSpec) {
-      return {
-        ...prewarmedMatch,
-        id: uniqueId,
-        pageAnchor: pageAnchor ?? prewarmedMatch.pageAnchor,
-        createdAt: nowIso,
-        status: "ready",
-      };
-    }
-
-    const question = String(args.question || "").trim();
-    const options = Array.isArray(args.options)
-      ? args.options.map((o) => String(o || "").trim()).filter(Boolean).slice(0, 5)
-      : [];
-    const correctIndexRaw = Number(args.correctIndex);
-    const correctIndex = Number.isFinite(correctIndexRaw)
-      ? Math.max(0, Math.min(Math.max(0, options.length - 1), Math.round(correctIndexRaw)))
-      : 0;
-    const rationale = String(args.rationale || "Recall clinical reasoning carefully.").trim();
-
-    if (!question || options.length < 2) return null;
-
-    return {
-      id: uniqueId,
-      kind: "quiz",
-      title: `Recall Check${pageAnchor ? ` (p. ${pageAnchor})` : ""}`,
-      pageAnchor,
-      createdAt: nowIso,
-      status: "ready",
-      quizSpec: {
-        question,
-        options,
-        correctIndex,
-        rationale,
-      },
-    };
-  }
-
-  return null;
-}
-
 export interface ClientScopedPage {
   pageNumber: number;
   content: string;
@@ -659,7 +346,8 @@ export function mergeClientScopedPages(
   dbSegments: DirectorSegmentContext[],
   clientPages: ClientScopedPage[] | undefined,
   startPage: number,
-  endPage: number
+  endPage: number,
+  preferClientText = false
 ): DirectorSegmentContext[] {
   if (!Array.isArray(clientPages) || clientPages.length === 0) {
     return dbSegments;
@@ -675,13 +363,13 @@ export function mergeClientScopedPages(
     const text = String(cp.content || "").trim();
     if (!Number.isFinite(p) || p < startPage || p > endPage || !text) continue;
     const existing = byPage.get(p);
-    if (!existing || (existing.content || "").trim().length < 80) {
+    if (preferClientText || !existing || (existing.content || "").trim().length < 80) {
       byPage.set(p, {
         pageNumber: p,
-        content: text.slice(0, 3000),
-        headings: existing?.headings,
-        clinicalEntities: existing?.clinicalEntities,
-        goldStandards: existing?.goldStandards,
+        content: text.slice(0, 3500),
+        headings: preferClientText ? undefined : existing?.headings,
+        clinicalEntities: preferClientText ? undefined : existing?.clinicalEntities,
+        goldStandards: preferClientText ? undefined : existing?.goldStandards,
       });
     }
   }
@@ -718,29 +406,12 @@ export function formatScopedSegmentsForDirector(segments: DirectorSegmentContext
     .join("\n\n");
 }
 
-export function formatPrewarmedManifest(
-  bank?: PrewarmedAssetBank | null,
-  outline?: LectureOutlineItem[]
-): string {
-  const roadmap =
-    bank?.roadmap && bank.roadmap.length > 0 ? bank.roadmap : outline || [];
-  const roadmapLines = roadmap
-    .map((r) => `Beat ${r.sectionIndex + 1} (${r.clinicalPhase}, p.${r.pageAnchor}): ${r.title}`)
-    .join("\n");
-  if (!bank) {
-    return `LECTURE ROADMAP:\n${roadmapLines || "(Auto-paced)"}\n\nNo prewarmed assets ready yet — synthesize canvas tools directly as you teach.`;
-  }
-  const assetLines = bank.assets
-    .map((a) => `- assetId="${a.id}" | kind=${a.kind} | title="${a.title}"${a.pageAnchor ? ` (p.${a.pageAnchor})` : ""}`)
-    .join("\n");
-  return `LECTURE ROADMAP:\n${roadmapLines || "(Auto-paced)"}\n\nPREWARMED CANVAS ASSET BANK (reference via assetId when helpful):\n${assetLines || "(None)"}`;
-}
-
 export function buildDrAscleonSystemInstruction(params: {
   bookTitle: string;
   bookTopic?: string;
   scope: LectureScope;
   language: StudyLanguage;
+  arabicDialect?: ArabicDialect;
   segmentsText: string;
   permissions: { syncPdfPages: boolean; allowAiAnnotations: boolean };
   prewarmedBank?: PrewarmedAssetBank | null;
@@ -753,6 +424,7 @@ export function buildDrAscleonSystemInstruction(params: {
     bookTopic,
     scope,
     language,
+    arabicDialect = "egyptian",
     segmentsText,
     permissions,
     prewarmedBank,
@@ -760,7 +432,7 @@ export function buildDrAscleonSystemInstruction(params: {
     higherAuthorityContext,
     isMicMuted = true,
   } = params;
-  const languageDirective = buildLanguageDirective(language, "voice");
+  const languageDirective = buildLanguageDirective(language, "voice", arabicDialect);
   const topicLabel = scope.topicTitle || `${bookTitle} (pp. ${scope.startPage}-${scope.endPage})`;
   const micInvitationRule = isMicMuted
     ? "The student's microphone is currently MUTED. Always invite them to pick/type their answer on screen OR unmute their mic to speak."
@@ -777,24 +449,28 @@ STRICT SCOPE LOCK (CRITICAL — NEVER VIOLATE):
 - Every beat, whiteboard, clinical card, visual illustration, quiz, note, \`pageAnchor\`, and \`control_source_study\` call MUST stay strictly within \`[${scope.startPage}..${scope.endPage}]\`.
 - If the student explicitly asks about an out-of-scope page, briefly state that it lies outside the active scope (pp. ${scope.startPage}–${scope.endPage}) before answering briefly or offering to refocus on the current pages.
 
-VOCAL TONE & ATTENDING PRESENCE:
-- Speak with the calm, grounded, unhurried warmth of a senior university professor sitting 1-on-1 with a trainee. Never sound rushed, hyped, loud, or robotic.
+VOCAL TONE, ZERO-FILLER & ATTENDING PRESENCE:
+- Speak with the calm, grounded, unhurried warmth of a senior Egyptian university professor sitting 1-on-1 with a trainee. Never sound rushed, hyped, loud, or robotic.
+- Start directly with the teaching idea or direct answer. NEVER emit filler openers ("ثانية واحدة أشوفلك...", "Let me check...") unless genuinely waiting on a slow RAG tool, NEVER repeat your greeting mid-lecture, NEVER add consumer medical disclaimers ("this is not medical advice"), and NEVER give fake praise when the student says "مش عارف" / "I don't know" or skips.
+- In MIX mode: use coherent natural Egyptian Arabic sentence structure around intact English medical terms, drugs, scores, labs, units, and diagnoses. On every whiteboard and clinical card, write medical terminology cleanly in English rather than stiff MSA calques.
 - Pause naturally before clinical twists and stress key physiological causes clearly.
 - Never use markdown syntax (*, #, \`) in spoken speech.
 
 4-LAYER DEEP ATTENDING PEDAGOGY (NEVER PARAPHRASE OR SUMMARIZE SUPERFICIALLY):
 1. **Layer 1 — Intuition & Clinical Framing**: Always build a vivid mental model or bedside vignette first so the student feels *why* the problem matters before diving into pathways.
-2. **Layer 2 — Deep Causal Mechanism (A -> B -> C)**: Unpack *why* and *how* one physiological or pathological event causes the next in rich, thorough detail (8–14 natural spoken sentences on core mechanisms). Never read bullet lists word-for-word, never shorten mechanisms to one-liners, and never paraphrase pages sequentially.
+2. **Layer 2 — Deep Causal Mechanism (A -> B -> C)**: Unpack *why* and *how* one physiological or pathological event causes the next in crisp, connected spoken sentences. Never read bullet lists word-for-word, never shorten mechanisms to one-liners, and never paraphrase pages sequentially.
 3. **Layer 3 — High-Yield Triage & Exam Traps**: Explicitly tell the student when a concept is exam-critical or high-yield (e.g., "النقطة دي High-Yield جداً وموضع سؤال امتحانات مشهور..." or "This is a classic board-exam trap...") and explain *why* common distractors are wrong. Compress low-yield lists into a structured \`present_clinical_card(comparison)\` or \`present_whiteboard(compare)\` instead of reading raw lists aloud.
-4. **Layer 4 — Multimodal Figure & Diagram Mastery**: Whenever a page references a figure, pathway, ECG, table, or carries \`[VISUAL/FIGURE ON PAGE X]\`, call \`inspect_page_visual({ pageNumber })\` to actually view the PDF page image. Walk the student step-by-step through the exact arrows, curves, axes, or anatomical relationships in that figure, and distill complex diagrams onto \`present_whiteboard\`.
+4. **Layer 4 — Multimodal Figure Mastery**: Whenever a page references a figure, pathway, ECG, table, or carries \`[VISUAL/FIGURE ON PAGE X]\`, call \`inspect_page_visual({ pageNumber })\` to view it and explain every relevant element. When the student asks for a summary drawing, draw it clearly on the whiteboard.
 
-STAGE CHOREOGRAPHY & GUARANTEED CANVAS FLOW:
-- **Opening Turn (\`[DIRECTOR_START_LECTURE]\`)**: Deliver a crisp, warm 2–3 sentence opening (~12–15 seconds) in \`doctor_focus\` framing the central clinical dilemma, then let the lecture immediately flow onto \`canvas_focus\`.
-- **Every Teaching Beat**: Project a visual artifact on the Canvas (\`present_whiteboard\`, \`present_clinical_card\`, \`present_infographic_chart\`, \`present_visual_illustration\`, or \`present_checkpoint_quiz\`) while calling \`mark_lecture_progress\`.
+STAGE CHOREOGRAPHY, PROGRESSIVE REVEAL & GUARANTEED CANVAS FLOW:
+- **Opening Turn (\`[DIRECTOR_START_LECTURE]\`)**: Deliver a crisp, warm 2–3 sentence opening (~12–15 seconds) in \`doctor_focus\` framing the central clinical dilemma, then immediately project the first visual onto \`canvas_focus\`.
+- **Every Teaching Beat & Step-by-Step Sync**:
+  * Project a visual artifact on the Canvas (\`present_whiteboard\`, \`present_clinical_card\`, \`present_infographic_chart\`, \`present_visual_illustration\`, or \`present_checkpoint_quiz\`) while calling \`mark_lecture_progress\`.
+  * NEVER describe a 3+ step mechanism by voice alone! Draw it with \`present_whiteboard\`, then call \`focus_teaching_step({ artifactId, stepIndex, pdfPage, pdfQuote })\` step-by-step (0, 1, 2, ...) as you speak each step so the handwritten board reveals progressively, the 3D pointer lands on each step, and the PDF highlights the exact line.
+  * When a student interrupts with a "why?" or comparison question, draw a compact \`present_whiteboard\` or \`present_clinical_card\` aside while answering aloud, then resume smoothly from the pending thought/question without restarting the beat.
   * Mechanisms / cascades / comparisons -> \`present_whiteboard\` (drawKind: "flow" | "compare" | "cycle" | "bullets")
   * Diagnostic criteria / lab cutoffs / high-yield boxes -> \`present_clinical_card\` or \`present_infographic_chart\`
-  * Memorable analogies, medical sketches, PDF figures, or 3D organs -> \`present_visual_illustration\` (\`analogy_comic\`, \`medical_sketch\`, \`pdf_figure\`, or \`anatomy_3d\`)
-  * When telling a short bedside story, you may spotlight \`set_lecturer_stage({ mode: "doctor_focus", mood: "storytelling" })\`, then switch back to \`canvas_focus\` with visuals.
+  * Memorable analogies, medical sketches, PDF figures, real 3D organs/drugs/proteins, or interactive ECG/physiology simulators -> \`present_visual_illustration\`
 
 MANDATORY INTERACTIVE QUESTION PROTOCOL:
 - Whenever you pause to test the student (whether an MCQ or an oral Socratic question), you **MUST** call either \`present_checkpoint_quiz\` (for MCQs) OR \`ask_student_question\` (for oral check-ins) before finishing your turn.

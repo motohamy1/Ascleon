@@ -120,7 +120,7 @@ function tokenizeMath(raw: string): Token[] {
  */
 export function compileMathExpr(expr: string): CompiledMathFn {
   const normalized = expr.replace(/\*\*/g, "^").trim();
-  if (!normalized || normalized.length > 240) {
+  if (!normalized || normalized.length > 420) {
     throw new Error("Math expression is empty or too long.");
   }
 
@@ -413,9 +413,40 @@ export const CANONICAL_SIM_PRESETS: Record<string, SimPresetScene> = {
     ],
     readoutLabel: "All-or-nothing spike triggered once Vm crosses -55 mV",
   },
+  ecg_lead_ii: {
+    tier: "interactive-sim",
+    presetId: "ecg_lead_ii",
+    title: "Parametric 12-Lead II ECG Waveform Simulator",
+    xLabel: "Time (seconds, 25 mm/s rhythm sweep)",
+    yLabel: "Amplitude (mV)",
+    xRange: [0, 0.85],
+    yRange: [-0.6, 1.4],
+    curves: [
+      {
+        fx: "pAmp * exp(-((x - 0.18)^2) / 0.0008) - qAmp * exp(-((x - 0.34)^2) / 0.00018) + rAmp * exp(-((x - 0.37)^2) / 0.00022) - sAmp * exp(-((x - 0.40)^2) / 0.00025) + stShift * sigmoid(45 * (x - 0.41)) * sigmoid(35 * (0.56 - x)) + tAmp * exp(-((x - 0.60)^2) / 0.0022)",
+        label: "Active Patient Lead II",
+        color: "#DC2626",
+      },
+      {
+        fx: "0.14 * exp(-((x - 0.18)^2) / 0.0008) - 0.10 * exp(-((x - 0.34)^2) / 0.00018) + 1.00 * exp(-((x - 0.37)^2) / 0.00022) - 0.22 * exp(-((x - 0.40)^2) / 0.00025) + 0.30 * exp(-((x - 0.60)^2) / 0.0022)",
+        label: "Normal Sinus Rhythm",
+        color: "#94A3B8",
+      },
+    ],
+    params: [
+      { name: "stShift", label: "ST Elevation / Depression", min: -0.4, max: 0.6, step: 0.05, value: 0.0, unit: "mV" },
+      { name: "rAmp", label: "QRS (R-Wave) Voltage", min: 0.35, max: 1.35, step: 0.05, value: 1.0, unit: "mV" },
+      { name: "tAmp", label: "T-Wave Amplitude", min: -0.45, max: 0.75, step: 0.05, value: 0.3, unit: "mV" },
+      { name: "pAmp", label: "P-Wave (0 = AFib)", min: 0.0, max: 0.35, step: 0.02, value: 0.14, unit: "mV" },
+      { name: "qAmp", label: "Q-Wave Depth", min: 0.0, max: 0.4, step: 0.02, value: 0.1, unit: "mV" },
+      { name: "sAmp", label: "S-Wave Depth", min: 0.05, max: 0.45, step: 0.02, value: 0.22, unit: "mV" },
+    ],
+    readoutLabel: "Adjust ST shift (STEMI/ischemia), P-wave (AFib), or T-wave (hyperkalemia)",
+  },
 };
 
 const SIM_KEYWORDS: Array<{ presetId: keyof typeof CANONICAL_SIM_PRESETS; re: RegExp }> = [
+  { presetId: "ecg_lead_ii", re: /\b(ecg|ekg|stemi|nstemi|qrs|st.?elevation|st.?depression|arrhythmia|afib|atrial fibrillation|hyperkalemia|hyperacute t|t.?wave inversion|p.?qrs.?t|sinus rhythm)\b|تخطيط القلب|رسم القلب/i },
   { presetId: "frank_starling", re: /\b(frank.?starling|stroke volume|cardiac output curve|preload curve|contractility curve|inotropy curve)\b/i },
   { presetId: "michaelis_menten", re: /\b(michaelis|menten|vmax|km|enzyme kinetics|saturation curve)\b/i },
   { presetId: "dose_response", re: /\b(dose.?response|ec50|emax|potency curve|efficacy curve)\b/i },

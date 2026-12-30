@@ -7,7 +7,8 @@ import MorphArtifact from "@/database/models/morph-artifact.model";
 import { MorphArtifactData } from "@/types/morph";
 import { auth } from "@clerk/nextjs/server";
 import { GoogleGenAI } from "@google/genai";
-import { buildLanguageDirective, StudyLanguage } from "@/lib/language";
+import { StudyLanguage } from "@/lib/language";
+import { buildLanguageDirective } from "@/lib/ai/language-directive.server";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
 import { sanitizePlainText, sanitizeRichText } from "@/lib/security/sanitize";
 import {
@@ -816,7 +817,7 @@ ${buildLanguageDirective(language as StudyLanguage, "json")}`;
             selectionHash,
             contextSummary: {
               precedingBridge: `Grounded in Page ${pageNumber} of ${bookTitle}.`,
-              subsequentBridge: parsed.journey?.summary || `Synthesized via ${usedModel}.`,
+              subsequentBridge: parsed.journey?.summary || "Synthesized from your active study passage.",
             },
             blocks: newBlocks,
             journey: normalizeJourney(parsed.journey, focalConcept),

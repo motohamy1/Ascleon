@@ -44,3 +44,6 @@ packages/showcase-video/
 scripts/
 video/
 .impeccable
+.bla-client-stage/
+.bla-client-backup/
+.bla-hardened/

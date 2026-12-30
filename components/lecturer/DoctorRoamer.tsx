@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { configureStudioRenderer, createStudioEnvironment } from "@/lib/board/scene3d/studio-lighting";
@@ -16,24 +16,59 @@ import {
   type RoamPose,
   type RoamSegment,
 } from "@/lib/lecturer/doctor-roamer";
+import { computeProfessorMouthDrive, type ProfessorPerformanceState } from "@/lib/lecturer/professor/performance";
+import {
+  POINTER_STICK_CALIBRATION,
+  PROFESSOR_RIG_LEGACY_URL,
+  PROFESSOR_RIG_V2_URL,
+  clampJointEuler,
+} from "@/lib/lecturer/professor/rig";
+import {
+  POINTER_ACCURACY_MARGIN_PX,
+  solveConstrainedPointerReach,
+  type ReachStance,
+} from "@/lib/lecturer/professor/reach";
+import { resolveTeachTargetInHost } from "@/lib/lecturer/professor/targets";
 import type { LiveVoiceStatus } from "@/hooks/useLiveVoice";
 import type { DoctorGestureKind, DoctorMood, LecturerStageMode } from "@/types/lecturer";
 
-const MODEL_URL = "/models/dr-ascleon.glb";
 const MODEL_HEIGHT = 0.98;
 const MODEL_FEET_OFFSET = 0.49;
 const NODE_SELECTOR = ".react-flow__node";
 const PERCH_U = 0.84;
+const TELEMETRY_INTERVAL_MS = 160;
+
+export interface DoctorPointerTelemetry {
+  mode: "physical_pointer" | "anchored_fallback" | "legacy";
+  stance: ReachStance | "roam";
+  targetId: string | null;
+  stickTip: { x: number; y: number };
+  targetPoint: { x: number; y: number } | null;
+  accuracyErrorPx: number;
+  avatarHeightPx: number;
+  rigUrl: string;
+  reason?: string;
+  webglLost: boolean;
+}
 
 interface DoctorRoamerProps {
   mode: LecturerStageMode;
   mood: DoctorMood;
   status: LiveVoiceStatus;
   isPaused: boolean;
+  isMuted?: boolean;
   targetNodeId: string | null;
   gesture?: DoctorGestureKind;
   pointerFraction?: number;
   hasThoughtBubble?: boolean;
+  professorMode?: boolean;
+  useRigV2?: boolean;
+  activeMarkId?: string | null;
+  precisionGesturesAllowed?: boolean;
+  performanceState?: ProfessorPerformanceState | null;
+  safeAreaInsets?: { top?: number; right?: number; bottom?: number; left?: number };
+  onPointerTelemetry?: (telemetry: DoctorPointerTelemetry) => void;
+  onFallbackTargetHighlight?: (markId: string | null) => void;
   getAudioLevels: () => {
     inputRms: number;
     outputRms: number;
@@ -57,6 +92,10 @@ interface RigBones {
   leftForeArm?: THREE.Object3D;
   leftHand?: THREE.Object3D;
   pointerSocket?: THREE.Object3D;
+  bookGripSocket?: THREE.Object3D;
+  eyeGazeAnchor?: THREE.Object3D;
+  bookHinge?: THREE.Object3D;
+  bookPageFlip?: THREE.Object3D;
 }
 
 interface MorphBinding {
@@ -71,23 +110,18 @@ function normalizeBoneName(raw: string): string {
 
 function createTeacherPointerStick(): {
   group: THREE.Group;
+  tipMarker: THREE.Object3D;
   geometries: THREE.BufferGeometry[];
   materials: THREE.Material[];
 } {
   const group = new THREE.Group();
   group.name = "ascleon-teacher-stick";
 
-  const shaftGeo = new THREE.CylinderGeometry(0.011, 0.018, 0.72, 12);
-  shaftGeo.translate(0, 0.36, 0);
-  const shaftMat = new THREE.MeshStandardMaterial({
-    color: 0x6b4423,
-    roughness: 0.42,
-    metalness: 0.1,
-  });
-  const shaft = new THREE.Mesh(shaftGeo, shaftMat);
+  const { gripLength, shaftLength, tipOffsetY, radiusGrip, radiusShaft, tipRadius, tipHeight } =
+    POINTER_STICK_CALIBRATION;
 
-  const gripGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.14, 12);
-  gripGeo.translate(0, 0.07, 0);
+  const gripGeo = new THREE.CylinderGeometry(radiusGrip, radiusGrip, gripLength, 12);
+  gripGeo.translate(0, gripLength * 0.5, 0);
   const gripMat = new THREE.MeshStandardMaterial({
     color: 0x1e293b,
     roughness: 0.7,
@@ -95,21 +129,35 @@ function createTeacherPointerStick(): {
   });
   const grip = new THREE.Mesh(gripGeo, gripMat);
 
-  const tipGeo = new THREE.ConeGeometry(0.018, 0.068, 12);
-  tipGeo.translate(0, 0.75, 0);
+  const shaftGeo = new THREE.CylinderGeometry(radiusShaft, radiusGrip * 0.9, shaftLength, 12);
+  shaftGeo.translate(0, gripLength + shaftLength * 0.5 - 0.01, 0);
+  const shaftMat = new THREE.MeshStandardMaterial({
+    color: 0x6b4423,
+    roughness: 0.42,
+    metalness: 0.1,
+  });
+  const shaft = new THREE.Mesh(shaftGeo, shaftMat);
+
+  const tipGeo = new THREE.ConeGeometry(tipRadius, tipHeight, 12);
+  tipGeo.translate(0, tipOffsetY - tipHeight * 0.5, 0);
   const tipMat = new THREE.MeshStandardMaterial({
     color: 0xf97316,
     emissive: 0xf97316,
-    emissiveIntensity: 0.42,
+    emissiveIntensity: 0.45,
     roughness: 0.25,
     metalness: 0.65,
   });
   const tip = new THREE.Mesh(tipGeo, tipMat);
 
-  group.add(shaft, grip, tip);
+  const tipMarker = new THREE.Object3D();
+  tipMarker.name = "ascleon-stick-tip-marker";
+  tipMarker.position.set(0, tipOffsetY, 0);
+
+  group.add(grip, shaft, tip, tipMarker);
   group.visible = true;
   return {
     group,
+    tipMarker,
     geometries: [shaftGeo, gripGeo, tipGeo],
     materials: [shaftMat, gripMat, tipMat],
   };
@@ -131,6 +179,8 @@ interface RoamState {
   grabDX: number;
   grabDY: number;
   landedAt: number;
+  manualHold: boolean;
+  lastActiveMarkId: string | null;
 }
 
 function createShadowTexture(): THREE.CanvasTexture {
@@ -153,23 +203,43 @@ export function DoctorRoamer({
   mood,
   status,
   isPaused,
+  isMuted = false,
   targetNodeId,
   gesture = "podium_talk",
   pointerFraction = 0,
   hasThoughtBubble = false,
+  professorMode = false,
+  useRigV2 = false,
+  activeMarkId = null,
+  precisionGesturesAllowed = false,
+  performanceState = null,
+  safeAreaInsets,
+  onPointerTelemetry,
+  onFallbackTargetHighlight,
   getAudioLevels,
 }: DoctorRoamerProps) {
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const hitRef = useRef<HTMLDivElement | null>(null);
+  const [webglFallback, setWebglFallback] = useState(false);
+
   const liveRef = useRef({
     mode,
     mood,
     status,
     isPaused,
+    isMuted,
     targetNodeId,
     gesture,
     pointerFraction,
     hasThoughtBubble,
+    professorMode,
+    useRigV2,
+    activeMarkId,
+    precisionGesturesAllowed,
+    performanceState,
+    safeAreaInsets,
+    onPointerTelemetry,
+    onFallbackTargetHighlight,
     getAudioLevels,
   });
 
@@ -179,10 +249,19 @@ export function DoctorRoamer({
       mood,
       status,
       isPaused,
+      isMuted,
       targetNodeId,
       gesture,
       pointerFraction,
       hasThoughtBubble,
+      professorMode,
+      useRigV2,
+      activeMarkId,
+      precisionGesturesAllowed,
+      performanceState,
+      safeAreaInsets,
+      onPointerTelemetry,
+      onFallbackTargetHighlight,
       getAudioLevels,
     };
   }, [
@@ -190,12 +269,23 @@ export function DoctorRoamer({
     mood,
     status,
     isPaused,
+    isMuted,
     targetNodeId,
     gesture,
     pointerFraction,
     hasThoughtBubble,
+    professorMode,
+    useRigV2,
+    activeMarkId,
+    precisionGesturesAllowed,
+    performanceState,
+    safeAreaInsets,
+    onPointerTelemetry,
+    onFallbackTargetHighlight,
     getAudioLevels,
   ]);
+
+  const modelUrl = useRigV2 ? PROFESSOR_RIG_V2_URL : PROFESSOR_RIG_LEGACY_URL;
 
   useEffect(() => {
     const overlay = overlayRef.current;
@@ -212,12 +302,25 @@ export function DoctorRoamer({
         powerPreference: "high-performance",
       });
     } catch {
-      return;
+      const rafFallback = window.requestAnimationFrame(() => setWebglFallback(true));
+      return () => window.cancelAnimationFrame(rafFallback);
     }
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setWebglFallback(true);
+    };
+    const onContextRestored = () => {
+      setWebglFallback(false);
+    };
+    renderer.domElement.addEventListener("webglcontextlost", onContextLost);
+    renderer.domElement.addEventListener("webglcontextrestored", onContextRestored);
+
     configureStudioRenderer(renderer);
     renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.domElement.style.cssText = "position:absolute;inset:0;width:100%;height:100%;display:block;";
+    renderer.domElement.style.cssText =
+      "position:absolute;inset:0;width:100%;height:100%;display:block;";
     overlay.appendChild(renderer.domElement);
 
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -239,7 +342,11 @@ export function DoctorRoamer({
     scene.add(pivot);
 
     const shadowTex = createShadowTexture();
-    const shadowMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false });
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      depthWrite: false,
+    });
     const shadowGeo = new THREE.PlaneGeometry(1, 1);
     const shadow = new THREE.Mesh(shadowGeo, shadowMat);
     scene.add(shadow);
@@ -256,8 +363,33 @@ export function DoctorRoamer({
     const mouthMorphs: MorphBinding[] = [];
     const smileMorphs: MorphBinding[] = [];
     const funnelMorphs: MorphBinding[] = [];
+    const blinkMorphs: MorphBinding[] = [];
     let hasRigBones = false;
     let smoothMouthOpen = 0;
+    let lastTelemetryMs = 0;
+    let lastFallbackHighlight: string | null = null;
+    let lastPageFlipToken = -1;
+    let pageFlipAnimUntil = 0;
+    let lastGazeKey = "";
+    let blinkCount = 0;
+    let blinkStartMs = -1;
+    let nextBlinkAtMs = performance.now() + 3400;
+    let lastFrameMs = performance.now();
+    const tmpTipWorld = new THREE.Vector3();
+    const tmpJointWorld = new THREE.Vector3();
+    const tmpWorldQuat = new THREE.Quaternion();
+    const tmpLocalAxis = new THREE.Vector3();
+    const wrapAngleRad = (a: number) => {
+      let x = a;
+      while (x > Math.PI) x -= Math.PI * 2;
+      while (x < -Math.PI) x += Math.PI * 2;
+      return x;
+    };
+    const ccdOffsets: Record<"leftArm" | "leftForeArm" | "leftHand", { x: number; y: number; z: number }> = {
+      leftArm: { x: 0, y: 0, z: 0 },
+      leftForeArm: { x: 0, y: 0, z: 0 },
+      leftHand: { x: 0, y: 0, z: 0 },
+    };
 
     const pointerStick = createTeacherPointerStick();
     pointerStick.geometries.forEach((g) => modelGeometries.add(g));
@@ -268,7 +400,7 @@ export function DoctorRoamer({
     pivot.add(stickFallbackMount);
 
     new GLTFLoader().load(
-      MODEL_URL,
+      modelUrl,
       (gltf) => {
         const loaded = gltf.scene;
         const geoms = new Set<THREE.BufferGeometry>();
@@ -279,17 +411,31 @@ export function DoctorRoamer({
           if ((obj as THREE.Bone).isBone || (bName && obj.type === "Object3D")) {
             if (bName === "head" && !rigBones.head) rigBones.head = obj;
             else if (bName === "neck" && !rigBones.neck) rigBones.neck = obj;
-            else if ((bName === "spine" || bName === "spine1" || bName === "spine2") && !rigBones.spine)
+            else if (
+              (bName === "spine" || bName === "spine1" || bName === "spine2") &&
+              !rigBones.spine
+            )
               rigBones.spine = obj;
             else if (bName === "leftshoulder" && !rigBones.leftShoulder) rigBones.leftShoulder = obj;
-            else if (bName === "rightshoulder" && !rigBones.rightShoulder) rigBones.rightShoulder = obj;
+            else if (bName === "rightshoulder" && !rigBones.rightShoulder)
+              rigBones.rightShoulder = obj;
             else if (bName === "rightarm" && !rigBones.rightArm) rigBones.rightArm = obj;
-            else if (bName === "rightforearm" && !rigBones.rightForeArm) rigBones.rightForeArm = obj;
+            else if (bName === "rightforearm" && !rigBones.rightForeArm)
+              rigBones.rightForeArm = obj;
             else if (bName === "righthand" && !rigBones.rightHand) rigBones.rightHand = obj;
             else if (bName === "leftarm" && !rigBones.leftArm) rigBones.leftArm = obj;
             else if (bName === "leftforearm" && !rigBones.leftForeArm) rigBones.leftForeArm = obj;
             else if (bName === "lefthand" && !rigBones.leftHand) rigBones.leftHand = obj;
-            else if (bName === "pointersocket" && !rigBones.pointerSocket) rigBones.pointerSocket = obj;
+            else if (bName === "pointersocket" && !rigBones.pointerSocket)
+              rigBones.pointerSocket = obj;
+            else if (bName === "bookgripsocket" && !rigBones.bookGripSocket)
+              rigBones.bookGripSocket = obj;
+            else if (bName === "eyegazeanchor" && !rigBones.eyeGazeAnchor)
+              rigBones.eyeGazeAnchor = obj;
+            else if (bName === "bookhinge" && !rigBones.bookHinge)
+              rigBones.bookHinge = obj;
+            else if (bName === "bookpageflip" && !rigBones.bookPageFlip)
+              rigBones.bookPageFlip = obj;
           }
 
           const mesh = obj as THREE.Mesh;
@@ -317,6 +463,12 @@ export function DoctorRoamer({
                 smileMorphs.push({ mesh, index, name: rawName });
               } else if (lower.includes("mouthfunnel") || lower === "viseme_ou") {
                 funnelMorphs.push({ mesh, index, name: rawName });
+              } else if (
+                lower === "eyeblinkleft" ||
+                lower === "eyeblinkright" ||
+                lower === "eyeblink"
+              ) {
+                blinkMorphs.push({ mesh, index, name: rawName });
               }
             }
           }
@@ -347,7 +499,6 @@ export function DoctorRoamer({
 
         const stickHand = rigBones.pointerSocket || rigBones.leftHand || rigBones.rightHand;
         if (stickHand) {
-          // Mount stick cleanly in the PointerSocket / free hand oriented outward & upward away from the face
           stickHand.add(pointerStick.group);
           if (rigBones.pointerSocket) {
             pointerStick.group.position.set(0, 0, 0);
@@ -366,11 +517,15 @@ export function DoctorRoamer({
       undefined,
       (err) => {
         console.error("[DoctorRoamer] Failed to load Dr. Ascleon model:", err);
+        if (!disposed) setWebglFallback(true);
       }
     );
 
     const hostRect = () => host.getBoundingClientRect();
-    const frameRects = new Map<string, { left: number; top: number; width: number; height: number } | null>();
+    const frameRects = new Map<
+      string,
+      { left: number; top: number; width: number; height: number } | null
+    >();
 
     const rectOf = (selector: string) => {
       if (frameRects.has(selector)) return frameRects.get(selector) ?? null;
@@ -414,11 +569,20 @@ export function DoctorRoamer({
       grabDX: 0,
       grabDY: 0,
       landedAt: -10,
+      manualHold: false,
+      lastActiveMarkId: null,
     };
 
     const sizeForMode = () =>
       liveRef.current.mode === "doctor_focus"
-        ? Math.max(200, Math.min(height * 0.62, width * (liveRef.current.hasThoughtBubble ? 0.52 : 0.85), 480))
+        ? Math.max(
+            200,
+            Math.min(
+              height * 0.62,
+              width * (liveRef.current.hasThoughtBubble ? 0.52 : 0.85),
+              480
+            )
+          )
         : width < 640
           ? 118
           : 150;
@@ -453,7 +617,11 @@ export function DoctorRoamer({
 
     const currentWantKey = () => {
       const live = liveRef.current;
-      return live.mode === "doctor_focus" ? "stage" : live.targetNodeId ? `node:${live.targetNodeId}` : "free";
+      return live.mode === "doctor_focus"
+        ? "stage"
+        : live.targetNodeId
+          ? `node:${live.targetNodeId}`
+          : "free";
     };
 
     const planTarget = (now: number) => {
@@ -481,10 +649,15 @@ export function DoctorRoamer({
     };
 
     const clampToView = (p: { x: number; y: number }) => {
-      const halfW = Math.min(s.size * 0.46, width * 0.48);
+      const insets = liveRef.current.safeAreaInsets;
+      const padLeft = Math.min(s.size * 0.46, width * 0.48) + (insets?.left ?? 0);
+      const padRight = liveRef.current.professorMode
+        ? Math.min(s.size * 0.62, width * 0.44) + (insets?.right ?? 0)
+        : Math.min(s.size * 0.46, width * 0.48);
+      const padBottom = liveRef.current.professorMode ? (insets?.bottom ?? 0) : 0;
       return {
-        x: Math.max(halfW, Math.min(width - halfW, p.x)),
-        y: Math.max(s.size * 0.95, Math.min(height + 6, p.y)),
+        x: Math.max(padLeft, Math.min(width - padRight, p.x)),
+        y: Math.max(s.size * 0.95, Math.min(height - padBottom + 6, p.y)),
       };
     };
 
@@ -514,7 +687,10 @@ export function DoctorRoamer({
       if (hit.hasPointerCapture(e.pointerId)) hit.releasePointerCapture(e.pointerId);
       const now = performance.now() / 1000;
       frameRects.clear();
-      const rects: { selector: string; rect: { left: number; top: number; width: number; height: number } }[] = [];
+      const rects: {
+        selector: string;
+        rect: { left: number; top: number; width: number; height: number };
+      }[] = [];
       host.querySelectorAll(NODE_SELECTOR).forEach((el) => {
         const id = el.getAttribute("data-id");
         if (!id) return;
@@ -524,7 +700,12 @@ export function DoctorRoamer({
       });
       const perch = nearestPerch({ x: s.x, y: s.y }, rects, 240);
       s.vx = 0;
-      if (liveRef.current.mode === "doctor_focus") {
+      if (liveRef.current.professorMode) {
+        s.restNodeSelector = null;
+        s.rest = pointAnchor(s.x, s.y);
+        s.manualHold = true;
+        s.lastActiveMarkId = liveRef.current.activeMarkId ?? null;
+      } else if (liveRef.current.mode === "doctor_focus") {
         const p = stagePoint();
         s.restNodeSelector = null;
         sendTo(pointAnchor(p.x, p.y), now);
@@ -562,18 +743,65 @@ export function DoctorRoamer({
     const startMs = performance.now();
     let rafId = 0;
     let prevFaceYaw = 0;
+    let lastWakeAtMs = performance.now();
+    let lastIdleDrawAtMs = 0;
+    let prevWakeSignature = "";
 
     const animate = (nowMs: number) => {
       rafId = window.requestAnimationFrame(animate);
       if (document.hidden || width < 16 || height < 16) return;
+      const liveNow = liveRef.current;
+      const wakeSig = `${liveNow.status}|${liveNow.isPaused}|${liveNow.activeMarkId || ""}|${liveNow.targetNodeId || ""}|${liveNow.gesture || ""}|${s.held ? 1 : 0}`;
+      if (
+        liveNow.status === "speaking" ||
+        liveNow.status === "connecting" ||
+        liveNow.status === "reconnecting" ||
+        s.held ||
+        s.queue.length > 0 ||
+        wakeSig !== prevWakeSignature
+      ) {
+        prevWakeSignature = wakeSig;
+        lastWakeAtMs = nowMs;
+      } else if (nowMs - lastWakeAtMs > 12_000) {
+        // Low-power idle breathing (~4 fps) after 12s silence/stillness (Knowunity sleepAfterMs pattern)
+        if (nowMs - lastIdleDrawAtMs < 250) return;
+        lastIdleDrawAtMs = nowMs;
+      }
       const now = nowMs / 1000;
+      const dtSec = Math.max(0.001, Math.min(0.1, (nowMs - lastFrameMs) / 1000));
+      lastFrameMs = nowMs;
       const timeSec = (nowMs - startMs) / 1000;
       frameRects.clear();
       const live = liveRef.current;
 
-      s.size += (sizeForMode() - s.size) * 0.12;
+      const isProf = Boolean(live.professorMode);
+      const perf = live.performanceState ?? null;
 
-      if (!s.held) {
+      let reach: ReturnType<typeof solveConstrainedPointerReach> | null = null;
+      let resolvedTarget: ReturnType<typeof resolveTeachTargetInHost> = null;
+
+      if (isProf) {
+        if ((live.activeMarkId ?? null) !== s.lastActiveMarkId) {
+          s.manualHold = false;
+          s.lastActiveMarkId = live.activeMarkId ?? null;
+        }
+        resolvedTarget = resolveTeachTargetInHost(host, live.activeMarkId || live.targetNodeId, {
+          pointerFraction: live.pointerFraction,
+        });
+        reach = solveConstrainedPointerReach({
+          hostWidth: Math.max(200, width - (live.safeAreaInsets?.right ?? 0)),
+          hostHeight: height - (live.safeAreaInsets?.bottom ?? 0),
+          targetPoint: resolvedTarget?.point ?? null,
+          targetRect: resolvedTarget?.rect ?? null,
+          precisionGesturesAllowed: Boolean(live.precisionGesturesAllowed),
+        });
+        const targetSize = reach.avatarHeightPx;
+        s.size += (targetSize - s.size) * (reduceMotion ? 1 : 0.16);
+      } else {
+        s.size += (sizeForMode() - s.size) * 0.12;
+      }
+
+      if (!s.held && !isProf) {
         planTarget(now);
         if (
           !reduceMotion &&
@@ -595,6 +823,27 @@ export function DoctorRoamer({
         const swing = Math.max(-0.5, Math.min(0.5, s.vx * 0.012));
         s.vx *= 0.85;
         pose = { x: s.x, y: s.y, roll: -swing, yaw: 0, squash: 1.05, lift: 80, moving: true };
+      } else if (isProf && reach) {
+        const nextX = s.manualHold
+          ? s.x
+          : s.x + (reach.anchorX - s.x) * (reduceMotion ? 1 : 0.14);
+        const nextY = s.manualHold
+          ? s.y
+          : s.y + (reach.anchorY - s.y) * (reduceMotion ? 1 : 0.14);
+        const faceYaw =
+          reach.stance === "right_edge" || reach.stance === "lower_right"
+            ? (perf?.headBiasY ?? -0.18)
+            : Math.abs(perf?.headBiasY ?? 0.18);
+        prevFaceYaw += (faceYaw - prevFaceYaw) * 0.1;
+        pose = {
+          x: nextX,
+          y: nextY,
+          roll: 0,
+          yaw: prevFaceYaw,
+          squash: 1,
+          lift: 0,
+          moving: false,
+        };
       } else if (s.queue.length > 0) {
         const seg = s.queue[0];
         if (now >= seg.startAt) {
@@ -610,26 +859,48 @@ export function DoctorRoamer({
         }
       }
 
-      const liveLevels =
-        live.status === "speaking" && !live.isPaused
-          ? live.getAudioLevels()
-          : { inputRms: 0, outputRms: 0, mouthOpen: 0, f1Low: 0, f2Mid: 0, sibilantHigh: 0 };
-      const f1Low = liveLevels.f1Low ?? liveLevels.mouthOpen ?? liveLevels.outputRms * 1.4;
-      const f2Mid = liveLevels.f2Mid ?? liveLevels.outputRms * 1.2;
-      const sibilantHigh = liveLevels.sibilantHigh ?? 0;
-      const targetMouth = Math.max(
-        0,
-        Math.min(1, (liveLevels.mouthOpen ?? f1Low) - sibilantHigh * 0.25)
-      );
-      smoothMouthOpen += (targetMouth - smoothMouthOpen) * 0.36;
+      const professorSpeakingNow = live.status === "speaking" && !live.isPaused;
+      const rawLevels = professorSpeakingNow
+        ? live.getAudioLevels()
+        : { inputRms: 0, outputRms: 0, mouthOpen: 0, f1Low: 0, f2Mid: 0, sibilantHigh: 0 };
+
+      let funnelAmount = 0;
+      let smileBias = 0.12;
+      if (isProf) {
+        const drive = computeProfessorMouthDrive({
+          prevOpen: smoothMouthOpen,
+          dtSec,
+          levels: rawLevels,
+          professorIsSpeaking: professorSpeakingNow,
+          studentIsSpeaking: live.status === "listening" && (rawLevels.inputRms ?? 0) > 0.03,
+          isPaused: live.isPaused,
+          isMuted: Boolean(live.isMuted),
+          isInterrupted: perf?.intent === "listen_student",
+        });
+        smoothMouthOpen = drive.mouthOpen;
+        funnelAmount = drive.funnelAmount;
+        smileBias = drive.smileBias;
+      } else {
+        const f1Low = rawLevels.f1Low ?? rawLevels.mouthOpen ?? rawLevels.outputRms * 1.4;
+        const f2Mid = rawLevels.f2Mid ?? rawLevels.outputRms * 1.2;
+        const sibilantHigh = rawLevels.sibilantHigh ?? 0;
+        const targetMouth = Math.max(
+          0,
+          Math.min(1, (rawLevels.mouthOpen ?? f1Low) - sibilantHigh * 0.25)
+        );
+        smoothMouthOpen += (targetMouth - smoothMouthOpen) * 0.36;
+        const roundness = Math.max(0, Math.min(1, f1Low - f2Mid * 0.45));
+        funnelAmount = smoothMouthOpen * 0.42 * roundness;
+        const baseSmile =
+          live.gesture === "celebrate" || live.gesture === "podium_talk" ? 0.26 : 0.12;
+        smileBias = Math.max(0, Math.min(0.45, baseSmile + f2Mid * 0.22));
+      }
 
       if (!pose) {
         const base =
           s.rest.kind === "point" && s.wantKey === "stage" ? { ...stagePoint() } : resolve(s.rest);
         const bx = base ? base.x : s.x;
         const by = base ? base.y : s.y;
-        // Firmly planted stance: zero whole-body shaking, bouncing, squash/stretch, or trunk rocking.
-        // Only the mouth, head, and shoulders animate with speech.
         const faceYaw =
           live.mode === "doctor_focus"
             ? 0
@@ -674,7 +945,7 @@ export function DoctorRoamer({
       hit.style.height = `${s.size}px`;
       hit.style.transform = `translate(${px - s.size * 0.275}px, ${pose.y - s.size}px)`;
 
-      // Formant-driven facial lip-sync (beak/mouth only — F1 jawOpen, F2 smile, ratio funnel)
+      // Morph-target facial lip-sync
       for (const b of mouthMorphs) {
         if (b.mesh.morphTargetInfluences) {
           b.mesh.morphTargetInfluences[b.index] = smoothMouthOpen;
@@ -682,69 +953,262 @@ export function DoctorRoamer({
       }
       for (const b of funnelMorphs) {
         if (b.mesh.morphTargetInfluences) {
-          const roundness = Math.max(0, Math.min(1, f1Low - f2Mid * 0.45));
-          b.mesh.morphTargetInfluences[b.index] = smoothMouthOpen * 0.42 * roundness;
+          b.mesh.morphTargetInfluences[b.index] = funnelAmount;
         }
       }
       for (const b of smileMorphs) {
         if (b.mesh.morphTargetInfluences) {
-          const baseSmile =
-            live.gesture === "celebrate" || live.gesture === "podium_talk" ? 0.26 : 0.12;
-          const dynamicSmile = Math.max(0, Math.min(0.45, baseSmile + f2Mid * 0.22));
-          b.mesh.morphTargetInfluences[b.index] = dynamicSmile;
+          b.mesh.morphTargetInfluences[b.index] = smileBias;
+        }
+      }
+
+      // Natural non-metronomic sculpted eyelid blink (on gaze/intent transitions + irregular intervals)
+      let blinkAmount = 0;
+      if (!reduceMotion && blinkMorphs.length > 0) {
+        const gazeKey = perf ? `${perf.intent}:${perf.gazeTarget}` : live.mood;
+        if (gazeKey !== lastGazeKey) {
+          lastGazeKey = gazeKey;
+          if (blinkStartMs < 0 && nowMs - nextBlinkAtMs > -2600) {
+            blinkStartMs = nowMs;
+            blinkCount += 1;
+            nextBlinkAtMs = nowMs + 3200 + ((blinkCount * 1370) % 2300);
+          }
+        }
+        if (blinkStartMs < 0 && nowMs >= nextBlinkAtMs) {
+          blinkStartMs = nowMs;
+          blinkCount += 1;
+          nextBlinkAtMs = nowMs + 3200 + ((blinkCount * 1370) % 2300);
+        }
+        if (blinkStartMs >= 0) {
+          const elapsedBlink = nowMs - blinkStartMs;
+          if (elapsedBlink >= 160) {
+            blinkStartMs = -1;
+          } else {
+            blinkAmount = Math.sin((elapsedBlink / 160) * Math.PI);
+          }
+        }
+      }
+      for (const b of blinkMorphs) {
+        if (b.mesh.morphTargetInfluences) {
+          b.mesh.morphTargetInfluences[b.index] = blinkAmount;
         }
       }
 
       if (hasRigBones) {
-        const isSpeakingNow = live.status === "speaking" && !live.isPaused;
-        const speechEmphasis = isSpeakingNow ? smoothMouthOpen : 0;
-        const headNod = isSpeakingNow
-          ? Math.sin(timeSec * 3.8) * (0.04 + speechEmphasis * 0.11)
+        const speechEmphasis = professorSpeakingNow ? smoothMouthOpen : 0;
+        const headNod = professorSpeakingNow
+          ? Math.sin(timeSec * 3.8) * (0.04 + speechEmphasis * 0.1)
           : Math.sin(timeSec * 1.1) * 0.015;
-        const shoulderLift = Math.sin(timeSec * 1.7) * 0.02 + speechEmphasis * 0.045;
+        const shoulderLift = Math.sin(timeSec * 1.7) * 0.018 + speechEmphasis * 0.04;
 
-        const applyOffset = (bone: THREE.Object3D | undefined, dx: number, dy: number, dz: number) => {
+        const applyOffset = (
+          bone: THREE.Object3D | undefined,
+          dx: number,
+          dy: number,
+          dz: number,
+          limitKey?: Parameters<typeof clampJointEuler>[0]
+        ) => {
           if (!bone) return;
           const rest = restRotations.get(bone);
           if (!rest) return;
-          bone.rotation.x += (rest.x + dx - bone.rotation.x) * 0.14;
-          bone.rotation.y += (rest.y + dy - bone.rotation.y) * 0.14;
-          bone.rotation.z += (rest.z + dz - bone.rotation.z) * 0.14;
+          const clamped = limitKey ? clampJointEuler(limitKey, { x: dx, y: dy, z: dz }) : { x: dx, y: dy, z: dz };
+          const blend = reduceMotion ? 0.3 : 0.15;
+          bone.rotation.x += (rest.x + clamped.x - bone.rotation.x) * blend;
+          bone.rotation.y += (rest.y + clamped.y - bone.rotation.y) * blend;
+          bone.rotation.z += (rest.z + clamped.z - bone.rotation.z) * blend;
         };
 
-        // Keep trunk/spine strictly locked at rest rotation (zero body shake)
         applyOffset(rigBones.spine, 0, 0, 0);
+        applyOffset(rigBones.neck, headNod * 0.35, 0, 0, "neck");
 
-        // Head & Neck: expressive speech-coupled nods and gaze toward student or board
-        applyOffset(rigBones.neck, headNod * 0.35, 0, 0);
-        applyOffset(
-          rigBones.head,
-          live.gesture === "thinking_bubble" ? -0.1 : headNod * 0.75,
-          live.mode === "doctor_focus"
-            ? Math.sin(timeSec * 0.65) * 0.05
-            : -0.14,
-          live.gesture === "ask_student" ? 0.07 : Math.sin(timeSec * 0.9) * 0.02
-        );
+        if (isProf && perf) {
+          applyOffset(
+            rigBones.head,
+            perf.headBiasX + headNod * 0.65,
+            perf.headBiasY * 0.5,
+            perf.headBiasZ,
+            "head"
+          );
 
-        // Shoulders only (gentle lift/emphasis — keep lower arms/hands steady to prevent face-vertex bleed)
-        if (rigBones.leftShoulder || rigBones.rightShoulder) {
-          applyOffset(rigBones.leftShoulder, -shoulderLift, 0, shoulderLift * 0.6);
-          applyOffset(rigBones.rightShoulder, -shoulderLift * 0.85, 0, -shoulderLift * 0.5);
+          // Single page-flip pulse keyed strictly to pageFlipToken (0 flips on repeated page)
+          if (perf.pageFlipToken !== lastPageFlipToken) {
+            if (lastPageFlipToken >= 0 && perf.bookPose === "turn_page") {
+              pageFlipAnimUntil = nowMs + 650;
+            }
+            lastPageFlipToken = perf.pageFlipToken;
+          }
+          const isFlipping = nowMs < pageFlipAnimUntil;
+          const flipPulse = isFlipping ? Math.sin(((pageFlipAnimUntil - nowMs) / 650) * Math.PI) : 0;
+
+          // Articulated Blender book bones (BookHinge + BookPageFlip) + subtle right-hand hold
+          const consultLift = perf.bookPose === "open_consult" ? -0.14 : isFlipping ? -0.2 : 0;
+          const hingeOpen =
+            perf.bookPose === "open_consult"
+              ? 0.24
+              : perf.bookPose === "turn_page" || isFlipping
+                ? 0.3
+                : 0;
+          applyOffset(rigBones.rightShoulder, -shoulderLift * 0.5, 0, -shoulderLift * 0.3, "rightShoulder");
+          applyOffset(rigBones.rightArm, consultLift, 0, -0.06, "rightArm");
+          applyOffset(rigBones.rightForeArm, consultLift * 0.8 + flipPulse * 0.14, flipPulse * 0.12, 0, "rightForeArm");
+          applyOffset(rigBones.rightHand, flipPulse * 0.12, flipPulse * 0.1, 0, "rightHand");
+          applyOffset(rigBones.bookHinge, hingeOpen, 0, hingeOpen * 0.25, "bookHinge");
+          applyOffset(rigBones.bookPageFlip, flipPulse * 0.34, flipPulse * 0.22, 0, "bookPageFlip");
+
+          // Constrained pointing arm chain (2-iteration orthographic XY CCD onto resolvedTarget)
+          const safeLowerFactor = live.useRigV2 ? 1 : 0.25;
+          applyOffset(rigBones.leftShoulder, -shoulderLift * 0.7, 0, shoulderLift * 0.4, "leftShoulder");
+          if (
+            reach &&
+            reach.mode === "physical_pointer" &&
+            perf.stickPose !== "tuck_for_question" &&
+            resolvedTarget
+          ) {
+            const targetWorldX = resolvedTarget.point.x;
+            const targetWorldY = height - resolvedTarget.point.y;
+            const ccdChain: Array<{
+              key: "leftHand" | "leftForeArm" | "leftArm";
+              bone: THREE.Object3D | undefined;
+              weight: number;
+            }> = [
+              { key: "leftHand", bone: rigBones.leftHand, weight: 0.55 * safeLowerFactor },
+              { key: "leftForeArm", bone: rigBones.leftForeArm, weight: 0.65 * safeLowerFactor },
+              { key: "leftArm", bone: rigBones.leftArm, weight: 0.65 },
+            ];
+            pivot.updateMatrixWorld(true);
+            for (let iter = 0; iter < 2; iter += 1) {
+              for (const link of ccdChain) {
+                if (!link.bone) continue;
+                const rest = restRotations.get(link.bone);
+                if (!rest) continue;
+                link.bone.getWorldPosition(tmpJointWorld);
+                pointerStick.tipMarker.getWorldPosition(tmpTipWorld);
+                const curX = tmpTipWorld.x - tmpJointWorld.x;
+                const curY = tmpTipWorld.y - tmpJointWorld.y;
+                const tgtX = targetWorldX - tmpJointWorld.x;
+                const tgtY = targetWorldY - tmpJointWorld.y;
+                if (Math.hypot(curX, curY) < 1 || Math.hypot(tgtX, tgtY) < 1) continue;
+                const delta =
+                  wrapAngleRad(Math.atan2(tgtY, tgtX) - Math.atan2(curY, curX)) * link.weight;
+                link.bone.getWorldQuaternion(tmpWorldQuat);
+                tmpLocalAxis.set(0, 0, 1).applyQuaternion(tmpWorldQuat.invert());
+                const prev = ccdOffsets[link.key];
+                const next = clampJointEuler(link.key, {
+                  x: prev.x + tmpLocalAxis.x * delta,
+                  y: prev.y + tmpLocalAxis.y * delta,
+                  z: prev.z + tmpLocalAxis.z * delta,
+                });
+                ccdOffsets[link.key] = next;
+                link.bone.rotation.set(rest.x + next.x, rest.y + next.y, rest.z + next.z);
+                pivot.updateMatrixWorld(true);
+              }
+            }
+          } else {
+            const tuck = perf.stickPose === "tuck_for_question" ? 0.14 : 0;
+            ccdOffsets.leftArm = {
+              x: -shoulderLift * 0.4 + 0.12 + tuck * 0.4,
+              y: 0,
+              z: -0.1 - tuck * 0.25,
+            };
+            ccdOffsets.leftForeArm = {
+              x: -0.08 * safeLowerFactor,
+              y: 0,
+              z: 0.12 * safeLowerFactor,
+            };
+            ccdOffsets.leftHand = {
+              x: -0.06 * safeLowerFactor,
+              y: 0,
+              z: 0.14 * safeLowerFactor,
+            };
+            applyOffset(rigBones.leftArm, ccdOffsets.leftArm.x, 0, ccdOffsets.leftArm.z, "leftArm");
+            applyOffset(
+              rigBones.leftForeArm,
+              ccdOffsets.leftForeArm.x,
+              0,
+              ccdOffsets.leftForeArm.z,
+              "leftForeArm"
+            );
+            applyOffset(
+              rigBones.leftHand,
+              ccdOffsets.leftHand.x,
+              0,
+              ccdOffsets.leftHand.z,
+              "leftHand"
+            );
+          }
+        } else {
+          applyOffset(
+            rigBones.head,
+            live.gesture === "thinking_bubble" ? -0.1 : headNod * 0.75,
+            live.mode === "doctor_focus" ? Math.sin(timeSec * 0.65) * 0.05 : -0.14,
+            live.gesture === "ask_student" ? 0.07 : Math.sin(timeSec * 0.9) * 0.02
+          );
+
+          if (rigBones.leftShoulder || rigBones.rightShoulder) {
+            applyOffset(rigBones.leftShoulder, -shoulderLift, 0, shoulderLift * 0.6);
+            applyOffset(rigBones.rightShoulder, -shoulderLift * 0.85, 0, -shoulderLift * 0.5);
+          }
+
+          const armEmphasis = professorSpeakingNow
+            ? Math.sin(timeSec * 2.4) * (0.025 + speechEmphasis * 0.06)
+            : 0;
+          applyOffset(rigBones.leftArm, -shoulderLift * 0.65 + armEmphasis, 0, shoulderLift * 0.4);
+          applyOffset(
+            rigBones.rightArm,
+            -shoulderLift * 0.55 - armEmphasis * 0.5,
+            0,
+            -shoulderLift * 0.3
+          );
+          applyOffset(rigBones.leftForeArm, 0, 0, 0);
+          applyOffset(rigBones.rightForeArm, 0, 0, 0);
+          applyOffset(rigBones.leftHand, 0, 0, 0);
+          applyOffset(rigBones.rightHand, 0, 0, 0);
         }
-
-        const armEmphasis = isSpeakingNow ? Math.sin(timeSec * 2.4) * (0.025 + speechEmphasis * 0.06) : 0;
-        applyOffset(rigBones.leftArm, -shoulderLift * 0.65 + armEmphasis, 0, shoulderLift * 0.4);
-        applyOffset(rigBones.rightArm, -shoulderLift * 0.55 - armEmphasis * 0.5, 0, -shoulderLift * 0.3);
-        applyOffset(rigBones.leftForeArm, 0, 0, 0);
-        applyOffset(rigBones.rightForeArm, 0, 0, 0);
-        applyOffset(rigBones.leftHand, 0, 0, 0);
-        applyOffset(rigBones.rightHand, 0, 0, 0);
       }
 
-      // Keep the physical teacher pointer stick cleanly visible (no stretching SVG beam)
-      pointerStick.group.visible = !live.isPaused;
+      // Stick NEVER vanishes on pause in professor mode
+      pointerStick.group.visible = isProf ? true : !live.isPaused;
 
       renderer.render(scene, camera);
+
+      // Throttled telemetry & fallback highlight emission (~6Hz) using TRUE projected 3D tip
+      if (isProf && reach && nowMs - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
+        lastTelemetryMs = nowMs;
+        scene.updateMatrixWorld(true);
+        pointerStick.tipMarker.getWorldPosition(tmpTipWorld);
+        const stickTip = { x: tmpTipWorld.x, y: height - tmpTipWorld.y };
+        const projectedErr = resolvedTarget
+          ? Math.hypot(resolvedTarget.point.x - stickTip.x, resolvedTarget.point.y - stickTip.y)
+          : Number.POSITIVE_INFINITY;
+        const outOfTolerance =
+          Boolean(resolvedTarget) &&
+          reach.mode === "physical_pointer" &&
+          projectedErr > POINTER_ACCURACY_MARGIN_PX;
+        const reportedMode = outOfTolerance ? "anchored_fallback" : reach.mode;
+        const reportedReason = outOfTolerance
+          ? "projected_tip_out_of_tolerance"
+          : reach.reason;
+        const fallbackId =
+          reportedMode === "anchored_fallback" && resolvedTarget
+            ? resolvedTarget.targetId
+            : null;
+        if (fallbackId !== lastFallbackHighlight) {
+          lastFallbackHighlight = fallbackId;
+          live.onFallbackTargetHighlight?.(fallbackId);
+        }
+        live.onPointerTelemetry?.({
+          mode: reportedMode,
+          stance: reach.stance,
+          targetId: resolvedTarget?.targetId ?? null,
+          stickTip,
+          targetPoint: resolvedTarget?.point ?? null,
+          accuracyErrorPx: projectedErr,
+          avatarHeightPx: reach.avatarHeightPx,
+          rigUrl: modelUrl,
+          reason: reportedReason,
+          webglLost: false,
+        });
+      }
     };
     rafId = window.requestAnimationFrame(animate);
 
@@ -752,6 +1216,8 @@ export function DoctorRoamer({
       disposed = true;
       window.cancelAnimationFrame(rafId);
       ro.disconnect();
+      renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
+      renderer.domElement.removeEventListener("webglcontextrestored", onContextRestored);
       hit.removeEventListener("pointerdown", onPointerDown);
       hit.removeEventListener("pointermove", onPointerMove);
       hit.removeEventListener("pointerup", onPointerUp);
@@ -766,10 +1232,26 @@ export function DoctorRoamer({
       renderer.dispose();
       if (renderer.domElement.parentNode === overlay) overlay.removeChild(renderer.domElement);
     };
-  }, []);
+  }, [modelUrl]);
+
+  if (webglFallback) {
+    return (
+      <div
+        role="status"
+        data-professor-webgl-fallback="true"
+        className="pointer-events-none absolute bottom-3 right-3 z-[25] rounded-full border border-[var(--study-border-strong)] bg-[var(--study-surface-solid)]/95 px-3 py-1.5 text-[14px] font-bold text-[var(--study-text)] shadow-[var(--study-shadow)]"
+      >
+        Dr. Ascleon · 2D fallback
+      </div>
+    );
+  }
 
   return (
-    <div ref={overlayRef} className="pointer-events-none absolute inset-0 z-[25] overflow-hidden" aria-hidden>
+    <div
+      ref={overlayRef}
+      className="pointer-events-none absolute inset-0 z-[25] overflow-hidden"
+      aria-hidden
+    >
       <div
         ref={hitRef}
         className="pointer-events-auto absolute left-0 top-0 touch-none"

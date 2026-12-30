@@ -2,15 +2,22 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useLessonAudioEngine } from "@/hooks/useLessonAudioEngine";
+import { validateAnchorMap } from "@/lib/lecturer/professor/alignment";
 import {
   resolveDirectorKeyframe,
   type ActiveDirectorState,
 } from "@/lib/lecturer/spatial-stage";
 import type { LessonVoiceSectionTrack } from "@/types/lesson-board";
-import type { LectureCue, LectureSectionSpec } from "@/types/lecturer";
+import type {
+  LectureCue,
+  LectureSectionSpec,
+  TimingConfidence,
+} from "@/types/lecturer";
 
 export interface UseDirectorClockOptions {
   sections: Array<LectureSectionSpec | undefined>;
+  autoOverviewOnEnd?: boolean;
+  enablePreciseTiming?: boolean;
   onReachEnd?: () => void;
 }
 
@@ -50,6 +57,8 @@ function findActiveCue(
 
 export function useDirectorClock({
   sections,
+  autoOverviewOnEnd = true,
+  enablePreciseTiming = true,
   onReachEnd,
 }: UseDirectorClockOptions) {
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
@@ -61,9 +70,11 @@ export function useDirectorClock({
   );
 
   const handleReachEnd = useCallback(() => {
-    setIsOverview(true);
+    if (autoOverviewOnEnd) {
+      setIsOverview(true);
+    }
     onReachEnd?.();
-  }, [onReachEnd]);
+  }, [autoOverviewOnEnd, onReachEnd]);
 
   const engine = useLessonAudioEngine({
     sections: tracks,
@@ -118,6 +129,18 @@ export function useDirectorClock({
     [engineSelectSection]
   );
 
+  const timingConfidence = useMemo<TimingConfidence>(() => {
+    if (!enablePreciseTiming) return "estimated";
+    if (!activeSection?.cueAnchorMap) return "estimated";
+    const cueCount = activeSection.teachingCues?.length ?? activeSection.cues?.length ?? 0;
+    const check = validateAnchorMap(activeSection.cueAnchorMap, {
+      actualDurationMs: sectionDurationMs,
+      cueCount,
+    });
+    if (!check.valid) return "degraded";
+    return activeSection.cueAnchorMap.confidence;
+  }, [enablePreciseTiming, activeSection, sectionDurationMs]);
+
   return {
     activeSectionIndex: engine.activeSectionIndex,
     activeSection,
@@ -130,6 +153,11 @@ export function useDirectorClock({
     isVirtualClock: engine.isVirtualClock,
     audioError: engine.audioError,
     decodedReadyCount: engine.decodedReadyCount,
+    playbackGeneration: engine.playbackGeneration,
+    playbackStatus: engine.playbackStatus,
+    preservesPitch: engine.preservesPitch,
+    timingConfidence,
+    hasCompletedLecture: engine.playbackStatus === "completed",
     getLiveAudioLevels: engine.getLiveAudioLevels,
     clearFailedUrl: engine.clearFailedUrl,
     retryPlayback: engine.retryPlayback,

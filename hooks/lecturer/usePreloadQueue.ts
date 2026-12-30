@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { warmLessonAudioContext } from "@/hooks/useLessonAudioEngine";
-import type { StudyLanguage } from "@/lib/language";
+import type { ArabicDialect, StudyLanguage } from "@/lib/language";
 import { resolveProfessorVoiceId } from "@/lib/lecturer/professor-voices";
 import { parseLecturerNdjsonChunk } from "@/lib/lecturer/graph";
+import { readLocalStorageProfessorFlagOverrides } from "@/lib/lecturer/professor/flags";
 import type { BoardOp } from "@/types/lesson-board";
 import type {
   DetourNodeRecord,
@@ -36,14 +37,21 @@ export interface UsePreloadQueueOptions {
   bookId: string;
   totalPages?: number;
   language: StudyLanguage;
+  arabicDialect?: ArabicDialect;
   voiceId?: string;
+  extractClientPages?: (
+    startPage: number,
+    endPage: number
+  ) => Promise<Array<{ pageNumber: number; content: string }>>;
 }
 
 export function usePreloadQueue({
   bookId,
   totalPages,
   language,
+  arabicDialect = "egyptian",
   voiceId,
+  extractClientPages,
 }: UsePreloadQueueOptions) {
   const [lifecycle, setLifecycle] = useState<LecturePrepLifecycle>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -68,12 +76,15 @@ export function usePreloadQueue({
   const outlineRef = useRef<LectureOutlineItem[]>([]);
   const sessionIdRef = useRef<string | null>(null);
   const bgPumpRunningRef = useRef<boolean>(false);
+  const clientPagesRef = useRef<Array<{ pageNumber: number; content: string }>>([]);
 
-  sectionsRef.current = sections;
-  sectionStatusesRef.current = sectionStatuses;
-  sectionErrorsRef.current = sectionErrors;
-  outlineRef.current = outline;
-  sessionIdRef.current = sessionId;
+  useEffect(() => {
+    sectionsRef.current = sections;
+    sectionStatusesRef.current = sectionStatuses;
+    sectionErrorsRef.current = sectionErrors;
+    outlineRef.current = outline;
+    sessionIdRef.current = sessionId;
+  }, [sections, sectionStatuses, sectionErrors, outline, sessionId]);
 
   const setBeatStatus = useCallback(
     (sectionIndex: number, status: BeatCompileStatus, error?: string) => {
@@ -119,6 +130,19 @@ export function usePreloadQueue({
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
           if (signal?.aborted) return null;
           try {
+            const clientFlagOverrides = readLocalStorageProfessorFlagOverrides();
+            const sendClientFlags =
+              typeof clientFlagOverrides.professorVoiceV2 === "boolean" ||
+              typeof clientFlagOverrides.professorPreciseTiming === "boolean"
+                ? {
+                    ...(typeof clientFlagOverrides.professorVoiceV2 === "boolean"
+                      ? { professorVoiceV2: clientFlagOverrides.professorVoiceV2 }
+                      : {}),
+                    ...(typeof clientFlagOverrides.professorPreciseTiming === "boolean"
+                      ? { professorPreciseTiming: clientFlagOverrides.professorPreciseTiming }
+                      : {}),
+                  }
+                : undefined;
             const resp = await fetch(
               `/api/lecturer/sessions/${targetSessionId}/compile-section`,
               {
@@ -127,6 +151,10 @@ export function usePreloadQueue({
                 body: JSON.stringify({
                   sectionIndex,
                   ...(forceRetryAudio ? { forceRetryAudio: true } : {}),
+                  ...(sendClientFlags ? { professorFlags: sendClientFlags } : {}),
+                  ...(clientPagesRef.current.length > 0
+                    ? { clientScopedPages: clientPagesRef.current }
+                    : {}),
                 }),
                 signal,
               }
@@ -270,6 +298,11 @@ export function usePreloadQueue({
     abortRef.current = null;
     inFlightRef.current.clear();
     bgPumpRunningRef.current = false;
+    sectionsRef.current = [];
+    sectionStatusesRef.current = {};
+    sectionErrorsRef.current = {};
+    outlineRef.current = [];
+    sessionIdRef.current = null;
     setLifecycle("idle");
     setErrorMessage(null);
     setSessionId(null);
@@ -309,6 +342,20 @@ export function usePreloadQueue({
       });
 
       try {
+        // Extract real rendered PDF page text so sparse/shifted DB segments can never teach the wrong page
+        let clientScopedPages: Array<{ pageNumber: number; content: string }> = [];
+        if (extractClientPages) {
+          try {
+            clientScopedPages = await extractClientPages(
+              requestedScope.startPage,
+              requestedScope.endPage
+            );
+          } catch {
+            clientScopedPages = [];
+          }
+        }
+        clientPagesRef.current = clientScopedPages;
+
         const resp = await fetch("/api/lecturer/sessions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -318,9 +365,11 @@ export function usePreloadQueue({
             currentPage: requestedScope.startPage,
             ...(totalPages ? { totalPages } : {}),
             language,
+            arabicDialect,
             voiceId: resolveProfessorVoiceId(voiceId),
             mode: "legacy",
             permissions: nextPermissions,
+            ...(clientScopedPages.length > 0 ? { clientScopedPages } : {}),
           }),
           signal: controller.signal,
         });
@@ -446,7 +495,7 @@ export function usePreloadQueue({
         setLifecycle("error");
       }
     },
-    [bookId, totalPages, language, voiceId, compileSection, setBeatStatus]
+    [bookId, totalPages, language, arabicDialect, voiceId, extractClientPages, compileSection, setBeatStatus]
   );
 
   const askTextDetour = useCallback(
@@ -499,6 +548,15 @@ export function usePreloadQueue({
     },
     []
   );
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current.clear();
+      bgPumpRunningRef.current = false;
+    };
+  }, []);
 
   return {
     lifecycle,

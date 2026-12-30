@@ -10,6 +10,7 @@ import {
   Modality,
   Schema,
   StartSensitivity,
+  ThinkingLevel,
   Type,
 } from "@google/genai";
 import z from "zod";
@@ -26,15 +27,21 @@ import {
 } from "@/lib/lecturer/live-director";
 import { resolveProfessorVoiceId } from "@/lib/lecturer/bilingual-voice";
 import { DEFAULT_LECTURER_VOICE, LIVE_VOICE_MODEL } from "@/lib/voice-config";
-import { VOICE_LIVE_TOOL_DECLARATIONS, VOICE_VAD_CONFIG } from "@/lib/voice/mentor-engine";
+import {
+  extractMedicalDomainHints,
+  VOICE_LIVE_TOOL_DECLARATIONS,
+  VOICE_VAD_CONFIG,
+} from "@/lib/voice/mentor-engine";
+import { VOICE_COMPRESSION_CONFIG } from "@/lib/voice/mentor-ui";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
-import type { StudyLanguage } from "@/lib/language";
+import type { ArabicDialect, StudyLanguage } from "@/lib/language";
 import type { LectureOutlineItem, PrewarmedAssetBank } from "@/types/lecturer";
 
 const LiveTokenRequestSchema = z.object({
   voiceName: z.string().max(80).optional(),
   language: z.enum(["en", "ar", "mixed"]).optional(),
+  arabicDialect: z.enum(["egyptian", "msa"]).optional(),
   noisyPlace: z.boolean().optional().default(false),
   isMicMuted: z.boolean().optional().default(true),
   resumptionHandle: z.string().max(500).nullable().optional().default(null),
@@ -200,6 +207,11 @@ export async function POST(
     ]);
 
     const resolvedLanguage = (parsed.data.language || session.language || "en") as StudyLanguage;
+    const resolvedDialect = (
+      parsed.data.arabicDialect ||
+      session.arabicDialect ||
+      "egyptian"
+    ) as ArabicDialect;
     const resolvedVoice = resolveProfessorVoiceId(
       parsed.data.voiceName || session.voiceId || DEFAULT_LECTURER_VOICE
     );
@@ -216,11 +228,18 @@ export async function POST(
     const higherAuthorityContext = formatAuthoritativeRefSummary(
       book?.blueprint?.authoritativeReferences
     );
-    const systemInstructionText = buildDrAscleonSystemInstruction({
+    const domainHints = extractMedicalDomainHints({
+      activeText: segmentsText.slice(0, 5000),
+      bookTitle: book?.title || session.bookSlug || "",
+      bookTopic: book?.domain || book?.blueprint?.primaryField || book?.topic || "",
+      maxTerms: 40,
+    });
+    const baseSystemInstructionText = buildDrAscleonSystemInstruction({
       bookTitle: book?.title || session.bookSlug || "Medical Study Document",
       bookTopic: book?.domain || book?.blueprint?.primaryField || book?.topic || "",
       scope: session.scope,
       language: resolvedLanguage,
+      arabicDialect: resolvedDialect,
       segmentsText,
       permissions: resolvedPermissions,
       prewarmedBank: (session.prewarmedAssets || null) as PrewarmedAssetBank | null,
@@ -230,6 +249,10 @@ export async function POST(
       higherAuthorityContext,
       isMicMuted: Boolean(parsed.data.isMicMuted),
     });
+    const systemInstructionText =
+      domainHints.length > 0
+        ? `${baseSystemInstructionText}\n\nMEDICAL VOCABULARY & ASR HINTS (prefer these exact spellings/terms when interpreting mixed Arabic/English speech):\n${domainHints.join(", ")}`
+        : baseSystemInstructionText;
 
     const allToolDeclarations = [
       ...(VOICE_LIVE_TOOL_DECLARATIONS as ReadonlyArray<Record<string, unknown>>).filter(
@@ -252,8 +275,8 @@ export async function POST(
       ? { disabled: true }
       : {
           disabled: false,
-          startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
-          endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+          startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+          endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
           prefixPaddingMs: VOICE_VAD_CONFIG.prefixPaddingMs,
           silenceDurationMs: VOICE_VAD_CONFIG.silenceDurationMs,
         };
@@ -273,8 +296,14 @@ export async function POST(
       realtimeInputConfig: {
         automaticActivityDetection,
       },
+      thinkingConfig: {
+        thinkingLevel: ThinkingLevel.MINIMAL,
+      },
       contextWindowCompression: {
-        slidingWindow: {},
+        triggerTokens: VOICE_COMPRESSION_CONFIG.triggerTokens,
+        slidingWindow: {
+          targetTokens: VOICE_COMPRESSION_CONFIG.slidingWindow.targetTokens,
+        },
       },
       sessionResumption: parsed.data.resumptionHandle
         ? { handle: parsed.data.resumptionHandle }
@@ -307,8 +336,7 @@ export async function POST(
       voiceName: resolvedVoice,
       language: resolvedLanguage,
       noisyPlace,
-      systemInstruction: systemInstructionText,
-      toolDeclarations: geminiToolDeclarations,
+      transportMode: "constrained-ephemeral",
     });
   } catch (err) {
     return buildSafeErrorResponse("POST /api/lecturer/sessions/[sessionId]/live-token", err, {

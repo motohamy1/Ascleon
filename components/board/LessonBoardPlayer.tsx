@@ -38,10 +38,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { ANATOMY_PACK_CATALOG } from "@/lib/board/anatomy-registry";
+import { ANATOMY_PACK_CATALOG, matchReal3DAsset } from "@/lib/board/anatomy-registry";
 import { layoutLessonBoard } from "@/lib/board/layout";
 import { layoutBoardOps } from "@/lib/board/ops-layout";
-import { resolveGuaranteedLabScene } from "@/lib/board/math-presets";
+import { CANONICAL_SIM_PRESETS, resolveGuaranteedLabScene } from "@/lib/board/math-presets";
 import { computeBoardTimeline } from "@/lib/board/timeline";
 import { synthesizeChallengeFromSection } from "@/lib/board/validate";
 import { exportLessonVideo } from "@/lib/board/video-exporter";
@@ -257,6 +257,16 @@ export function LessonBoardPlayer({
   // Real Scientific 3D / Interactive Lab descriptor + per-section user override
   const resolvedLabScene = useMemo(() => {
     if (!activeSection) return null;
+    const corpus = `${activeSection.title || ""} ${lesson.title || ""}`.trim();
+    if (
+      /\b(ecg|ekg|stemi|nstemi|qrs|st.?elevation|afib|hyperkalemia|arrhythmia)\b|رسم القلب|تخطيط القلب/i.test(
+        corpus
+      )
+    ) {
+      return CANONICAL_SIM_PRESETS.ecg_lead_ii;
+    }
+    const realAsset = matchReal3DAsset(corpus, activeSection.title || lesson.title);
+    if (realAsset) return realAsset;
     return resolveGuaranteedLabScene(activeSection, lesson.title);
   }, [activeSection, lesson.title]);
   const activeLabScene =

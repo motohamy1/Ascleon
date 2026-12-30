@@ -2,9 +2,47 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LessonVoiceSectionTrack } from "@/types/lesson-board";
-import { getAudioPlaybackReadiness } from "@/lib/board/audio-readiness";
+import {
+  getAudioPlaybackReadiness,
+  type AudioPlaybackReadiness,
+} from "@/lib/board/audio-readiness";
 
 export { getAudioPlaybackReadiness } from "@/lib/board/audio-readiness";
+
+function configureMediaElementPitch(el: HTMLAudioElement): boolean {
+  const pitchEl = el as HTMLAudioElement & {
+    preservesPitch?: boolean;
+    webkitPreservesPitch?: boolean;
+  };
+  const supportsPreserve =
+    "preservesPitch" in pitchEl || "webkitPreservesPitch" in pitchEl;
+  if ("preservesPitch" in pitchEl) pitchEl.preservesPitch = true;
+  if ("webkitPreservesPitch" in pitchEl) pitchEl.webkitPreservesPitch = true;
+  return supportsPreserve;
+}
+
+function startMediaElementPlayback(opts: {
+  mediaEl: HTMLAudioElement;
+  blobUrl: string;
+  shouldUpdateSrc: boolean;
+  safeOffset: number;
+  playbackRate: number;
+  onEnded: () => void;
+  onError: () => void;
+}): boolean {
+  const supportsPreserve = configureMediaElementPitch(opts.mediaEl);
+  if (opts.shouldUpdateSrc) {
+    opts.mediaEl.src = opts.blobUrl;
+  }
+  opts.mediaEl.currentTime = opts.safeOffset;
+  opts.mediaEl.playbackRate = opts.playbackRate;
+  opts.mediaEl.onended = opts.onEnded;
+  const playPromise = opts.mediaEl.play();
+  if (playPromise && typeof playPromise.catch === "function") {
+    playPromise.catch(opts.onError);
+  }
+  return supportsPreserve;
+}
 
 let prewarmedAudioCtx: AudioContext | null = null;
 
@@ -50,6 +88,16 @@ export interface LiveAudioLevels {
   sibilantHigh?: number;
 }
 
+export type LessonPlaybackStatus =
+  | "idle"
+  | "buffering"
+  | "needs_unlock"
+  | "playing"
+  | "paused"
+  | "stalled"
+  | "error"
+  | "completed";
+
 export interface LessonAudioEngineState {
   activeSectionIndex: number;
   sectionElapsedMs: number;
@@ -59,6 +107,9 @@ export interface LessonAudioEngineState {
   isVirtualClock: boolean;
   audioError: boolean;
   decodedReadyCount: number;
+  playbackGeneration: number;
+  playbackStatus: LessonPlaybackStatus;
+  preservesPitch: boolean;
   getLiveAudioLevels: () => LiveAudioLevels;
   clearFailedUrl: (url?: string) => void;
   retryPlayback: () => void;
@@ -120,15 +171,27 @@ export function useLessonAudioEngine({
   const [decodedReadyCount, setDecodedReadyCount] = useState(0);
   const [failedUrlCount, setFailedUrlCount] = useState(0);
   const [ctxStateSeq, setCtxStateSeq] = useState(0);
+  const [playbackGeneration, setPlaybackGeneration] = useState(0);
+  const [hasCompletedLecture, setHasCompletedLecture] = useState(false);
+  const [preservesPitchSupported, setPreservesPitchSupported] = useState(false);
+  const [activeReadiness, setActiveReadiness] = useState<AudioPlaybackReadiness>("buffer");
 
   const ctxRef = useRef<AudioContext | null>(null);
+  const masterGainRef = useRef<GainNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const timeDomainRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const freqDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const buffersRef = useRef<Map<string, AudioBuffer>>(new Map());
+  const blobUrlsRef = useRef<Map<string, string>>(new Map());
+  const mediaElRef = useRef<HTMLAudioElement | null>(null);
+  const mediaSourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const mediaSourceActiveRef = useRef<boolean>(false);
+  const mediaUrlActiveRef = useRef<string | null>(null);
+  const mediaDurationSecRef = useRef<number>(0);
   const failedUrlsRef = useRef<Set<string>>(new Set());
   const fetchingRef = useRef<Set<string>>(new Set());
   const activeSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const playbackGenRef = useRef<number>(0);
   const sectionStartCtxTimeRef = useRef<number>(0);
   const offsetAtStartSecRef = useRef<number>(0);
   const virtualLastTickMsRef = useRef<number>(0);
@@ -142,24 +205,42 @@ export function useLessonAudioEngine({
   const rafRef = useRef<number | null>(null);
   const sectionsRef = useRef(sections);
   const onReachEndRef = useRef(onReachEnd);
+  const startSectionPlaybackRef = useRef<
+    (index: number, startOffsetSec?: number) => boolean
+  >(() => false);
 
-  sectionsRef.current = sections;
-  onReachEndRef.current = onReachEnd;
-  speedRef.current = playbackSpeed;
-  allowSilentFallbackRef.current = allowSilentFallback;
-  silentOptInRef.current = silentOptIn;
+  useEffect(() => {
+    sectionsRef.current = sections;
+    onReachEndRef.current = onReachEnd;
+    speedRef.current = playbackSpeed;
+    allowSilentFallbackRef.current = allowSilentFallback;
+    silentOptInRef.current = silentOptIn;
+  }, [sections, onReachEnd, playbackSpeed, allowSilentFallback, silentOptIn]);
 
-  const ensureAnalyser = useCallback((ctx: AudioContext) => {
+  const bumpGeneration = useCallback(() => {
+    playbackGenRef.current += 1;
+    setPlaybackGeneration(playbackGenRef.current);
+    return playbackGenRef.current;
+  }, []);
+
+  const ensureOutputChain = useCallback((ctx: AudioContext) => {
     if (!analyserRef.current || analyserRef.current.context !== ctx) {
+      const gain = ctx.createGain();
+      gain.gain.value = 1;
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.65;
+      gain.connect(analyser);
       analyser.connect(ctx.destination);
+      masterGainRef.current = gain;
       analyserRef.current = analyser;
       timeDomainRef.current = new Uint8Array(new ArrayBuffer(analyser.fftSize));
       freqDataRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
     }
-    return analyserRef.current;
+    return {
+      gain: masterGainRef.current!,
+      analyser: analyserRef.current!,
+    };
   }, []);
 
   const getLiveAudioLevels = useCallback((): LiveAudioLevels => {
@@ -240,6 +321,15 @@ export function useLessonAudioEngine({
   }, []);
 
   const stopCurrentSource = useCallback(() => {
+    const ctx = ctxRef.current;
+    const gain = masterGainRef.current;
+    if (ctx && gain) {
+      try {
+        gain.gain.cancelScheduledValues(ctx.currentTime);
+        // 5ms click-free fade to silence for immediate Stop/interruption drain
+        gain.gain.setTargetAtTime(0, ctx.currentTime, 0.005);
+      } catch {}
+    }
     const src = activeSourceRef.current;
     if (src) {
       src.onended = null;
@@ -251,11 +341,20 @@ export function useLessonAudioEngine({
       } catch {}
       activeSourceRef.current = null;
     }
+    const mediaEl = mediaElRef.current;
+    if (mediaEl) {
+      mediaEl.onended = null;
+      try {
+        mediaEl.pause();
+      } catch {}
+    }
+    mediaSourceActiveRef.current = false;
   }, []);
 
   // Pre-fetch & decode ready section WAVs in priority order starting from activeSectionIndex
   useEffect(() => {
     let cancelled = false;
+    const abortController = new AbortController();
     const order: number[] = [];
     for (let i = activeSectionIndex; i < sections.length; i++) order.push(i);
     for (let i = 0; i < activeSectionIndex; i++) order.push(i);
@@ -278,7 +377,7 @@ export function useLessonAudioEngine({
         if (buffersRef.current.has(url) || fetchingRef.current.has(url)) continue;
         fetchingRef.current.add(url);
         try {
-          const resp = await fetch(url);
+          const resp = await fetch(url, { signal: abortController.signal });
           if (cancelled) return;
           if (!resp.ok) {
             failedUrlsRef.current.add(url);
@@ -290,6 +389,14 @@ export function useLessonAudioEngine({
           const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
           if (cancelled) return;
           buffersRef.current.set(url, decoded);
+          if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+            if (!blobUrlsRef.current.has(url)) {
+              const blobUrl = URL.createObjectURL(
+                new Blob([arrayBuf], { type: "audio/wav" })
+              );
+              blobUrlsRef.current.set(url, blobUrl);
+            }
+          }
           setDecodedReadyCount(buffersRef.current.size);
         } catch {
           if (cancelled) return;
@@ -303,6 +410,7 @@ export function useLessonAudioEngine({
 
     return () => {
       cancelled = true;
+      abortController.abort();
     };
   }, [sections, activeSectionIndex, ensureContext]);
 
@@ -350,28 +458,17 @@ export function useLessonAudioEngine({
           );
         }
         const safeOffset = Math.max(0, Math.min(buf.duration - 0.05, startOffsetSec));
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        src.playbackRate.value = speedRef.current;
-        const analyser = ensureAnalyser(ctx);
-        src.connect(analyser);
+        const myGen = playbackGenRef.current;
+        const { gain } = ensureOutputChain(ctx);
+        try {
+          gain.gain.cancelScheduledValues(ctx.currentTime);
+          gain.gain.setValueAtTime(1, ctx.currentTime);
+        } catch {}
 
-        const when = ctx.currentTime;
-        sectionStartCtxTimeRef.current = when;
-        offsetAtStartSecRef.current = safeOffset;
-        activeIndexRef.current = index;
-        activeSourceRef.current = src;
-        isVirtualClockRef.current = false;
-        isPlayingRef.current = true;
-        setActiveSectionIndex(index);
-        setSectionElapsedMs(Math.round(safeOffset * 1000));
-        setIsVirtualClock(false);
-        setAudioError(false);
-        setIsPlaying(true);
-
-        src.onended = () => {
-          if (activeSourceRef.current !== src) return;
+        const finishSection = () => {
+          if (playbackGenRef.current !== myGen) return;
           activeSourceRef.current = null;
+          mediaSourceActiveRef.current = false;
           const nextIdx = index + 1;
           if (nextIdx < sectionsRef.current.length) {
             activeIndexRef.current = nextIdx;
@@ -379,19 +476,97 @@ export function useLessonAudioEngine({
             setSectionElapsedMs(0);
             offsetAtStartSecRef.current = 0;
             virtualElapsedMsRef.current = 0;
-            startSectionPlayback(nextIdx, 0);
+            startSectionPlaybackRef.current(nextIdx, 0);
           } else {
             isPlayingRef.current = false;
             isVirtualClockRef.current = false;
             setIsPlaying(false);
             setIsVirtualClock(false);
             setWantAutoPlay(false);
+            setHasCompletedLecture(true);
             setSectionElapsedMs(Math.round(buf.duration * 1000));
             onReachEndRef.current();
           }
         };
 
-        src.start(when, safeOffset);
+        // Prefer pitch-preserving HTMLAudioElement backed by Blob URL when supported
+        const blobUrl = url ? blobUrlsRef.current.get(url) : undefined;
+        let startedViaMediaEl = false;
+        if (
+          blobUrl &&
+          typeof document !== "undefined" &&
+          typeof ctx.createMediaElementSource === "function"
+        ) {
+          try {
+            let mediaEl = mediaElRef.current;
+            if (!mediaEl) {
+              mediaEl = document.createElement("audio");
+              mediaEl.preload = "auto";
+              mediaEl.crossOrigin = "anonymous";
+              mediaElRef.current = mediaEl;
+            }
+            if (!mediaSourceNodeRef.current) {
+              const srcNode = ctx.createMediaElementSource(mediaEl);
+              srcNode.connect(gain);
+              mediaSourceNodeRef.current = srcNode;
+            }
+            const shouldUpdateSrc = mediaUrlActiveRef.current !== blobUrl;
+            if (shouldUpdateSrc) {
+              mediaUrlActiveRef.current = blobUrl;
+            }
+            mediaDurationSecRef.current = buf.duration;
+            mediaSourceActiveRef.current = true;
+            const supportsPreserve = startMediaElementPlayback({
+              mediaEl,
+              blobUrl,
+              shouldUpdateSrc,
+              safeOffset,
+              playbackRate: speedRef.current,
+              onEnded: finishSection,
+              onError: () => {
+                if (playbackGenRef.current === myGen) {
+                  mediaSourceActiveRef.current = false;
+                  setAudioError(true);
+                  isPlayingRef.current = false;
+                  setIsPlaying(false);
+                }
+              },
+            });
+            setPreservesPitchSupported(supportsPreserve);
+            startedViaMediaEl = true;
+          } catch {
+            mediaSourceActiveRef.current = false;
+            setPreservesPitchSupported(false);
+          }
+        }
+
+        if (!startedViaMediaEl) {
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          src.playbackRate.value = speedRef.current;
+          src.connect(gain);
+
+          const when = ctx.currentTime;
+          sectionStartCtxTimeRef.current = when;
+          offsetAtStartSecRef.current = safeOffset;
+          activeSourceRef.current = src;
+          src.onended = () => {
+            if (activeSourceRef.current !== src) return;
+            finishSection();
+          };
+          src.start(when, safeOffset);
+          setPreservesPitchSupported(false);
+        }
+
+        activeIndexRef.current = index;
+        isVirtualClockRef.current = false;
+        isPlayingRef.current = true;
+        setHasCompletedLecture(false);
+        setActiveSectionIndex(index);
+        setSectionElapsedMs(Math.round(safeOffset * 1000));
+        setIsVirtualClock(false);
+        setAudioError(false);
+        setIsPlaying(true);
         return true;
       }
 
@@ -437,8 +612,12 @@ export function useLessonAudioEngine({
       setIsPlaying(true);
       return true;
     },
-    [ensureAnalyser, ensureContext, stopCurrentSource]
+    [ensureOutputChain, ensureContext, stopCurrentSource]
   );
+
+  useEffect(() => {
+    startSectionPlaybackRef.current = startSectionPlayback;
+  }, [startSectionPlayback]);
 
   // Auto-start active section when its decoded AudioBuffer / AudioContext becomes ready
   useEffect(() => {
@@ -488,6 +667,7 @@ export function useLessonAudioEngine({
     const handleExclusive = (e: Event) => {
       const detail = (e as CustomEvent<{ source?: string }>).detail;
       if (detail?.source === "live-voice" && isPlayingRef.current) {
+        bumpGeneration();
         stopCurrentSource();
         isPlayingRef.current = false;
         isVirtualClockRef.current = false;
@@ -498,10 +678,15 @@ export function useLessonAudioEngine({
     };
     window.addEventListener("ascleon:audio-exclusive", handleExclusive);
     return () => window.removeEventListener("ascleon:audio-exclusive", handleExclusive);
-  }, [stopCurrentSource]);
+  }, [bumpGeneration, stopCurrentSource]);
 
   // Keep live playbackRate updated without stopping playback
   useEffect(() => {
+    const mediaEl = mediaElRef.current;
+    if (mediaEl && mediaSourceActiveRef.current && isPlayingRef.current && !isVirtualClockRef.current) {
+      mediaEl.playbackRate = playbackSpeed;
+      return;
+    }
     const src = activeSourceRef.current;
     const ctx = ctxRef.current;
     if (src && ctx && isPlayingRef.current && !isVirtualClockRef.current) {
@@ -514,7 +699,7 @@ export function useLessonAudioEngine({
     }
   }, [playbackSpeed]);
 
-  // 60fps master clock loop (AudioContext clock OR Virtual Reading Clock)
+  // 60fps master clock loop (AudioContext / MediaElement clock compensated for output latency, OR Virtual Reading Clock)
   useEffect(() => {
     if (!isPlaying) {
       if (rafRef.current !== null) {
@@ -540,13 +725,14 @@ export function useLessonAudioEngine({
             offsetAtStartSecRef.current = 0;
             setActiveSectionIndex(nextIdx);
             setSectionElapsedMs(0);
-            startSectionPlayback(nextIdx, 0);
+            startSectionPlaybackRef.current(nextIdx, 0);
           } else {
             isPlayingRef.current = false;
             isVirtualClockRef.current = false;
             setIsPlaying(false);
             setIsVirtualClock(false);
             setWantAutoPlay(false);
+            setHasCompletedLecture(true);
             setSectionElapsedMs(totalMs);
             onReachEndRef.current();
             return;
@@ -556,13 +742,32 @@ export function useLessonAudioEngine({
         }
       } else {
         const ctx = ctxRef.current;
-        const src = activeSourceRef.current;
-        if (ctx && src && isPlayingRef.current) {
-          const elapsedSec =
-            offsetAtStartSecRef.current +
-            (ctx.currentTime - sectionStartCtxTimeRef.current) * speedRef.current;
-          const durMs = (src.buffer?.duration || 10) * 1000;
-          setSectionElapsedMs(Math.max(0, Math.min(durMs, Math.round(elapsedSec * 1000))));
+        const mediaEl = mediaElRef.current;
+        const outputLatencySec = ctx
+          ? Math.min(
+              0.25,
+              Math.max(
+                0,
+                (ctx as AudioContext & { outputLatency?: number }).outputLatency ||
+                  ctx.baseLatency ||
+                  0
+              )
+            )
+          : 0;
+        if (mediaEl && mediaSourceActiveRef.current && isPlayingRef.current) {
+          const rawSec = mediaEl.currentTime - outputLatencySec * speedRef.current;
+          const durMs = (mediaDurationSecRef.current || mediaEl.duration || 10) * 1000;
+          setSectionElapsedMs(Math.max(0, Math.min(durMs, Math.round(rawSec * 1000))));
+        } else {
+          const src = activeSourceRef.current;
+          if (ctx && src && isPlayingRef.current) {
+            const elapsedSec =
+              offsetAtStartSecRef.current +
+              (ctx.currentTime - sectionStartCtxTimeRef.current) * speedRef.current -
+              outputLatencySec * speedRef.current;
+            const durMs = (src.buffer?.duration || 10) * 1000;
+            setSectionElapsedMs(Math.max(0, Math.min(durMs, Math.round(elapsedSec * 1000))));
+          }
         }
       }
       rafRef.current = requestAnimationFrame(tick);
@@ -580,9 +785,26 @@ export function useLessonAudioEngine({
 
   // Cleanup on unmount
   useEffect(() => {
+    const blobUrls = blobUrlsRef.current;
     return () => {
       stopCurrentSource();
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      if (mediaSourceNodeRef.current) {
+        try {
+          mediaSourceNodeRef.current.disconnect();
+        } catch {}
+        mediaSourceNodeRef.current = null;
+      }
+      if (mediaElRef.current) {
+        mediaElRef.current.src = "";
+        mediaElRef.current = null;
+      }
+      for (const blobUrl of blobUrls.values()) {
+        try {
+          URL.revokeObjectURL(blobUrl);
+        } catch {}
+      }
+      blobUrls.clear();
       if (ctxRef.current) {
         ctxRef.current.close().catch(() => {});
         ctxRef.current = null;
@@ -591,10 +813,14 @@ export function useLessonAudioEngine({
   }, [stopCurrentSource]);
 
   const pause = useCallback(() => {
+    bumpGeneration();
     setWantAutoPlay(false);
     if (isVirtualClockRef.current && isPlayingRef.current) {
       offsetAtStartSecRef.current = virtualElapsedMsRef.current / 1000;
       setSectionElapsedMs(Math.round(virtualElapsedMsRef.current));
+    } else if (mediaElRef.current && mediaSourceActiveRef.current && isPlayingRef.current) {
+      offsetAtStartSecRef.current = Math.max(0, mediaElRef.current.currentTime);
+      setSectionElapsedMs(Math.round(offsetAtStartSecRef.current * 1000));
     } else if (ctxRef.current && isPlayingRef.current) {
       const elapsedSec =
         offsetAtStartSecRef.current +
@@ -607,7 +833,7 @@ export function useLessonAudioEngine({
     isVirtualClockRef.current = false;
     setIsPlaying(false);
     setIsVirtualClock(false);
-  }, [stopCurrentSource]);
+  }, [bumpGeneration, stopCurrentSource]);
 
   const togglePlay = useCallback(() => {
     const ctx = ensureContext();
@@ -656,6 +882,8 @@ export function useLessonAudioEngine({
   }, [ensureContext, pause, startSectionPlayback]);
 
   const restart = useCallback(() => {
+    bumpGeneration();
+    setHasCompletedLecture(false);
     const ctx = ensureContext();
     stopCurrentSource();
     isPlayingRef.current = false;
@@ -679,10 +907,12 @@ export function useLessonAudioEngine({
       return;
     }
     startSectionPlayback(0, 0);
-  }, [ensureContext, stopCurrentSource, startSectionPlayback]);
+  }, [bumpGeneration, ensureContext, stopCurrentSource, startSectionPlayback]);
 
   const selectSection = useCallback(
     (index: number) => {
+      bumpGeneration();
+      setHasCompletedLecture(false);
       const ctx = ensureContext();
       stopCurrentSource();
       isPlayingRef.current = false;
@@ -707,21 +937,27 @@ export function useLessonAudioEngine({
       }
       startSectionPlayback(index, 0);
     },
-    [ensureContext, stopCurrentSource, startSectionPlayback]
+    [bumpGeneration, ensureContext, stopCurrentSource, startSectionPlayback]
   );
 
-  const activeSec = sections[activeSectionIndex];
-  const activeUrl = activeSec?.audioUrl;
-  const activeBuf = activeUrl ? buffersRef.current.get(activeUrl) : undefined;
-  const activeExpectedMs = getSectionDurationMs(activeSec);
-  const activeReadiness = getAudioPlaybackReadiness(activeSec, {
-    hasDecodedBuffer: Boolean(activeBuf),
-    isUrlFailed: Boolean(activeUrl && failedUrlsRef.current.has(activeUrl)),
-    isBufferTooShort: Boolean(
-      activeBuf && activeBuf.duration < 0.6 && activeExpectedMs >= 2500
-    ),
-    audioContextState: ctxRef.current?.state ?? "none",
-  });
+  useEffect(() => {
+    const activeSec = sections[activeSectionIndex];
+    const activeUrl = activeSec?.audioUrl;
+    const activeBuf = activeUrl ? buffersRef.current.get(activeUrl) : undefined;
+    const activeExpectedMs = getSectionDurationMs(activeSec);
+    const nextReadiness = getAudioPlaybackReadiness(activeSec, {
+      hasDecodedBuffer: Boolean(activeBuf),
+      isUrlFailed: Boolean(activeUrl && failedUrlsRef.current.has(activeUrl)),
+      isBufferTooShort: Boolean(
+        activeBuf && activeBuf.duration < 0.6 && activeExpectedMs >= 2500
+      ),
+      audioContextState: ctxRef.current?.state ?? "none",
+    });
+    const raf = window.requestAnimationFrame(() => {
+      setActiveReadiness(nextReadiness);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [sections, activeSectionIndex, decodedReadyCount, failedUrlCount, ctxStateSeq]);
 
   const clearFailedUrl = useCallback((url?: string) => {
     if (url) {
@@ -735,10 +971,19 @@ export function useLessonAudioEngine({
   }, []);
 
   const retryPlayback = useCallback(() => {
+    bumpGeneration();
+    setHasCompletedLecture(false);
     const activeSecNow = sectionsRef.current[activeIndexRef.current];
     if (activeSecNow?.audioUrl) {
       failedUrlsRef.current.delete(activeSecNow.audioUrl);
       buffersRef.current.delete(activeSecNow.audioUrl);
+      const oldBlob = blobUrlsRef.current.get(activeSecNow.audioUrl);
+      if (oldBlob) {
+        try {
+          URL.revokeObjectURL(oldBlob);
+        } catch {}
+        blobUrlsRef.current.delete(activeSecNow.audioUrl);
+      }
     } else {
       failedUrlsRef.current.clear();
     }
@@ -763,18 +1008,21 @@ export function useLessonAudioEngine({
     }
     setCtxStateSeq((n) => n + 1);
     startSectionPlayback(activeIndexRef.current, offsetAtStartSecRef.current);
-  }, [ensureContext, startSectionPlayback]);
+  }, [bumpGeneration, ensureContext, startSectionPlayback]);
 
   const enableSilentMode = useCallback(() => {
+    bumpGeneration();
     setSilentOptIn(true);
     silentOptInRef.current = true;
     setAudioError(false);
     setWantAutoPlay(true);
     startSectionPlayback(activeIndexRef.current, offsetAtStartSecRef.current);
-  }, [startSectionPlayback]);
+  }, [bumpGeneration, startSectionPlayback]);
 
   const seekTo = useCallback(
     (offsetMs: number) => {
+      bumpGeneration();
+      setHasCompletedLecture(false);
       const clampedMs = Math.max(0, Math.round(offsetMs));
       const idx = activeIndexRef.current;
       const sec = sectionsRef.current[idx];
@@ -788,7 +1036,7 @@ export function useLessonAudioEngine({
         startSectionPlayback(idx, offsetSec);
       }
     },
-    [startSectionPlayback]
+    [bumpGeneration, startSectionPlayback]
   );
 
   const isBuffering =
@@ -803,6 +1051,20 @@ export function useLessonAudioEngine({
     !isOverview &&
     activeReadiness === "unlock-audio";
 
+  const playbackStatus: LessonPlaybackStatus = hasCompletedLecture
+    ? "completed"
+    : audioError
+      ? "error"
+      : needsAudioUnlock
+        ? "needs_unlock"
+        : isBuffering
+          ? "buffering"
+          : isPlaying
+            ? "playing"
+            : sectionElapsedMs > 0
+              ? "paused"
+              : "idle";
+
   return {
     activeSectionIndex,
     sectionElapsedMs,
@@ -812,6 +1074,9 @@ export function useLessonAudioEngine({
     isVirtualClock,
     audioError,
     decodedReadyCount,
+    playbackGeneration,
+    playbackStatus,
+    preservesPitch: preservesPitchSupported,
     getLiveAudioLevels,
     clearFailedUrl,
     retryPlayback,

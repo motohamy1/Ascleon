@@ -12,6 +12,8 @@ import {
   synthesizeLecturerBeatAudio,
 } from "@/lib/lecturer/bilingual-voice";
 import { getLecturerAccess } from "@/lib/lecturer/feature-gate";
+import { resolveProfessorFeatureFlags } from "@/lib/lecturer/professor/flags";
+import { mergeClientScopedPages } from "@/lib/lecturer/live-director";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
 import type { LectureOutlineItem, LectureSectionSpec } from "@/types/lecturer";
@@ -21,6 +23,23 @@ export const maxDuration = 60;
 const CompileSectionSchema = z.object({
   sectionIndex: z.number().int().min(0).max(20),
   forceRetryAudio: z.boolean().optional(),
+  professorFlags: z
+    .object({
+      professorStage: z.boolean().optional(),
+      professorVoiceV2: z.boolean().optional(),
+      professorPreciseTiming: z.boolean().optional(),
+      professorRigV2: z.boolean().optional(),
+    })
+    .optional(),
+  clientScopedPages: z
+    .array(
+      z.object({
+        pageNumber: z.number().int().min(1).max(10000),
+        content: z.string().max(4000),
+      })
+    )
+    .max(25)
+    .optional(),
 });
 
 export async function POST(
@@ -55,7 +74,13 @@ export async function POST(
       return NextResponse.json({ error: "Invalid sectionIndex" }, { status: 400 });
     }
 
-    const { sectionIndex, forceRetryAudio = false } = parsed.data;
+    const {
+      sectionIndex,
+      forceRetryAudio = false,
+      professorFlags: clientFlags,
+      clientScopedPages,
+    } = parsed.data;
+    const profFlags = resolveProfessorFeatureFlags(clientFlags);
     await connectToDatabase();
 
     const session = await LectureSession.findById(sessionId).lean();
@@ -105,20 +130,42 @@ export async function POST(
           sectionIndex,
           narration: narrationText,
           language: session.language,
+          arabicDialect: session.arabicDialect || "egyptian",
           voiceId: resolveProfessorVoiceId(session.voiceId),
           preferredModel: session.pinnedTtsModel,
           strictPin: Boolean(session.pinnedTtsModel),
+          useVoiceV2: profFlags.professorVoiceV2,
+          ...(profFlags.professorPreciseTiming &&
+          Array.isArray(teachingCues) &&
+          teachingCues.length > 0
+            ? {
+                cueIds: teachingCues.map((c) => c.id),
+                cueTexts: teachingCues.map((c) => c.spokenText),
+              }
+            : {}),
         });
         const usedModel = audioResult.model;
 
         let healedSection: LectureSectionSpec;
         if (Array.isArray(teachingCues) && teachingCues.length > 0) {
+          const anchorEntries =
+            audioResult.cueAnchorMap?.cues.length === teachingCues.length
+              ? audioResult.cueAnchorMap.cues
+              : null;
           const weights = teachingCues.map((c) =>
             Math.max(1, c.spokenText.split(/\s+/).filter(Boolean).length)
           );
           const totalWeight = weights.reduce((a, b) => a + b, 0);
           let cursorMs = 0;
           const updatedTeachingCues = teachingCues.map((cue, idx) => {
+            if (anchorEntries) {
+              return {
+                ...cue,
+                startMs: anchorEntries[idx].startMs,
+                endMs: anchorEntries[idx].endMs,
+                timingConfidence: audioResult.cueAnchorMap!.confidence,
+              };
+            }
             const isLast = idx === teachingCues.length - 1;
             const sliceMs = isLast
               ? Math.max(500, audioResult.audioDurationMs - cursorMs)
@@ -126,7 +173,7 @@ export async function POST(
             const startMs = cursorMs;
             const endMs = Math.min(audioResult.audioDurationMs, startMs + sliceMs);
             cursorMs = endMs;
-            return { ...cue, startMs, endMs };
+            return { ...cue, startMs, endMs, timingConfidence: "estimated" as const };
           });
           const updatedCues = updatedTeachingCues.map((cue, idx) => ({
             segmentId: `sec-${sectionIndex}-cue-${idx}`,
@@ -142,6 +189,16 @@ export async function POST(
             audioDurationMs: audioResult.audioDurationMs,
             audioStatus: "ready",
             cues: updatedCues,
+            ...(audioResult.cueAnchorMap ? { cueAnchorMap: audioResult.cueAnchorMap } : {}),
+            timingProvenance: audioResult.timingProvenance ?? "estimated",
+            voiceProfileMeta: {
+              provider: audioResult.provider || "gemini",
+              model: audioResult.model,
+              voiceId: audioResult.voiceId,
+              language: session.language,
+              arabicDialect: session.arabicDialect || "egyptian",
+              ...(audioResult.fallbackReason ? { fallbackReason: audioResult.fallbackReason } : {}),
+            },
           };
         } else {
           healedSection = {
@@ -154,6 +211,15 @@ export async function POST(
               narrationText,
               audioResult.audioDurationMs
             ),
+            timingProvenance: audioResult.timingProvenance ?? "estimated",
+            voiceProfileMeta: {
+              provider: audioResult.provider || "gemini",
+              model: audioResult.model,
+              voiceId: audioResult.voiceId,
+              language: session.language,
+              arabicDialect: session.arabicDialect || "egyptian",
+              ...(audioResult.fallbackReason ? { fallbackReason: audioResult.fallbackReason } : {}),
+            },
           };
         }
 
@@ -218,18 +284,61 @@ export async function POST(
     ).lean();
 
     if (!leaseAcquired) {
-      // Another worker is compiling this exact beat — wait briefly & return if ready
-      await new Promise((r) => setTimeout(r, 1500));
-      const refreshed = await LessonBoard.findById(board._id).lean();
-      const refreshedSec =
-        ((refreshed?.sections?.[sectionIndex] as unknown) as LectureSectionSpec | undefined) || null;
-      if (refreshedSec && refreshedSec.status === "ready") {
-        return NextResponse.json({ section: refreshedSec, cached: true });
+      // Another worker is compiling this exact beat — poll cleanly up to 24s before returning or taking over
+      const waitDeadline = Date.now() + 24_000;
+      while (Date.now() < waitDeadline) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const refreshed = await LessonBoard.findById(board._id).lean();
+        const refreshedSec =
+          ((refreshed?.sections?.[sectionIndex] as unknown) as LectureSectionSpec | undefined) || null;
+        if (refreshedSec && refreshedSec.status === "ready") {
+          return NextResponse.json({ section: refreshedSec, cached: true });
+        }
+        const leases = (refreshed?.compileLeases || {}) as Record<string, Date | string | undefined>;
+        const activeLeaseRaw = leases[String(sectionIndex)];
+        const activeLeaseMs = activeLeaseRaw ? new Date(activeLeaseRaw).getTime() : 0;
+        if (!activeLeaseMs || activeLeaseMs < Date.now()) {
+          break;
+        }
+      }
+
+      const finalCheck = await LessonBoard.findById(board._id).lean();
+      const finalSec =
+        ((finalCheck?.sections?.[sectionIndex] as unknown) as LectureSectionSpec | undefined) || null;
+      if (finalSec && finalSec.status === "ready") {
+        return NextResponse.json({ section: finalSec, cached: true });
+      }
+      const leases = (finalCheck?.compileLeases || {}) as Record<string, Date | string | undefined>;
+      const activeLeaseRaw = leases[String(sectionIndex)];
+      const activeLeaseMs = activeLeaseRaw ? new Date(activeLeaseRaw).getTime() : 0;
+      if (activeLeaseMs && activeLeaseMs >= Date.now()) {
+        return NextResponse.json(
+          { error: "Beat is still preparing — please retry in a moment.", retryable: true },
+          { status: 409 }
+        );
+      }
+      // Lease expired without completing; re-claim once before compiling
+      const reclaimed = await LessonBoard.findOneAndUpdate(
+        {
+          _id: board._id,
+          $or: [
+            { [leaseField]: { $exists: false } },
+            { [leaseField]: { $lt: new Date() } },
+          ],
+        },
+        { $set: { [leaseField]: new Date(Date.now() + 45_000) } },
+        { returnDocument: "after" }
+      ).lean();
+      if (!reclaimed) {
+        return NextResponse.json(
+          { error: "Beat is currently being prepared.", retryable: true },
+          { status: 409 }
+        );
       }
     }
 
     try {
-      const [book, segments] = await Promise.all([
+      const [book, segmentsRaw] = await Promise.all([
         Book.findById(session.bookId).select("title").lean(),
         BookSegment.find({
           bookId: session.bookId,
@@ -242,6 +351,15 @@ export async function POST(
           .select("pageNumber content headings clinicalEntities goldStandards")
           .lean(),
       ]);
+      const segments = clientScopedPages?.length
+        ? mergeClientScopedPages(
+            segmentsRaw,
+            clientScopedPages,
+            session.scope.startPage,
+            session.scope.endPage,
+            true
+          )
+        : segmentsRaw;
 
       const fullOutline = (session.outline as LectureOutlineItem[]) || [];
       const priorSections = Array.isArray(board.sections)
@@ -270,9 +388,11 @@ export async function POST(
         bookTitle: book?.title || board.bookTitle || "Study Source",
         scope: session.scope,
         language: session.language,
+        arabicDialect: session.arabicDialect || "egyptian",
         voiceId: resolveProfessorVoiceId(session.voiceId),
         preferredModel: session.pinnedTtsModel,
         segments,
+        professorFlags: profFlags,
       });
 
       await LessonBoard.updateOne(

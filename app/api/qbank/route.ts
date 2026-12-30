@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { GoogleGenAI } from "@google/genai";
-import { buildLanguageDirective, StudyLanguage } from "@/lib/language";
+import { StudyLanguage } from "@/lib/language";
+import { buildLanguageDirective } from "@/lib/ai/language-directive.server";
 import {
   clearModelCooldown,
   GEMINI_MODEL_CHAIN,
@@ -506,7 +507,7 @@ ${buildLanguageDirective(language as StudyLanguage, "json")}`;
               success: true,
               questions: parsed.map(shuffleQuestionOptions),
               citedPages,
-              source: `gemini:${candidateModel}`,
+              source: "ai_engine",
               creditsCharged: dynamicCost.total,
               creditsRemaining: creditCheck.remaining,
               creditBreakdown: dynamicCost.summary,
@@ -553,7 +554,7 @@ ${buildLanguageDirective(language as StudyLanguage, "json")}`;
               success: true,
               questions: parsed.map(shuffleQuestionOptions),
               citedPages,
-              source: "groq:openai/gpt-oss-120b",
+              source: "ai_engine",
               creditsCharged: dynamicCost.total,
               creditsRemaining: creditCheck.remaining,
               creditBreakdown: dynamicCost.summary,
@@ -600,7 +601,7 @@ ${buildLanguageDirective(language as StudyLanguage, "json")}`;
                 success: true,
                 questions: parsed.map(shuffleQuestionOptions),
                 citedPages,
-                source: `openrouter:${orModel}`,
+                source: "ai_engine",
                 creditsCharged: dynamicCost.total,
                 creditsRemaining: creditCheck.remaining,
                 creditBreakdown: dynamicCost.summary,

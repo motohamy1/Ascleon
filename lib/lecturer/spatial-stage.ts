@@ -11,16 +11,21 @@ import type {
   ThoughtWidgetSpec,
 } from "@/types/lecturer";
 
-export const STAGE_BEAT_STRIDE_X = 860;
+export const STAGE_BEAT_STRIDE_X = 1480;
+export const STAGE_STATION_HEADER_Y = -125;
 export const STAGE_BOARD_Y = 0;
-export const STAGE_THOUGHT_Y = -220;
-export const STAGE_CARD_Y = 390;
-export const STAGE_EXHIBIT_OFFSET_X = 415;
+export const STAGE_THOUGHT_Y = -260;
+export const STAGE_CARD_Y = 395;
+export const STAGE_EXHIBIT_OFFSET_X = 505;
 export const STAGE_EXHIBIT_Y = 0;
-export const STAGE_QUIZ_OFFSET_X = 415;
-export const STAGE_QUIZ_Y = 390;
-export const STAGE_DETOUR_BASE_Y = 740;
-export const STAGE_DETOUR_STEP_Y = 300;
+export const STAGE_CHART_OFFSET_X = 505;
+export const STAGE_CHART_Y = 395;
+export const STAGE_QUIZ_OFFSET_X = 505;
+export const STAGE_QUIZ_Y = 395;
+export const STAGE_DETOUR_BASE_Y = 810;
+export const STAGE_DETOUR_STEP_Y = 320;
+
+export type StationFocusRole = "active_target" | "active_sibling" | "inactive_station";
 
 export interface ActiveDirectorState {
   stageMode: LecturerCueStageMode;
@@ -80,23 +85,26 @@ export function resolveDirectorKeyframe(
       }
     }
 
+    const rawTarget = activeCue.focusTarget || `board-${sectionIndex}`;
     const shot: CameraShotKind = activeCue.socraticCheckIn
       ? "checkpoint_stage"
-      : stageMode === "direct_talk"
-        ? activeCue.thoughtBubble
-          ? "thought_idea"
-          : "doctor_closeup"
-        : activeCue.focusTarget?.startsWith("exhibit-")
+      : rawTarget.startsWith("exhibit-")
+        ? "exhibit_spotlight"
+        : rawTarget.startsWith("chart-")
           ? "exhibit_spotlight"
-          : activeCue.focusTarget?.startsWith("quiz-")
+          : rawTarget.startsWith("quiz-")
             ? "checkpoint_stage"
-            : "board_focus";
+            : rawTarget.startsWith("card-")
+              ? "board_focus"
+              : stageMode === "direct_talk" && activeCue.thoughtBubble
+                ? "thought_idea"
+                : "board_focus";
 
     return {
       stageMode,
       shot,
       gesture: activeCue.gesture,
-      focusTarget: activeCue.focusTarget || `board-${sectionIndex}`,
+      focusTarget: rawTarget,
       thoughtVisible: Boolean(activeCue.thoughtBubble),
       activeCueIndex: cueIdx,
       activeTeachingCue: activeCue,
@@ -137,28 +145,42 @@ export function resolveDirectorKeyframe(
   }
 
   if (f < 0.18) {
-    const showThought = Boolean(section?.thoughtWidget) && f >= 0.14;
-    return {
-      stageMode: "direct_talk",
-      shot: "doctor_closeup",
-      gesture: "podium_talk",
-      focusTarget: `board-${sectionIndex}`,
-      thoughtVisible: showThought,
-      activeCueIndex: 0,
-      activeTeachingCue: null,
-      activeThoughtBubble: showThought && section?.thoughtWidget ? section.thoughtWidget : null,
-      revealedOpCount: null,
-      socraticCheckIn: null,
-    };
-  }
-
-  if (f < 0.8) {
     return {
       stageMode: "board_mode",
       shot: "board_focus",
       gesture: "point_board",
       focusTarget: `board-${sectionIndex}`,
-      thoughtVisible: Boolean(section?.thoughtWidget),
+      thoughtVisible: false,
+      activeCueIndex: 0,
+      activeTeachingCue: null,
+      activeThoughtBubble: null,
+      revealedOpCount: null,
+      socraticCheckIn: null,
+    };
+  }
+
+  if (f < 0.65) {
+    return {
+      stageMode: "board_mode",
+      shot: "board_focus",
+      gesture: "point_board",
+      focusTarget: `board-${sectionIndex}`,
+      thoughtVisible: false,
+      activeCueIndex: 0,
+      activeTeachingCue: null,
+      activeThoughtBubble: null,
+      revealedOpCount: null,
+      socraticCheckIn: null,
+    };
+  }
+
+  if (section?.quizSpec && f >= 0.85) {
+    return {
+      stageMode: "board_mode",
+      shot: "checkpoint_stage",
+      gesture: "ask_student",
+      focusTarget: `quiz-${sectionIndex}`,
+      thoughtVisible: false,
       activeCueIndex: 0,
       activeTeachingCue: null,
       activeThoughtBubble: null,
@@ -169,10 +191,12 @@ export function resolveDirectorKeyframe(
 
   return {
     stageMode: "board_mode",
-    shot: "exhibit_spotlight",
-    gesture: "perch_card",
-    focusTarget: `card-${sectionIndex}`,
-    thoughtVisible: Boolean(section?.thoughtWidget),
+    shot: section?.layeredExhibit ? "exhibit_spotlight" : "board_focus",
+    gesture: section?.layeredExhibit ? "climb_exhibit" : "point_board",
+    focusTarget: section?.layeredExhibit
+      ? `exhibit-${sectionIndex}`
+      : `card-${sectionIndex}`,
+    thoughtVisible: false,
     activeCueIndex: 0,
     activeTeachingCue: null,
     activeThoughtBubble: null,
@@ -183,9 +207,39 @@ export function resolveDirectorKeyframe(
 
 export interface QuizAnswerPayload {
   sectionIndex: number;
-  isCorrect: boolean;
-  selectedOption: string;
   question: string;
+  selectedOption: string;
+  selectedIndex: number;
+  isCorrect: boolean;
+}
+
+function resolveFocusRole(params: {
+  nodeId: string;
+  stationIndex: number;
+  activeSectionIndex: number;
+  activeFocusTarget?: string | null;
+  isOverview?: boolean;
+}): StationFocusRole {
+  const { nodeId, stationIndex, activeSectionIndex, activeFocusTarget, isOverview } = params;
+  if (isOverview) return stationIndex === activeSectionIndex ? "active_target" : "active_sibling";
+  if (stationIndex !== activeSectionIndex) return "inactive_station";
+  if (activeFocusTarget && activeFocusTarget === nodeId) return "active_target";
+  if (!activeFocusTarget && nodeId === `board-${stationIndex}`) return "active_target";
+  return "active_sibling";
+}
+
+function stationFocusStyle(role: StationFocusRole): { opacity: number; filter?: string; transition: string } {
+  if (role === "active_target") {
+    return { opacity: 1, transition: "opacity 320ms ease, filter 320ms ease" };
+  }
+  if (role === "active_sibling") {
+    return { opacity: 0.78, transition: "opacity 320ms ease, filter 320ms ease" };
+  }
+  return {
+    opacity: 0.24,
+    filter: "saturate(0.45)",
+    transition: "opacity 320ms ease, filter 320ms ease",
+  };
 }
 
 export function buildSpatialStageGraph(params: {
@@ -194,7 +248,15 @@ export function buildSpatialStageGraph(params: {
   detourNodes: DetourNodeRecord[];
   activeSectionIndex: number;
   activeFraction: number;
+  activeCueProgress?: number;
+  activeFocusTarget?: string | null;
+  isOverview?: boolean;
   activeRevealedOpCount?: number | null;
+  activeRevealedOpIndices?: number[] | null;
+  activeOpIndex?: number | null;
+  activeMarkIdsByOpIndex?: Record<number, string[]>;
+  hideFutureAnswers?: boolean;
+  embeddedTeachingMode?: boolean;
   isPlaying: boolean;
   sessionId?: string | null;
   allowAiAnnotations?: boolean;
@@ -209,10 +271,18 @@ export function buildSpatialStageGraph(params: {
     detourNodes,
     activeSectionIndex,
     activeFraction,
+    activeCueProgress = 1,
+    activeFocusTarget = null,
+    isOverview = false,
     activeRevealedOpCount = null,
+    activeRevealedOpIndices = null,
+    activeOpIndex = null,
+    activeMarkIdsByOpIndex,
+    hideFutureAnswers = false,
+    embeddedTeachingMode = false,
     isPlaying,
-    sessionId,
-    allowAiAnnotations,
+    sessionId = null,
+    allowAiAnnotations = true,
     topicTitle,
     onExpandBoard,
     onJumpToSection,
@@ -227,56 +297,98 @@ export function buildSpatialStageGraph(params: {
     const sec = sections[i];
     const x = i * STAGE_BEAT_STRIDE_X;
     const isActive = i === activeSectionIndex;
+    const stationState: "past" | "active" | "upcoming" =
+      i < activeSectionIndex ? "past" : isActive ? "active" : "upcoming";
     const beatFraction =
       i < activeSectionIndex ? 1 : isActive ? Math.max(0, Math.min(1, activeFraction)) : 0;
 
+    // Station banner header node connecting the environmental journey left -> right
+    const headerId = `station-${i}`;
+    nodes.push({
+      id: headerId,
+      type: "stationHeader",
+      position: { x, y: STAGE_STATION_HEADER_Y },
+      style: isOverview
+        ? { opacity: 1, transition: "opacity 320ms ease" }
+        : stationFocusStyle(isActive ? "active_target" : "inactive_station"),
+      data: {
+        sectionIndex: i,
+        totalBeats: outline.length,
+        outlineItem: item,
+        stationState,
+        onJumpToSection,
+      },
+    });
+
+    if (i < outline.length - 1) {
+      edges.push({
+        id: `edge-journey-${i}-${i + 1}`,
+        source: headerId,
+        target: `station-${i + 1}`,
+        animated: isActive,
+        style: {
+          stroke:
+            i < activeSectionIndex
+              ? "#10B981"
+              : isActive
+                ? "#FF4C00"
+                : "rgba(148,163,184,0.35)",
+          strokeWidth: isActive ? 3.5 : 2,
+          strokeDasharray: i < activeSectionIndex ? undefined : "8 6",
+        },
+      });
+    }
+
     const boardId = `board-${i}`;
+    const boardFocus = resolveFocusRole({
+      nodeId: boardId,
+      stationIndex: i,
+      activeSectionIndex,
+      activeFocusTarget,
+      isOverview,
+    });
     nodes.push({
       id: boardId,
       type: "whiteboard",
       position: { x, y: STAGE_BOARD_Y },
+      style: stationFocusStyle(boardFocus),
       data: {
         sectionIndex: i,
         section: sec,
-        isActive,
+        isActive: isActive && boardFocus === "active_target",
+        stationActive: isActive,
+        focusRole: boardFocus,
         fraction: beatFraction,
+        activeCueProgress: isActive ? activeCueProgress : 1,
         revealedOpCount: isActive ? activeRevealedOpCount : null,
+        revealedOpIndices: isActive ? activeRevealedOpIndices : null,
+        activeOpIndex: isActive ? activeOpIndex : null,
+        markIdsByOpIndex: isActive ? activeMarkIdsByOpIndex : undefined,
+        embeddedTeachingMode,
         isPlaying: isActive && isPlaying,
         onExpandFocusStage: onExpandBoard ? () => onExpandBoard(i) : undefined,
       },
     });
 
-    if (sec?.thoughtWidget) {
-      const thoughtId = `thought-${i}`;
-      nodes.push({
-        id: thoughtId,
-        type: "thoughtBubble",
-        position: { x: x + 20, y: STAGE_THOUGHT_Y },
-        data: {
-          sectionIndex: i,
-          thought: sec.thoughtWidget,
-          isActive: isActive && beatFraction >= 0.14,
-        },
-      });
-      edges.push({
-        id: `edge-${boardId}-${thoughtId}`,
-        source: boardId,
-        sourceHandle: "top",
-        target: thoughtId,
-        style: { stroke: "rgba(249,115,22,0.45)", strokeDasharray: "4 4" },
-      });
-    }
-
     const cardId = `card-${i}`;
+    const cardFocus = resolveFocusRole({
+      nodeId: cardId,
+      stationIndex: i,
+      activeSectionIndex,
+      activeFocusTarget,
+      isOverview,
+    });
     nodes.push({
       id: cardId,
       type: "explanationCard",
       position: { x, y: STAGE_CARD_Y },
+      style: stationFocusStyle(cardFocus),
       data: {
         sectionIndex: i,
         outlineItem: item,
         section: sec,
-        isActive,
+        isActive: isActive && cardFocus === "active_target",
+        focusRole: cardFocus,
         allowAiAnnotations,
         sessionId,
         onJumpToSection,
@@ -287,67 +399,106 @@ export function buildSpatialStageGraph(params: {
       source: boardId,
       sourceHandle: "bottom",
       target: cardId,
-      style: { stroke: "rgba(148,163,184,0.45)" },
+      style: { stroke: isActive ? "rgba(255,76,0,0.45)" : "rgba(148,163,184,0.28)" },
     });
 
-    if (sec?.layeredExhibit) {
+    const hasExhibit = Boolean(sec?.layeredExhibit && sec.layeredExhibit.kind !== "whiteboard");
+    if (hasExhibit && sec?.layeredExhibit) {
       const exhibitId = `exhibit-${i}`;
-      if (sec.layeredExhibit.kind === "anatomy_3d" && sec.layeredExhibit.organKey) {
-        nodes.push({
-          id: exhibitId,
-          type: "anatomy3d",
-          position: { x: x + STAGE_EXHIBIT_OFFSET_X, y: STAGE_EXHIBIT_Y },
-          data: {
-            isActive,
-            artifact: {
-              id: exhibitId,
-              kind: "anatomy_3d",
-              title: sec.layeredExhibit.title,
-              pageAnchor: sec.pageAnchor,
-              createdAt: "",
-              caption: sec.layeredExhibit.caption,
-              anatomy3dSpec: {
-                organKey: sec.layeredExhibit.organKey,
-                subtitle: sec.layeredExhibit.caption,
-              },
-            },
-          },
-        });
-      } else {
-        nodes.push({
-          id: exhibitId,
-          type: "layeredExhibit",
-          position: { x: x + STAGE_EXHIBIT_OFFSET_X, y: STAGE_EXHIBIT_Y },
-          data: {
-            sectionIndex: i,
-            exhibit: sec.layeredExhibit,
-            figureRef: sec.figureRef,
-            pageAnchor: sec.pageAnchor,
-            isActive,
-            fraction: beatFraction,
-          },
-        });
-      }
+      const exhibitFocus = resolveFocusRole({
+        nodeId: exhibitId,
+        stationIndex: i,
+        activeSectionIndex,
+        activeFocusTarget,
+        isOverview,
+      });
+      nodes.push({
+        id: exhibitId,
+        type: "layeredExhibit",
+        position: { x: x + STAGE_EXHIBIT_OFFSET_X, y: STAGE_EXHIBIT_Y },
+        style: stationFocusStyle(exhibitFocus),
+        data: {
+          sectionIndex: i,
+          exhibit: sec.layeredExhibit,
+          figureRef: sec.figureRef,
+          pageAnchor: sec.pageAnchor,
+          isActive: isActive && exhibitFocus === "active_target",
+          fraction: beatFraction,
+        },
+      });
       edges.push({
         id: `edge-${boardId}-${exhibitId}`,
         source: boardId,
         target: exhibitId,
-        style: { stroke: "rgba(249,115,22,0.5)", strokeDasharray: "4 4" },
+        style: {
+          stroke: isActive ? "rgba(255,76,0,0.5)" : "rgba(148,163,184,0.28)",
+          strokeDasharray: "4 4",
+        },
       });
     }
 
-    if (sec?.quizSpec) {
+    const hasChart = Boolean(sec?.chartSpec && sec.chartSpec.series.length > 0);
+    const hasQuiz = Boolean(sec?.quizSpec);
+    if (hasChart && sec?.chartSpec) {
+      const chartId = `chart-${i}`;
+      const chartFocus = resolveFocusRole({
+        nodeId: chartId,
+        stationIndex: i,
+        activeSectionIndex,
+        activeFocusTarget,
+        isOverview,
+      });
+      nodes.push({
+        id: chartId,
+        type: "infographicChart",
+        position: {
+          x: x + STAGE_CHART_OFFSET_X,
+          y: hasExhibit ? STAGE_CHART_Y : STAGE_EXHIBIT_Y,
+        },
+        style: stationFocusStyle(chartFocus),
+        data: {
+          sectionIndex: i,
+          isActive: isActive && chartFocus === "active_target",
+          artifact: {
+            id: chartId,
+            kind: "infographic_chart",
+            title: sec.title,
+            pageAnchor: sec.pageAnchor,
+            createdAt: "",
+            chartSpec: sec.chartSpec,
+          },
+        },
+      });
+      edges.push({
+        id: `edge-${boardId}-${chartId}`,
+        source: boardId,
+        target: chartId,
+        style: { stroke: isActive ? "rgba(255,76,0,0.4)" : "rgba(148,163,184,0.25)", strokeDasharray: "4 4" },
+      });
+    }
+
+    if (hasQuiz && sec?.quizSpec) {
       const quizId = `quiz-${i}`;
+      const quizFocus = resolveFocusRole({
+        nodeId: quizId,
+        stationIndex: i,
+        activeSectionIndex,
+        activeFocusTarget,
+        isOverview,
+      });
+      const quizY = hasChart && hasExhibit ? STAGE_QUIZ_Y + 335 : STAGE_QUIZ_Y;
       nodes.push({
         id: quizId,
         type: "quiz",
-        position: { x: x + STAGE_QUIZ_OFFSET_X, y: STAGE_QUIZ_Y },
+        position: { x: x + STAGE_QUIZ_OFFSET_X, y: quizY },
+        style: stationFocusStyle(quizFocus),
         data: {
           sectionIndex: i,
           section: sec,
           sessionId,
           topicTitle: topicTitle || item.title,
-          isActive,
+          isActive: isActive && quizFocus === "active_target",
+          hideFutureAnswers: isActive ? hideFutureAnswers : false,
           onAnswerSectionQuiz,
         },
       });
@@ -355,20 +506,7 @@ export function buildSpatialStageGraph(params: {
         id: `edge-${boardId}-${quizId}`,
         source: boardId,
         target: quizId,
-        style: { stroke: "rgba(249,115,22,0.45)", strokeDasharray: "4 4" },
-      });
-    }
-
-    if (i < outline.length - 1) {
-      edges.push({
-        id: `edge-rail-${i}-${i + 1}`,
-        source: boardId,
-        target: `board-${i + 1}`,
-        animated: isActive,
-        style: {
-          stroke: isActive ? "#F97316" : "rgba(148,163,184,0.5)",
-          strokeWidth: isActive ? 2.5 : 1.5,
-        },
+        style: { stroke: isActive ? "rgba(255,76,0,0.45)" : "rgba(148,163,184,0.25)", strokeDasharray: "4 4" },
       });
     }
   }
@@ -380,6 +518,7 @@ export function buildSpatialStageGraph(params: {
     stackCounts.set(parentIdx, stackIdx + 1);
 
     const detourId = `detour-${detour.id}`;
+    const isParentActive = parentIdx === activeSectionIndex;
     nodes.push({
       id: detourId,
       type: "detour",
@@ -387,6 +526,7 @@ export function buildSpatialStageGraph(params: {
         x: parentIdx * STAGE_BEAT_STRIDE_X,
         y: STAGE_DETOUR_BASE_Y + stackIdx * STAGE_DETOUR_STEP_Y,
       },
+      style: stationFocusStyle(isParentActive ? "active_sibling" : "inactive_station"),
       data: { detour },
     });
     edges.push({
@@ -413,7 +553,6 @@ export function computeCameraTargetForShot(params: {
     shot,
     sectionIndex,
     totalBeats,
-    hasThought = false,
     hasQuiz = false,
     hasExhibit = false,
   } = params;
@@ -422,21 +561,19 @@ export function computeCameraTargetForShot(params: {
 
   switch (shot) {
     case "doctor_closeup":
-      return { x: baseX + 190, y: 120, zoom: 0.92 };
     case "thought_idea":
-      return { x: baseX + 200, y: hasThought ? -90 : 80, zoom: 1.04 };
     case "board_focus":
-      return { x: baseX + 190, y: 145, zoom: 1.12 };
+      return { x: baseX + 230, y: 145, zoom: 1.05 };
     case "exhibit_spotlight":
       return hasExhibit
-        ? { x: baseX + 605, y: 155, zoom: 1.08 }
-        : { x: baseX + 190, y: 490, zoom: 1.04 };
+        ? { x: baseX + 700, y: 145, zoom: 1.02 }
+        : { x: baseX + 230, y: 495, zoom: 1.0 };
     case "checkpoint_stage":
-      return { x: baseX + (hasQuiz ? 585 : 190), y: hasQuiz ? 490 : 270, zoom: 1.06 };
+      return { x: baseX + (hasQuiz ? 700 : 230), y: hasQuiz ? 520 : 270, zoom: 1.0 };
     case "journey_overview": {
       const count = Math.max(1, totalBeats);
-      const centerX = ((count - 1) * STAGE_BEAT_STRIDE_X) / 2 + 190;
-      return { x: centerX, y: 210, zoom: 0.56 };
+      const centerX = ((count - 1) * STAGE_BEAT_STRIDE_X) / 2 + 450;
+      return { x: centerX, y: 200, zoom: Math.max(0.32, Math.min(0.62, 1.35 / count)) };
     }
   }
 }

@@ -1,5 +1,5 @@
 import { Document, model, models, Schema } from "mongoose";
-import type { StudyLanguage } from "@/lib/language";
+import type { ArabicDialect, StudyLanguage } from "@/lib/language";
 import type {
   DetourNodeRecord,
   LectureOutlineItem,
@@ -20,6 +20,7 @@ export interface ILectureSessionDocument extends Document {
   scopeHash: string;
   scope: LectureScope;
   language: StudyLanguage;
+  arabicDialect?: ArabicDialect;
   voiceId: string;
   pinnedTtsModel?: string;
   outline: LectureOutlineItem[];
@@ -47,6 +48,7 @@ const LectureSessionSchema = new Schema<ILectureSessionDocument>(
     scopeHash: { type: String, required: true },
     scope: { type: Schema.Types.Mixed, required: true },
     language: { type: String, enum: ["en", "ar", "mixed"], default: "en" },
+    arabicDialect: { type: String, enum: ["egyptian", "msa"], default: "egyptian" },
     voiceId: { type: String, required: true },
     pinnedTtsModel: { type: String },
     outline: { type: Schema.Types.Mixed, default: [] },

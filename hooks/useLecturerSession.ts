@@ -7,9 +7,8 @@ import { useLiveVoice } from "@/hooks/useLiveVoice";
 import type { StudyLanguage } from "@/lib/language";
 import {
   formatPrewarmedManifest,
-  LECTURER_DIRECTOR_TOOL_DECLARATIONS,
   materializeArtifactFromToolCall,
-} from "@/lib/lecturer/live-director";
+} from "@/lib/lecturer/artifact-client";
 import { DEFAULT_LECTURER_VOICE } from "@/lib/voice-config";
 import type { InkStroke } from "@/lib/board/prng-sketch";
 import type { BeatVectorData } from "@/types/whiteboard-video";
@@ -169,13 +168,27 @@ export function useLecturerSession(
   const [activeQuestion, setActiveQuestion] = useState<ActiveLecturerQuestion | null>(null);
   const [questionWaitHint, setQuestionWaitHint] = useState(false);
   const [isLectureComplete, setIsLectureComplete] = useState(false);
+  const [stepProgressByArtifactId, setStepProgressByArtifactId] = useState<
+    Record<string, { maxStep: number; activeStep: number }>
+  >({});
+  const [activeMarkId, setActiveMarkId] = useState<string | null>(null);
+  const [activePdfQuote, setActivePdfQuote] = useState<{
+    pageNumber: number;
+    quote: string;
+  } | null>(null);
   const [isFollowing, setIsFollowing] = useState(true);
   const [isTextDetourOpen, setIsTextDetourOpen] = useState(false);
   const [isUserNoteOpen, setIsUserNoteOpen] = useState(false);
   const [pendingStudyPrompt, setPendingStudyPrompt] = useState<PendingStudyPrompt | null>(null);
   const [billingError, setBillingError] = useState<LecturerBillingError | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [fallbackPageText, setFallbackPageText] = useState<string>("");
+  const [fallbackPageData, setFallbackPageData] = useState<{
+    page: number;
+    text: string;
+  } | null>(null);
+  const [clientScopedPages, setClientScopedPages] = useState<
+    Array<{ pageNumber: number; content: string }>
+  >([]);
 
   const prewarmedBankRef = useRef<PrewarmedAssetBank | null>(null);
   const continueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -239,19 +252,22 @@ export function useLecturerSession(
 
   const activeDigestText = useMemo(() => {
     const seg = scopedSegments.find((s) => s.pageNumber === currentPage);
-    return (seg?.textSnippet || fallbackPageText || "").trim();
-  }, [scopedSegments, currentPage, fallbackPageText]);
+    const fallback =
+      fallbackPageData && fallbackPageData.page === currentPage
+        ? fallbackPageData.text
+        : "";
+    return (seg?.textSnippet || fallback || "").trim();
+  }, [scopedSegments, currentPage, fallbackPageData]);
 
   useEffect(() => {
     const seg = scopedSegments.find((s) => s.pageNumber === currentPage);
     if (seg?.textSnippet) {
-      setFallbackPageText("");
       return;
     }
     let cancelled = false;
     void pdfViewerRef.current?.extractPageText(currentPage).then((txt) => {
       if (!cancelled && txt) {
-        setFallbackPageText(txt.slice(0, 2000));
+        setFallbackPageData({ page: currentPage, text: txt.slice(0, 2000) });
       }
     });
     return () => {
@@ -260,8 +276,7 @@ export function useLecturerSession(
   }, [currentPage, scopedSegments, pdfViewerRef]);
 
   const extraDeclarations = useMemo(
-    () =>
-      LECTURER_DIRECTOR_TOOL_DECLARATIONS as ReadonlyArray<Record<string, unknown>>,
+    () => [] as ReadonlyArray<Record<string, unknown>>,
     []
   );
 
@@ -270,10 +285,10 @@ export function useLecturerSession(
       voiceName: voiceId,
       language,
       permissions,
-      isMicMuted: prevMicMutedRef.current,
-      clientScopedPages: clientScopedPagesRef.current,
+      isMicMuted: true,
+      clientScopedPages,
     }),
-    [voiceId, language, permissions]
+    [voiceId, language, permissions, clientScopedPages]
   );
 
   const liveVoiceRef = useRef<ReturnType<typeof useLiveVoice> | null>(null);
@@ -564,6 +579,62 @@ export function useLecturerSession(
         };
       }
 
+      if (name === "focus_teaching_step") {
+        const rawStep = Math.max(0, Math.round(Number(args.stepIndex) || 0));
+        const requestedId =
+          typeof args.artifactId === "string" && args.artifactId.trim()
+            ? args.artifactId.trim()
+            : "";
+        const targetArtifact =
+          (requestedId
+            ? canvasItemsRef.current.find((a) => a.id === requestedId)
+            : undefined) ||
+          [...canvasItemsRef.current].reverse().find((a) => a.kind === "whiteboard") ||
+          canvasItemsRef.current[canvasItemsRef.current.length - 1];
+
+        if (targetArtifact) {
+          setActiveArtifactId(targetArtifact.id);
+          setStepProgressByArtifactId((prev) => {
+            const cur = prev[targetArtifact.id];
+            return {
+              ...prev,
+              [targetArtifact.id]: {
+                maxStep: Math.max(cur?.maxStep ?? 0, rawStep),
+                activeStep: rawStep,
+              },
+            };
+          });
+          setActiveMarkId(`${targetArtifact.id}-op-${rawStep}`);
+        }
+
+        const rawPage = Number(args.pdfPage);
+        const quote = typeof args.pdfQuote === "string" ? args.pdfQuote.trim() : "";
+        if (Number.isFinite(rawPage) && rawPage >= 1) {
+          const clampedPage = clampPageToScope(rawPage);
+          if (permissionsRef.current.syncPdfPages) {
+            pdfViewerRef.current?.jumpToPage(clampedPage);
+            onNavigateToPage(clampedPage);
+          }
+          if (quote) {
+            setActivePdfQuote({ pageNumber: clampedPage, quote });
+            pdfViewerRef.current?.highlightTemporaryQuote?.(clampedPage, quote);
+          }
+        } else if (quote) {
+          setActivePdfQuote({ pageNumber: currentPageRef.current, quote });
+          pdfViewerRef.current?.highlightTemporaryQuote?.(currentPageRef.current, quote);
+        }
+
+        return {
+          __scheduling: "SILENT",
+          output: {
+            ok: true,
+            artifactId: targetArtifact?.id || null,
+            stepIndex: rawStep,
+            activeMarkId: targetArtifact ? `${targetArtifact.id}-op-${rawStep}` : null,
+          },
+        };
+      }
+
       if (name === "ask_student_question") {
         const question = String(args.question || "").trim();
         if (!question) {
@@ -709,6 +780,15 @@ export function useLecturerSession(
         setCanvasItems((prev) => [...prev, artifact]);
         canvasItemsRef.current = [...canvasItemsRef.current, artifact];
         setActiveArtifactId(artifact.id);
+        setActiveMarkId(
+          artifact.kind === "whiteboard" ? `${artifact.id}-op-0` : artifact.id
+        );
+        if (artifact.kind === "whiteboard") {
+          setStepProgressByArtifactId((prev) => ({
+            ...prev,
+            [artifact.id]: { maxStep: 0, activeStep: 0 },
+          }));
+        }
         setStageModeState("canvas_focus");
         stageModeRef.current = "canvas_focus";
 
@@ -1322,6 +1402,7 @@ export function useLecturerSession(
 
         const clientPages = await collectClientScopedPages(sessionDto.scope);
         clientScopedPagesRef.current = clientPages;
+        setClientScopedPages(clientPages);
 
         void triggerBackgroundPrewarm(sessionDto._id, clientPages);
 
@@ -1806,6 +1887,11 @@ export function useLecturerSession(
     activeQuestionRef.current = null;
     setQuestionWaitHint(false);
     setIsDoctorSpotlight(false);
+    setIsLectureComplete(false);
+    setStepProgressByArtifactId({});
+    setActiveMarkId(null);
+    setActivePdfQuote(null);
+    pdfViewerRef.current?.highlightTemporaryQuote?.(0, null);
   }, [
     cancelContinueTimer,
     cancelNoiseRecoveryTimer,
@@ -1828,6 +1914,10 @@ export function useLecturerSession(
     canvasItems,
     activeArtifactId,
     setActiveArtifactId,
+    stepProgressByArtifactId,
+    activeMarkId,
+    activePdfQuote,
+    isLectureComplete,
     permissions,
     updatePermissions,
     isPaused,

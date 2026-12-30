@@ -89,10 +89,10 @@ describe("Phase 2: Spatial Stage Layout, Director Keyframes & Camera Math", () =
       socraticCheckIn: null,
     });
 
-    // Fallback without directorTrack
-    expect(resolveDirectorKeyframe(undefined, 0.1, 2).shot).toBe("doctor_closeup");
+    // Fallback without directorTrack stays cleanly on the station board (no floating thought popup)
+    expect(resolveDirectorKeyframe(undefined, 0.1, 2).shot).toBe("board_focus");
     expect(resolveDirectorKeyframe(undefined, 0.5, 2).shot).toBe("board_focus");
-    expect(resolveDirectorKeyframe(undefined, 0.9, 2).shot).toBe("exhibit_spotlight");
+    expect(resolveDirectorKeyframe(undefined, 0.9, 2).shot).toBe("board_focus");
   });
 
   it("resolves exact millisecond teachingCues switching between direct_talk and board_mode", () => {
@@ -222,7 +222,8 @@ describe("Phase 2: Spatial Stage Layout, Director Keyframes & Camera Math", () =
       x: STAGE_BEAT_STRIDE_X,
       y: STAGE_BOARD_Y,
     });
-    expect(nodes.find((n) => n.id === "thought-0")?.position).toEqual({ x: 20, y: STAGE_THOUGHT_Y });
+    expect(nodes.find((n) => n.id === "thought-0")).toBeUndefined();
+    expect(nodes.find((n) => n.id === "station-0")).toBeDefined();
     expect(nodes.find((n) => n.id === "card-0")?.position).toEqual({ x: 0, y: STAGE_CARD_Y });
     expect(nodes.find((n) => n.id === "exhibit-0")?.position).toEqual({
       x: STAGE_EXHIBIT_OFFSET_X,
@@ -242,8 +243,7 @@ describe("Phase 2: Spatial Stage Layout, Director Keyframes & Camera Math", () =
       y: STAGE_DETOUR_BASE_Y + STAGE_DETOUR_STEP_Y,
     });
 
-    expect(edges.some((e) => e.source === "board-0" && e.target === "board-1")).toBe(true);
-    expect(edges.some((e) => e.source === "board-0" && e.target === "thought-0")).toBe(true);
+    expect(edges.some((e) => e.source === "station-0" && e.target === "station-1")).toBe(true);
     expect(edges.some((e) => e.source === "card-0" && e.target === "detour-d2")).toBe(true);
   });
 
@@ -253,8 +253,8 @@ describe("Phase 2: Spatial Stage Layout, Director Keyframes & Camera Math", () =
       sectionIndex: 1,
       totalBeats: 4,
     });
-    expect(closeup.x).toBe(STAGE_BEAT_STRIDE_X + 190);
-    expect(closeup.zoom).toBe(0.92);
+    expect(closeup.x).toBe(STAGE_BEAT_STRIDE_X + 230);
+    expect(closeup.zoom).toBe(1.05);
 
     const thought = computeCameraTargetForShot({
       shot: "thought_idea",
@@ -262,14 +262,14 @@ describe("Phase 2: Spatial Stage Layout, Director Keyframes & Camera Math", () =
       totalBeats: 4,
       hasThought: true,
     });
-    expect(thought.y).toBe(-90);
+    expect(thought.y).toBe(145);
 
     const board = computeCameraTargetForShot({
       shot: "board_focus",
       sectionIndex: 2,
       totalBeats: 4,
     });
-    expect(board.zoom).toBe(1.12);
+    expect(board.zoom).toBe(1.05);
 
     const exhibit = computeCameraTargetForShot({
       shot: "exhibit_spotlight",
@@ -277,8 +277,8 @@ describe("Phase 2: Spatial Stage Layout, Director Keyframes & Camera Math", () =
       totalBeats: 4,
       hasExhibit: true,
     });
-    expect(exhibit.x).toBe(605);
-    expect(exhibit.y).toBe(155);
+    expect(exhibit.x).toBe(700);
+    expect(exhibit.y).toBe(145);
 
     const checkpoint = computeCameraTargetForShot({
       shot: "checkpoint_stage",
@@ -286,15 +286,15 @@ describe("Phase 2: Spatial Stage Layout, Director Keyframes & Camera Math", () =
       totalBeats: 4,
       hasQuiz: true,
     });
-    expect(checkpoint.x).toBe(585);
-    expect(checkpoint.y).toBe(490);
+    expect(checkpoint.x).toBe(700);
+    expect(checkpoint.y).toBe(520);
 
     const overview = computeCameraTargetForShot({
       shot: "journey_overview",
       sectionIndex: 0,
       totalBeats: 3,
     });
-    expect(overview.x).toBe(STAGE_BEAT_STRIDE_X + 190);
-    expect(overview.zoom).toBe(0.56);
+    expect(overview.x).toBe(STAGE_BEAT_STRIDE_X + 450);
+    expect(overview.zoom).toBe(0.45);
   });
 });

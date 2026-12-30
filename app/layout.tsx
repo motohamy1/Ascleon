@@ -5,6 +5,8 @@ import "./globals.css";
 import Navbar from "@/components/Navbar";
 import { ClerkProvider } from "@clerk/nextjs";
 import { Toaster } from "@/components/ui/sonner";
+import { Analytics } from "@vercel/analytics/next";
+import { AiRuntimeProvider } from "@/components/security/AiRuntimeProvider";
 
 const ibmPlexSerif = IBM_Plex_Serif({
     variable: "--font-ibm-plex-serif",
@@ -180,10 +182,13 @@ export default function RootLayout({
             },
           }}
         >
-          <Navbar />
-          {children}
-          <Toaster />
+          <AiRuntimeProvider>
+            <Navbar />
+            {children}
+            <Toaster />
+          </AiRuntimeProvider>
         </ClerkProvider>
+        <Analytics />
       </body>
     </html>
   );

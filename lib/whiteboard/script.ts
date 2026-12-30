@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { buildLanguageDirective, StudyLanguage } from "@/lib/language";
+import { StudyLanguage } from "@/lib/language";
+import { buildLanguageDirective } from "@/lib/ai/language-directive.server";
 import { BeatLabel, BoardSlot, WhiteboardBeat } from "@/types/whiteboard-video";
 import { callStructuredJson } from "./ai-client";
 import { ResolvedWhiteboardSource } from "./source";

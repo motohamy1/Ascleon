@@ -15,6 +15,7 @@ interface QuizNodeProps {
     sessionId?: string | null;
     topicTitle?: string;
     isActive?: boolean;
+    hideFutureAnswers?: boolean;
     onAddNote?: (artifact: LiveCanvasArtifact) => void;
     onSelectOption?: (
       artifactId: string,
@@ -45,9 +46,10 @@ export function QuizNode({ data }: QuizNodeProps) {
 
   const isAnswered = selectedIdx !== null;
   const isCorrect = selectedIdx === quiz.correctIndex;
+  const isLockedUntilReady = Boolean(data.hideFutureAnswers && !isAnswered);
 
   const handleSelect = (idx: number) => {
-    if (isAnswered) return;
+    if (isAnswered || isLockedUntilReady) return;
     setLocalSelectedIdx(idx);
     const correct = idx === quiz.correctIndex;
     const optionText = quiz.options[idx] || "";
@@ -136,9 +138,9 @@ export function QuizNode({ data }: QuizNodeProps) {
             <button
               key={idx}
               type="button"
-              disabled={isAnswered}
+              disabled={isAnswered || isLockedUntilReady}
               onClick={() => handleSelect(idx)}
-              className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors disabled:cursor-default ${cls}`}
+              className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors disabled:cursor-default disabled:opacity-65 ${cls}`}
             >
               <span>
                 <BiDiText text={opt} />

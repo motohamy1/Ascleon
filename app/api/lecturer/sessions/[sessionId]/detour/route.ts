@@ -101,6 +101,7 @@ export async function POST(
         beatSummary: outlineItem?.clinicalPhase || "clinical_pearl",
         pageText: seg?.content || "",
         language: session.language,
+        arabicDialect: session.arabicDialect || "egyptian",
         parentSectionIndex,
       });
     }

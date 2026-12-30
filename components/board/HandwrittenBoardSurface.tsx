@@ -44,6 +44,11 @@ interface HandwrittenBoardSurfaceProps {
   isPlaying: boolean;
   isPosterFull?: boolean;
   activeNodeId?: string | null;
+  revealedOpIndices?: number[] | null;
+  activeOpIndex?: number | null;
+  targetPrefix?: string;
+  markIdsByOpIndex?: Record<number, string[]>;
+  hideEmbeddedZoomControls?: boolean;
   autoFollow?: boolean;
   inkTool?: InkTool;
   inkColor?: string;
@@ -108,6 +113,8 @@ interface MeasuredTextNodeProps {
   progress: number;
   isActiveNode: boolean;
   fontsReadySeq: number;
+  targetPrefix?: string;
+  markIdsByOpIndex?: Record<number, string[]>;
 }
 
 function MeasuredTextNode({
@@ -115,6 +122,8 @@ function MeasuredTextNode({
   progress,
   isActiveNode,
   fontsReadySeq,
+  targetPrefix,
+  markIdsByOpIndex,
 }: MeasuredTextNodeProps) {
   const spanRef = useRef<HTMLSpanElement | null>(null);
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -154,11 +163,23 @@ function MeasuredTextNode({
     ? Math.max(9.5, Math.round(prim.fontSize * 0.86))
     : prim.fontSize;
 
+  const opId =
+    targetPrefix && typeof prim.opIndex === "number"
+      ? `${targetPrefix}-op-${prim.opIndex}`
+      : undefined;
+  const markId =
+    typeof prim.opIndex === "number"
+      ? markIdsByOpIndex?.[prim.opIndex]?.[0] || opId
+      : undefined;
+
   return (
     <div
       ref={boxRef}
       dir={isRtl ? "rtl" : "ltr"}
       data-board-text="true"
+      data-op-index={prim.opIndex}
+      data-professor-op-id={opId}
+      data-professor-mark-id={markId}
       style={{
         position: "absolute",
         left: `${(prim.x / BOARD.w) * 100}%`,
@@ -216,9 +237,13 @@ function MeasuredTextNode({
 function KaTeXFormulaNode({
   prim,
   progress,
+  targetPrefix,
+  markIdsByOpIndex,
 }: {
   prim: Extract<BoardPrimitive, { k: "formula" }>;
   progress: number;
+  targetPrefix?: string;
+  markIdsByOpIndex?: Record<number, string[]>;
 }) {
   const html = useMemo(() => {
     try {
@@ -233,8 +258,19 @@ function KaTeXFormulaNode({
 
   if (progress <= 0.02) return null;
 
+  const opId =
+    targetPrefix && typeof prim.opIndex === "number"
+      ? `${targetPrefix}-op-${prim.opIndex}`
+      : undefined;
+  const markId =
+    typeof prim.opIndex === "number"
+      ? markIdsByOpIndex?.[prim.opIndex]?.[0] || opId
+      : undefined;
+
   return (
     <div
+      data-professor-op-id={opId}
+      data-professor-mark-id={markId}
       style={{
         position: "absolute",
         left: `${(prim.x / BOARD.w) * 100}%`,
@@ -265,6 +301,11 @@ export const HandwrittenBoardSurface = forwardRef<
     isPlaying,
     isPosterFull = false,
     activeNodeId = null,
+    revealedOpIndices = null,
+    activeOpIndex = null,
+    targetPrefix,
+    markIdsByOpIndex,
+    hideEmbeddedZoomControls = false,
     autoFollow = true,
     inkTool = "none",
     inkColor = "#1D4ED8",
@@ -441,8 +482,10 @@ export const HandwrittenBoardSurface = forwardRef<
       revealAt(layout, fraction, {
         isPosterFull,
         activeNodeId,
+        revealedOpIndices,
+        activeOpIndex,
       }),
-    [layout, fraction, isPosterFull, activeNodeId]
+    [layout, fraction, isPosterFull, activeNodeId, revealedOpIndices, activeOpIndex]
   );
 
   const paintCanvasNow = useCallback(
@@ -461,11 +504,13 @@ export const HandwrittenBoardSurface = forwardRef<
         fraction,
         isPosterFull,
         activeNodeId,
+        revealedOpIndices,
+        activeOpIndex,
         includeTextForExport,
         studentInk: allInk,
       });
     },
-    [layout, fraction, isPosterFull, activeNodeId, inkPresent]
+    [layout, fraction, isPosterFull, activeNodeId, revealedOpIndices, activeOpIndex, inkPresent]
   );
 
   useEffect(() => {
@@ -693,11 +738,21 @@ export const HandwrittenBoardSurface = forwardRef<
                 progress={p}
                 isActiveNode={Boolean(activeNodeId && prim.nodeId === activeNodeId)}
                 fontsReadySeq={fontsReadySeq}
+                targetPrefix={targetPrefix}
+                markIdsByOpIndex={markIdsByOpIndex}
               />
             );
           }
           if (prim.k === "formula") {
-            return <KaTeXFormulaNode key={prim.id} prim={prim} progress={p} />;
+            return (
+              <KaTeXFormulaNode
+                key={prim.id}
+                prim={prim}
+                progress={p}
+                targetPrefix={targetPrefix}
+                markIdsByOpIndex={markIdsByOpIndex}
+              />
+            );
           }
           if (prim.k === "badge" && p > 0.45 && prim.page) {
             return (
@@ -745,7 +800,8 @@ export const HandwrittenBoardSurface = forwardRef<
         )}
       </div>
 
-      {/* Subtle Floating 2D Camera Zoom / Follow Controls */}
+      {/* Subtle Floating 2D Camera Zoom / Follow Controls (hidden in embedded professor mode) */}
+      {!hideEmbeddedZoomControls && (
       <div
         onPointerDown={(e) => e.stopPropagation()}
         className="absolute bottom-2 right-2 z-20 flex items-center gap-1 rounded-full border border-slate-300/90 bg-white/92 px-1.5 py-0.5 text-[9.5px] font-mono font-bold text-slate-700 shadow-xs backdrop-blur-xs"
@@ -801,6 +857,7 @@ export const HandwrittenBoardSurface = forwardRef<
           </button>
         )}
       </div>
+      )}
     </div>
   );
 });

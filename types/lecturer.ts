@@ -1,10 +1,88 @@
 import z from "zod";
 import type { BoardOp } from "./lesson-board";
 import type { BeatVectorData } from "./whiteboard-video";
-import type { StudyLanguage } from "@/lib/language";
+import type { ArabicDialect, StudyLanguage } from "@/lib/language";
 import type { InkStroke } from "@/lib/board/prng-sketch";
 
 export const LECTURER_LIVE_PIPELINE_VERSION = 5;
+export const PROFESSOR_SCHEMA_VERSION = 1;
+
+export type ProfessorClaimRelation =
+  | "distinguishes"
+  | "causes"
+  | "indicates"
+  | "qualifies"
+  | "contraindicates"
+  | "sequence"
+  | "alternative";
+
+export interface ProfessorClaimAlternative {
+  condition: string;
+  outcome: string;
+}
+
+export interface ProfessorClaim {
+  id: string;
+  subject: string;
+  relation: ProfessorClaimRelation;
+  statement: string;
+  qualifiers: string[];
+  negation?: boolean;
+  exception?: string;
+  alternatives?: ProfessorClaimAlternative[];
+  evidenceIds: string[];
+  status?: "verified" | "quarantined" | "unverified";
+}
+
+export interface ProfessorEvidenceAnchor {
+  id: string;
+  bookId?: string;
+  physicalPageIndex: number;
+  displayedPageLabel?: string;
+  printedPage?: string;
+  quote: string;
+  normalizedQuote?: string;
+  contextBefore?: string;
+  contextAfter?: string;
+  charOffset?: number;
+  figureRectPct?: FigureRectPct;
+  status: "verified" | "ambiguous" | "unverified";
+}
+
+export type TimingProvenance = "provider_timestamps" | "energy_aligned" | "estimated";
+export type TimingConfidence = "measured" | "aligned" | "estimated" | "degraded";
+
+export interface CuePhraseAnchor {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface CueAnchorEntry {
+  cueId: string;
+  startMs: number;
+  endMs: number;
+  phrases?: CuePhraseAnchor[];
+}
+
+export interface CueAnchorMap {
+  version: 1;
+  audioHash: string;
+  normalizationVersion: number;
+  provenance: TimingProvenance;
+  confidence: TimingConfidence;
+  totalDurationMs: number;
+  cues: CueAnchorEntry[];
+}
+
+export interface ProfessorVoiceProfileMeta {
+  provider: string;
+  model: string;
+  voiceId: string;
+  language: StudyLanguage;
+  arabicDialect?: ArabicDialect;
+  fallbackReason?: string;
+}
 
 export interface ScopedPageDigest {
   pageNumber: number;
@@ -89,6 +167,9 @@ export const ExplanationCardSpecSchema = z.object({
   summary: z.string().trim().min(1),
   bullets: z.array(z.string().trim().min(1)).max(8),
   katexFormulas: z.array(z.string().trim().min(1)).max(4).optional(),
+  atypicalTwist: z.string().trim().min(1).max(400).optional(),
+  differentialDiscriminator: z.string().trim().min(1).max(320).optional(),
+  examTrap: z.string().trim().min(1).max(360).optional(),
 });
 
 export type ExplanationCardSpec = z.infer<typeof ExplanationCardSpecSchema>;
@@ -127,10 +208,10 @@ export type DoctorGestureKind = z.infer<typeof DoctorGestureKindSchema>;
 export type ExhibitKindV3 =
   | "whiteboard"
   | "pdf_figure"
+  | "concept_infographic"
   | "layered_illustration"
   | "analogy_comic"
-  | "clinical_chart"
-  | "anatomy_3d";
+  | "clinical_chart";
 
 export interface DirectorCueKeyframe {
   atFraction: number;
@@ -168,6 +249,10 @@ export const TeachingCueSchema = z.object({
   focusTarget: z.string().trim().max(80).optional(),
   thoughtBubble: ThoughtWidgetSpecSchema.optional(),
   revealOpIndices: z.array(z.number().int().min(0).max(12)).optional(),
+  revealMarkIds: z.array(z.string().trim().min(1).max(64)).optional(),
+  claimIds: z.array(z.string().trim().min(1).max(64)).optional(),
+  evidenceIds: z.array(z.string().trim().min(1).max(64)).optional(),
+  timingConfidence: z.enum(["measured", "aligned", "estimated", "degraded"]).optional(),
   socraticCheckIn: SocraticCheckInSpecSchema.optional(),
   pdfQuote: z.string().trim().max(240).optional(),
   startMs: z.number().int().min(0),
@@ -217,6 +302,7 @@ export interface LectureSectionSpec {
   exhibitKind?: ExhibitKindV3;
   visualPrompt?: string;
   layeredExhibit?: LayeredExhibitPayload;
+  chartSpec?: InfographicChartSpec;
   directorTrack?: DirectorCueKeyframe[];
   figureRef?: {
     pageNumber: number;
@@ -230,6 +316,12 @@ export interface LectureSectionSpec {
   audioStatus?: "ready" | "failed";
   cues?: LectureCue[];
   status?: "planned" | "compiling" | "ready" | "failed";
+  professorSchemaVersion?: number;
+  professorClaims?: ProfessorClaim[];
+  professorEvidence?: ProfessorEvidenceAnchor[];
+  cueAnchorMap?: CueAnchorMap;
+  timingProvenance?: TimingProvenance;
+  voiceProfileMeta?: ProfessorVoiceProfileMeta;
 }
 
 export interface DetourNodeRecord {
@@ -366,6 +458,7 @@ export interface LectureSessionDTO {
   scopeHash: string;
   scope: LectureScope;
   language: StudyLanguage;
+  arabicDialect?: ArabicDialect;
   voiceId: string;
   pinnedTtsModel?: string;
   currentSectionIndex: number;

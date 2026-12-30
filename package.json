@@ -7,7 +7,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "audit:client": "node scripts/audit-client-bundle.mjs",
+    "harden:client": "node scripts/harden-client.mjs",
+    "voice:agent": "npm --prefix packages/livekit-voice-agent run dev"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1161.0",
@@ -19,12 +22,15 @@
     "@types/pngjs": "^6.0.5",
     "@types/three": "^0.187.0",
     "@vapi-ai/web": "^2.7.1",
+    "@vercel/analytics": "^2.0.1",
     "@vercel/blob": "^2.3.1",
     "@xyflow/react": "^13.0.3",
     "class-variance-authority": "^0.7.1",
     "cloudinary": "^2.11.0",
     "clsx": "^2.1.1",
     "katex": "^0.19.1",
+    "livekit-client": "^2.26.3",
+    "livekit-server-sdk": "^2.21.0",
     "lucide-react": "^0.575.0",
     "mongodb": "^7.1.0",
     "mongoose": "^9.2.3",

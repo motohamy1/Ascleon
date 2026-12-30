@@ -9,6 +9,7 @@ import {
   Modality,
   Schema,
   StartSensitivity,
+  ThinkingLevel,
   Type,
 } from "@google/genai";
 import { auth } from "@clerk/nextjs/server";
@@ -28,6 +29,7 @@ import {
   VOICE_LIVE_TOOL_DECLARATIONS,
   VOICE_VAD_CONFIG,
 } from "@/lib/voice/mentor-engine";
+import { VOICE_COMPRESSION_CONFIG } from "@/lib/voice/mentor-ui";
 
 const StudyScopeSchema = z
   .object({
@@ -55,6 +57,7 @@ const VoiceTokenRequestSchema = z.object({
   authoritativeReferences: z.array(z.unknown()).max(20).optional().default([]),
   language: z.enum(["en", "ar", "mixed"]).optional().default("en"),
   teachingMode: z.enum(["tutor", "lecture", "viva"]).optional().default("tutor"),
+  answerDepth: z.enum(["quick", "normal", "deep"]).optional().default("normal"),
   studyScope: StudyScopeSchema,
   topicMap: z.array(TopicMapEntrySchema).max(60).optional().default([]),
   voiceName: z.string().max(80).optional().default(DEFAULT_LIVE_VOICE),
@@ -143,6 +146,7 @@ export async function POST(req: NextRequest) {
       authoritativeReferences,
       language,
       teachingMode,
+      answerDepth,
       studyScope,
       voiceName,
       noisyPlace,
@@ -241,6 +245,7 @@ export async function POST(req: NextRequest) {
       enrichedSnippet: enrichedContext?.groundingSnippet || "",
       language: language as StudyLanguage,
       teachingMode,
+      answerDepth,
     });
 
     const ai = new GoogleGenAI({
@@ -254,8 +259,8 @@ export async function POST(req: NextRequest) {
       ? { disabled: true }
       : {
           disabled: false,
-          startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
-          endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+          startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+          endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
           prefixPaddingMs: VOICE_VAD_CONFIG.prefixPaddingMs,
           silenceDurationMs: VOICE_VAD_CONFIG.silenceDurationMs,
         };
@@ -275,8 +280,14 @@ export async function POST(req: NextRequest) {
       realtimeInputConfig: {
         automaticActivityDetection,
       },
+      thinkingConfig: {
+        thinkingLevel: ThinkingLevel.MINIMAL,
+      },
       contextWindowCompression: {
-        slidingWindow: {},
+        triggerTokens: VOICE_COMPRESSION_CONFIG.triggerTokens,
+        slidingWindow: {
+          targetTokens: VOICE_COMPRESSION_CONFIG.slidingWindow.targetTokens,
+        },
       },
       sessionResumption: resumptionHandle ? { handle: resumptionHandle } : {},
       inputAudioTranscription: {},
@@ -290,18 +301,21 @@ export async function POST(req: NextRequest) {
 
     const liveModelName = LIVE_VOICE_MODEL;
 
-    try {
-      const token = await ai.authTokens.create({
+    const createConstrainedToken = (config: LiveConnectConfig) =>
+      ai.authTokens.create({
         config: {
           uses: 6,
           expireTime,
           newSessionExpireTime,
           liveConnectConstraints: {
             model: liveModelName,
-            config: liveConfig,
+            config,
           },
         },
       });
+
+    try {
+      const token = await createConstrainedToken(liveConfig);
 
       return NextResponse.json({
         token: token.name,
@@ -310,8 +324,9 @@ export async function POST(req: NextRequest) {
         voiceName,
         language,
         teachingMode,
+        answerDepth,
         noisyPlace: Boolean(noisyPlace),
-        systemInstruction: systemInstructionText,
+        transportMode: "constrained-ephemeral",
       });
     } catch (tokenErr: unknown) {
       return buildSafeErrorResponse("POST /api/voice/token:authTokens.create", tokenErr, {

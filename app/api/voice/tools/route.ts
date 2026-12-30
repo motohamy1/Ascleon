@@ -12,12 +12,16 @@ import { retrieveEnrichedContext } from "@/lib/ai/knowledge/knowledge-retriever"
 import { runStudyAgent } from "@/lib/ai/agent-harness";
 import { buildSafeErrorResponse } from "@/lib/security/error-handler";
 import { sanitizePlainText, sanitizeRichText } from "@/lib/security/sanitize";
+import { verifyVoiceAgentToken } from "@/lib/voice/agent-auth.server";
+import { getVoiceSessionContext } from "@/lib/voice/session-store.server";
+import { buildVoiceMentorSystemInstruction } from "@/lib/voice/mentor-engine";
 import type { EnrichedStudyContext } from "@/types/knowledge";
 
 export const maxDuration = 30;
 
 const VoiceToolsRequestSchema = z.object({
   tool: z.enum([
+    "bootstrap_session",
     "search_book_rag",
     "read_full_topic",
     "fetch_higher_authority_layer",
@@ -87,9 +91,63 @@ function buildEmptyEnriched(focalTopic: string): EnrichedStudyContext {
   };
 }
 
+const HIGHER_AUTHORITY_CACHE_MAX = 80;
+const HIGHER_AUTHORITY_CACHE_TTL_MS = 10 * 60 * 1000;
+const globalForVoiceToolCache = globalThis as typeof globalThis & {
+  __ascleonVoiceHigherAuthCache?: Map<
+    string,
+    { value: EnrichedStudyContext; expiresAt: number }
+  >;
+};
+const higherAuthCache =
+  globalForVoiceToolCache.__ascleonVoiceHigherAuthCache ??
+  (globalForVoiceToolCache.__ascleonVoiceHigherAuthCache = new Map());
+
+async function getCachedEnrichedContext(
+  opts: Parameters<typeof retrieveEnrichedContext>[0],
+  timeoutMs: number,
+  fallbackTopic: string
+): Promise<EnrichedStudyContext> {
+  const key =
+    typeof opts === "string"
+      ? opts.toLowerCase().slice(0, 180)
+      : `${opts.bookTitle || ""}|${opts.bookTopic || ""}|${opts.query || ""}`
+          .toLowerCase()
+          .slice(0, 220);
+  const now = Date.now();
+  const hit = higherAuthCache.get(key);
+  if (hit && hit.expiresAt > now) {
+    higherAuthCache.delete(key);
+    higherAuthCache.set(key, hit);
+    return hit.value;
+  }
+  const result = await withTimeout(
+    retrieveEnrichedContext(opts).catch(() => null),
+    timeoutMs,
+    null
+  );
+  if (!result) {
+    return buildEmptyEnriched(fallbackTopic);
+  }
+  if (higherAuthCache.size >= HIGHER_AUTHORITY_CACHE_MAX) {
+    const oldest = higherAuthCache.keys().next().value;
+    if (oldest !== undefined) higherAuthCache.delete(oldest);
+  }
+  higherAuthCache.set(key, { value: result, expiresAt: now + HIGHER_AUTHORITY_CACHE_TTL_MS });
+  return result;
+}
+
 export async function POST(req: NextRequest) {
   try {
-    const { userId } = await auth();
+    const agentHeader = req.headers.get("x-ascleon-agent-token");
+    const agentAuth = agentHeader ? verifyVoiceAgentToken(agentHeader) : null;
+    let userId: string | null = null;
+    if (agentAuth) {
+      userId = agentAuth.userId;
+    } else if (!agentHeader) {
+      const clerkAuth = await auth();
+      userId = clerkAuth.userId;
+    }
     if (!userId) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
@@ -113,6 +171,9 @@ export async function POST(req: NextRequest) {
         }
       : null;
     const bookId = (parsed.data.bookId || "").trim();
+    if (agentAuth?.bookId && bookId && agentAuth.bookId !== bookId) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     let resolvedBookTitle = sanitizePlainText(parsed.data.bookTitle, 240) || "Study Material";
     let resolvedBookTopic = sanitizePlainText(parsed.data.bookTopic, 160) || "";
     const livePageText = sanitizeRichText(parsed.data.livePageText, 25000);
@@ -140,7 +201,92 @@ export async function POST(req: NextRequest) {
     const bookRefs = extractBookRefNames(book);
 
     switch (tool) {
+      case "bootstrap_session": {
+        const voiceSessionId =
+          typeof args.voiceSessionId === "string" ? args.voiceSessionId.trim() : "";
+        const cached = voiceSessionId
+          ? getVoiceSessionContext(voiceSessionId, userId)
+          : null;
+        if (cached) {
+          return NextResponse.json({
+            success: true,
+            systemInstruction: cached.systemInstruction,
+            activePageText: cached.activePageText,
+            source: "cache",
+          });
+        }
+
+        const rawTeachingMode = String(args.teachingMode || "tutor");
+        const teachingMode =
+          rawTeachingMode === "lecture" || rawTeachingMode === "viva"
+            ? rawTeachingMode
+            : "tutor";
+        const rawAnswerDepth = String(args.answerDepth || "normal");
+        const answerDepth =
+          rawAnswerDepth === "quick" || rawAnswerDepth === "deep"
+            ? rawAnswerDepth
+            : "normal";
+
+        let fallbackPageText = livePageText.slice(0, 5000);
+        if (!fallbackPageText && bookId && mongoose.Types.ObjectId.isValid(bookId)) {
+          const seg = (await BookSegment.findOne({
+            bookId: new mongoose.Types.ObjectId(bookId),
+            pageNumber: activePage,
+          })
+            .select("content")
+            .lean<{ content?: string }>()
+            .catch(() => null));
+          if (seg?.content && !isPlaceholderPageText(seg.content)) {
+            fallbackPageText = seg.content.slice(0, 5000);
+          }
+        }
+
+        const enriched = await withTimeout(
+          retrieveEnrichedContext({
+            text: fallbackPageText,
+            query: normalizedScope?.topicTitle || "",
+            bookTitle: resolvedBookTitle,
+            bookTopic: resolvedBookTopic,
+            bookReferences: bookRefs,
+          }).catch(() => buildEmptyEnriched(normalizedScope?.topicTitle || resolvedBookTitle)),
+          1000,
+          buildEmptyEnriched(normalizedScope?.topicTitle || resolvedBookTitle)
+        );
+
+        const resolvedTopicMap = sanitizeTopicCandidates(
+          book?.blueprint?.topicMap?.topics
+        ).map((t) => ({
+          title: t.title,
+          startPage: t.startPage,
+          endPage: t.endPage,
+        }));
+
+        const rebuilt = buildVoiceMentorSystemInstruction({
+          bookTitle: resolvedBookTitle,
+          bookTopic: resolvedBookTopic,
+          pageNumber: activePage,
+          activeText: fallbackPageText,
+          studyScope: normalizedScope || undefined,
+          topicMap: resolvedTopicMap,
+          authoritativeReferences: Array.isArray(book?.blueprint?.authoritativeReferences)
+            ? book.blueprint.authoritativeReferences
+            : [],
+          enrichedSnippet: enriched.groundingSnippet || "",
+          language,
+          teachingMode,
+          answerDepth,
+        });
+
+        return NextResponse.json({
+          success: true,
+          systemInstruction: rebuilt.slice(0, 24000),
+          activePageText: fallbackPageText,
+          source: "rebuilt",
+        });
+      }
+
       case "search_book_rag": {
+        const startedAt = Date.now();
         const query = sanitizePlainText(String(args.query || ""), 400);
         if (!query) {
           return NextResponse.json(
@@ -153,34 +299,51 @@ export async function POST(req: NextRequest) {
           ? Math.max(1, Math.min(6, Math.round(rawTopK)))
           : 4;
 
-        const ragResult = await retrieveFromBookRAG({
-          bookId,
-          query,
-          scope: normalizedScope
-            ? {
-                type: normalizedScope.type,
-                startPage: normalizedScope.startPage,
-                endPage: normalizedScope.endPage,
-                topicTitle: normalizedScope.topicTitle,
-              }
-            : {
-                type: "range",
-                startPage: 1,
-                endPage: Math.max(1, book?.totalPages || 500),
-              },
-          activePage: normalizedScope
-            ? Math.max(normalizedScope.startPage, Math.min(normalizedScope.endPage, activePage))
-            : activePage,
-          livePageText,
-          topK,
-        });
+        const ragResult = await withTimeout(
+          retrieveFromBookRAG({
+            bookId,
+            query,
+            scope: normalizedScope
+              ? {
+                  type: normalizedScope.type,
+                  startPage: normalizedScope.startPage,
+                  endPage: normalizedScope.endPage,
+                  topicTitle: normalizedScope.topicTitle,
+                }
+              : {
+                  type: "range",
+                  startPage: 1,
+                  endPage: Math.max(1, book?.totalPages || 500),
+                },
+            activePage: normalizedScope
+              ? Math.max(normalizedScope.startPage, Math.min(normalizedScope.endPage, activePage))
+              : activePage,
+            livePageText,
+            topK,
+            embedTimeoutMs: 1200,
+            skipSecondaryEmbed: true,
+          }).catch(() => null),
+          2500,
+          null
+        );
+
+        if (!ragResult) {
+          return NextResponse.json({
+            success: true,
+            timedOutFallback: true,
+            citedPages: [activePage],
+            goldStandards: [],
+            context: livePageText.slice(0, 2200),
+            latencyMs: Date.now() - startedAt,
+          });
+        }
 
         return NextResponse.json({
           success: true,
           citedPages: ragResult.citedPages,
-          retrievalMode: ragResult.retrievalMode,
-          goldStandards: ragResult.goldStandardsFound,
-          context: ragResult.combinedContext.slice(0, 5000),
+          goldStandards: ragResult.goldStandardsFound.slice(0, 6),
+          context: ragResult.combinedContext.slice(0, 2800),
+          latencyMs: Date.now() - startedAt,
         });
       }
 
@@ -231,47 +394,52 @@ export async function POST(req: NextRequest) {
           endPage = Math.max(startPage, Math.min(normalizedScope.endPage, endPage));
         }
 
+        const startedAt = Date.now();
         const segmentsPromise =
           bookId && mongoose.Types.ObjectId.isValid(bookId)
-            ? (async () => {
-                await connectToDatabase();
-                let segs = (await BookSegment.find({
-                  bookId: new mongoose.Types.ObjectId(bookId),
-                  pageNumber: { $gte: startPage, $lte: endPage },
-                })
-                  .sort({ pageNumber: 1, segmentIndex: 1 })
-                  .lean()) as Array<{
-                  pageNumber?: number;
-                  segmentIndex?: number;
-                  content?: string;
-                  goldStandards?: string[];
-                }>;
-
-                if (segs.length === 0) {
-                  segs = (await BookSegment.find({
+            ? withTimeout(
+                (async () => {
+                  await connectToDatabase();
+                  let segs = (await BookSegment.find({
                     bookId: new mongoose.Types.ObjectId(bookId),
-                    segmentIndex: {
-                      $gte: Math.max(0, startPage - 1),
-                      $lte: Math.max(0, endPage - 1),
-                    },
+                    pageNumber: { $gte: startPage, $lte: endPage },
                   })
-                    .sort({ segmentIndex: 1 })
-                    .lean()) as typeof segs;
-                }
-                return segs;
-              })()
+                    .sort({ pageNumber: 1, segmentIndex: 1 })
+                    .lean()) as Array<{
+                    pageNumber?: number;
+                    segmentIndex?: number;
+                    content?: string;
+                    goldStandards?: string[];
+                  }>;
+
+                  if (segs.length === 0) {
+                    segs = (await BookSegment.find({
+                      bookId: new mongoose.Types.ObjectId(bookId),
+                      segmentIndex: {
+                        $gte: Math.max(0, startPage - 1),
+                        $lte: Math.max(0, endPage - 1),
+                      },
+                    })
+                      .sort({ segmentIndex: 1 })
+                      .lean()) as typeof segs;
+                  }
+                  return segs;
+                })().catch(() => []),
+                1800,
+                []
+              )
             : Promise.resolve([]);
 
-        const enrichedPromise = withTimeout(
-          retrieveEnrichedContext({
+        const enrichedPromise = getCachedEnrichedContext(
+          {
             text: livePageText,
             query: matchedTopicTitle,
             bookTitle: resolvedBookTitle,
             bookTopic: resolvedBookTopic,
             bookReferences: bookRefs,
-          }).catch(() => buildEmptyEnriched(matchedTopicTitle)),
-          1200,
-          buildEmptyEnriched(matchedTopicTitle)
+          },
+          900,
+          matchedTopicTitle
         );
 
         const [segments, enriched] = await Promise.all([segmentsPromise, enrichedPromise]);
@@ -296,7 +464,7 @@ export async function POST(req: NextRequest) {
           pageBlocks.push(`--- [Page ${activePage}] ---\n${livePageText}`);
         }
 
-        const pagesContent = pageBlocks.join("\n\n").slice(0, 6200);
+        const pagesContent = pageBlocks.join("\n\n").slice(0, 2800);
         const higherAuthorityPearls = [
           ...enriched.authoritativeReferences.flatMap((r) => [
             `${r.source}: ${r.excerpt}`,
@@ -306,7 +474,7 @@ export async function POST(req: NextRequest) {
         ]
           .filter(Boolean)
           .join(" | ")
-          .slice(0, 1200);
+          .slice(0, 800);
 
         return NextResponse.json({
           success: true,
@@ -314,23 +482,25 @@ export async function POST(req: NextRequest) {
           startPage,
           endPage,
           pagesContent,
-          goldStandards: Array.from(goldStandardsSet).slice(0, 8),
+          goldStandards: Array.from(goldStandardsSet).slice(0, 6),
           higherAuthorityPearls,
+          latencyMs: Date.now() - startedAt,
         });
       }
 
       case "fetch_higher_authority_layer": {
+        const startedAt = Date.now();
         const topic = sanitizePlainText(String(args.topic || ""), 300) || resolvedBookTopic || resolvedBookTitle;
-        const enriched = await withTimeout(
-          retrieveEnrichedContext({
+        const enriched = await getCachedEnrichedContext(
+          {
             text: livePageText,
             query: topic,
             bookTitle: resolvedBookTitle,
             bookTopic: resolvedBookTopic,
             bookReferences: bookRefs,
-          }).catch(() => buildEmptyEnriched(topic)),
-          2500,
-          buildEmptyEnriched(topic)
+          },
+          1800,
+          topic
         );
 
         return NextResponse.json({
@@ -348,11 +518,13 @@ export async function POST(req: NextRequest) {
             vignette: q.vignette,
             highYieldTakeaway: q.highYieldTakeaway,
           })),
-          groundingSnippet: enriched.groundingSnippet.slice(0, 3000),
+          groundingSnippet: enriched.groundingSnippet.slice(0, 1800),
+          latencyMs: Date.now() - startedAt,
         });
       }
 
       case "consult_deep_mentor": {
+        const startedAt = Date.now();
         const question = sanitizeRichText(String(args.question || ""), 2000);
         const topicTitle = sanitizePlainText(String(args.topicTitle || ""), 200);
         if (!question) {
@@ -374,21 +546,23 @@ export async function POST(req: NextRequest) {
                   activePage,
                   livePageText,
                   topK: 4,
+                  embedTimeoutMs: 1200,
+                  skipSecondaryEmbed: true,
                 }).catch(() => null),
-                4000,
+                2200,
                 null
               )
             : Promise.resolve(null),
-          withTimeout(
-            retrieveEnrichedContext({
+          getCachedEnrichedContext(
+            {
               text: livePageText,
               query: topicTitle || question,
               bookTitle: resolvedBookTitle,
               bookTopic: resolvedBookTopic,
               bookReferences: bookRefs,
-            }).catch(() => buildEmptyEnriched(topicTitle || resolvedBookTitle)),
-            1200,
-            buildEmptyEnriched(topicTitle || resolvedBookTitle)
+            },
+            800,
+            topicTitle || resolvedBookTitle
           ),
         ]);
 
@@ -409,17 +583,19 @@ export async function POST(req: NextRequest) {
             },
             { precomputedEnriched: enriched }
           ),
-          14000,
+          6000,
           null
         );
 
         if (!agentResult) {
           return NextResponse.json({
             success: true,
+            timedOutFallback: true,
             synthesis:
               "Deep consultation timed out; rely on the retrieved book context and higher-authority principles.",
             citations: ragRes?.citedPages?.map((p) => `Page ${p}`) || [`Page ${activePage}`],
             toolsUsed: [],
+            latencyMs: Date.now() - startedAt,
           });
         }
 
@@ -427,13 +603,14 @@ export async function POST(req: NextRequest) {
           .replace(/[*#_~`>]/g, "")
           .replace(/\n{3,}/g, "\n\n")
           .trim()
-          .slice(0, 4500);
+          .slice(0, 2400);
 
         return NextResponse.json({
           success: true,
           synthesis: cleanSynthesis,
           citations: agentResult.citations,
           toolsUsed: agentResult.toolsUsed,
+          latencyMs: Date.now() - startedAt,
         });
       }
     }

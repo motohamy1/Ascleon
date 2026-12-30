@@ -265,6 +265,7 @@ export async function callStructuredJson<T>(params: {
   temperature?: number;
   timeoutMs?: number;
   totalTimeoutMs?: number;
+  reasoningTier?: "fast" | "deep";
 }): Promise<{ data: T; model: string }> {
   const {
     prompt,
@@ -273,6 +274,7 @@ export async function callStructuredJson<T>(params: {
     temperature = 0.25,
     timeoutMs = 18_000,
     totalTimeoutMs,
+    reasoningTier = "fast",
   } = params;
   const deadline = typeof totalTimeoutMs === "number" ? Date.now() + totalTimeoutMs : null;
   const geminiKey = process.env.GEMINI_API_KEY;
@@ -290,18 +292,37 @@ export async function callStructuredJson<T>(params: {
       model: string;
       thinkingConfig: Record<string, unknown>;
       capMs: number;
-    }> = [
-      {
-        model: "gemini-4-helium",
-        thinkingConfig: { thinkingLevel: "minimal" },
-        capMs: 12_000,
-      },
-      {
-        model: "gemini-4-hydrogen",
-        thinkingConfig: { thinkingLevel: "low" },
-        capMs: 14_000,
-      },
-    ];
+    }> =
+      reasoningTier === "deep"
+        ? [
+            {
+              model: "gemini-4-helium",
+              thinkingConfig: { thinkingLevel: "low" },
+              capMs: 12_000,
+            },
+            {
+              model: "gemini-4-hydrogen",
+              thinkingConfig: { thinkingLevel: "low" },
+              capMs: 10_000,
+            },
+            {
+              model: "gemini-3-flash-preview",
+              thinkingConfig: { thinkingLevel: "medium" },
+              capMs: 14_000,
+            },
+          ]
+        : [
+            {
+              model: "gemini-4-helium",
+              thinkingConfig: { thinkingLevel: "minimal" },
+              capMs: 9_000,
+            },
+            {
+              model: "gemini-4-hydrogen",
+              thinkingConfig: { thinkingLevel: "low" },
+              capMs: 9_000,
+            },
+          ];
     for (const entry of primaryGeminiModels) {
       attempts.push({
         key: `gc:${entry.model}`,
@@ -320,11 +341,15 @@ export async function callStructuredJson<T>(params: {
     }
   }
 
-  if (hasGroq && groqKey) {
+  // Verified fast Gemini fallback models run BEFORE Groq for large prompts (Groq on_demand caps at ~8k TPM)
+  const approxSchemaAndPromptChars = prompt.length + JSON.stringify(schema).length;
+  const allowGroqBeforeGeminiFlash = approxSchemaAndPromptChars <= 16_000;
+
+  if (hasGroq && groqKey && allowGroqBeforeGeminiFlash) {
     for (const model of ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]) {
       attempts.push({
         key: `groq:${model}`,
-        baseTimeoutMs: Math.min(timeoutMs, 10_000),
+        baseTimeoutMs: Math.min(timeoutMs, 8_000),
         run: (effectiveTimeoutMs) =>
           callGroqJson({
             apiKey: groqKey,
@@ -340,7 +365,16 @@ export async function callStructuredJson<T>(params: {
 
   if (hasGemini && geminiKey) {
     const secondaryTimeout = Math.min(timeoutMs, 10_000);
-    for (const model of ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.8-flash"]) {
+    for (const model of [
+      "gemini-3-flash-preview",
+      "gemini-3.1-flash-lite",
+      "gemini-flash-lite-latest",
+      "gemini-3.5-flash-lite",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash",
+      "gemini-3.8-flash",
+    ]) {
+      if (attempts.some((a) => a.key === `gc:${model}`)) continue;
       attempts.push({
         key: `gc:${model}`,
         baseTimeoutMs: secondaryTimeout,
@@ -399,7 +433,7 @@ export async function callStructuredJson<T>(params: {
     }
   }
 
-  throw new Error(`All AI JSON providers failed (${errors.slice(0, 3).join(" | ")})`);
+  throw new Error(`All AI JSON providers failed (${errors.slice(0, 6).join(" | ")})`);
 }
 
 function pcmToWav(pcmBuffer: Buffer, sampleRate = 24000): Buffer {
@@ -432,9 +466,10 @@ export class PinnedTtsModelError extends Error {
 }
 
 export const TTS_MODEL_PRIORITY = [
-  "gemini-2.5-flash-preview-tts",
+  "gemini-3.8-flash-lite-tts",
+  "gemini-3.8-flash-tts",
   "gemini-3.1-flash-tts-preview",
-  "gemini-2.5-pro-preview-tts",
+  "gemini-2.5-flash-preview-tts",
 ] as const;
 
 async function requestGeminiGenerateContentTts(params: {
@@ -445,18 +480,12 @@ async function requestGeminiGenerateContentTts(params: {
   voiceId: string;
   timeoutMs: number;
 }): Promise<Buffer> {
-  const { apiKey, model, text, style, voiceId, timeoutMs } = params;
-  const styledPrompt = style.trim()
-    ? [
-        "Audio Profile & Director's Notes:",
-        `Deliver the script below as ${style.trim()}.`,
-        "Use natural human breathing, subtle pauses before key clinical takeaways, warm emphasis on medical terms, and zero robotic monotone.",
-        "Speak ONLY the transcript below verbatim—do not read the director's notes aloud.",
-        "",
-        "Transcript:",
-        text,
-      ].join("\n")
-    : text;
+  const { apiKey, model, text, voiceId, timeoutMs } = params;
+  // Direct Gemini TTS models (including gemini-3.8-flash-lite-tts & gemini-3.8-flash-tts)
+  // reject systemInstruction and speak contents[0].parts[0].text VERBATIM.
+  // Never wrap the transcript in English "Director's Notes" or "Audio Profile" prose,
+  // otherwise the narrator literally reads those instructions aloud.
+  const spokenOnlyText = text.trim();
 
   const resp = await fetch(`${GEMINI_BASE}/models/${model}:generateContent`, {
     method: "POST",
@@ -465,7 +494,7 @@ async function requestGeminiGenerateContentTts(params: {
       "x-goog-api-key": apiKey,
     },
     body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: styledPrompt }] }],
+      contents: [{ role: "user", parts: [{ text: spokenOnlyText }] }],
       generationConfig: {
         responseModalities: ["AUDIO"],
         speechConfig: {
@@ -506,7 +535,7 @@ async function requestGeminiTtsModel(params: {
 }): Promise<Buffer> {
   const { apiKey, model, text, style, voiceId, timeoutMs } = params;
 
-  if (model.includes("preview-tts") || model.includes("-tts-preview")) {
+  if (model.includes("-tts")) {
     return requestGeminiGenerateContentTts({ apiKey, model, text, style, voiceId, timeoutMs });
   }
 
@@ -627,10 +656,17 @@ export async function callGeminiTtsAudioWithMeta(params: {
     }
   }
 
+  const isLegacyPinnedTts =
+    preferredModel === "gemini-2.5-flash-preview-tts" ||
+    preferredModel === "gemini-2.5-pro-preview-tts" ||
+    preferredModel === "gemini-3.1-flash-tts-preview";
   const models = [...TTS_MODEL_PRIORITY];
-  const baseOrder = preferredModel && models.includes(preferredModel as (typeof TTS_MODEL_PRIORITY)[number])
-    ? [preferredModel, ...models.filter((m) => m !== preferredModel)]
-    : models;
+  const baseOrder =
+    preferredModel &&
+    !isLegacyPinnedTts &&
+    models.includes(preferredModel as (typeof TTS_MODEL_PRIORITY)[number])
+      ? [preferredModel, ...models.filter((m) => m !== preferredModel)]
+      : models;
   const ordered = [
     ...baseOrder.filter((m) => !isCoolingDown(`tts:${m}`)),
     ...baseOrder.filter((m) => isCoolingDown(`tts:${m}`)),
@@ -664,7 +700,7 @@ export async function callGeminiTtsAudioWithMeta(params: {
 
   if (sawRateLimit && deadline - Date.now() >= 6_000) {
     await new Promise((r) => setTimeout(r, 2500));
-    for (const model of ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"]) {
+    for (const model of ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"]) {
       const remaining = deadline - Date.now();
       if (remaining < 3_000) {
         errors.push(`budget_exhausted_before:${model}-retry`);

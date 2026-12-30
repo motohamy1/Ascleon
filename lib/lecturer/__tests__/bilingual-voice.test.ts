@@ -106,7 +106,7 @@ describe("Phase 1: Bilingual Professor Voice & Hard Scope Lock", () => {
         style: getProfessorSpeechStyle("mixed", "Sulafat"),
       })
     );
-    expect(buildBilingualLanguageDirective("mixed")).toContain("60%");
+    expect(buildBilingualLanguageDirective("mixed")).toContain("55%");
   });
 
   it("enforces Hard Scope Lock (max 25 pages) and adaptive beat counts", () => {

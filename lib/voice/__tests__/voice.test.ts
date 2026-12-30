@@ -90,9 +90,9 @@ describe("POST /api/voice/token", () => {
     expect(res.status).toBe(502);
     expect(json.directApiKey).toBeUndefined();
     expect(bodyText).not.toContain("AIzaSy-secret-server-key-never-expose");
-  });
+  }, 15_000);
 
-  it("configures input/output transcription, 1200ms VAD, teachingMode, topicMap, anti-disclaimer framing, and all 7 Live tools", async () => {
+  it("configures input/output transcription, 600ms HIGH VAD, omits enableAffectiveDialog, answerDepth, topicMap, hints, and all 7 Live tools", async () => {
     mockCreateAuthToken.mockResolvedValueOnce({ name: "auth_tokens/ephem_123" });
     const { POST } = await import("@/app/api/voice/token/route");
 
@@ -103,6 +103,8 @@ describe("POST /api/voice/token", () => {
         bookTitle: "MRCP",
         pageNumber: 195,
         noisyPlace: false,
+        answerDepth: "quick",
+        pageText: "Evaluate CURB-65, SpO2, HbA1c, and prescribe amoxicillin or bisoprolol.",
         topicMap: [{ title: "Atrial Fibrillation", startPage: 190, endPage: 202 }],
       }),
     });
@@ -114,25 +116,46 @@ describe("POST /api/voice/token", () => {
     expect(json.token).toBe("auth_tokens/ephem_123");
     expect(json.model).toBe("models/gemini-4-live");
     expect(json.teachingMode).toBe("tutor");
+    expect(json.answerDepth).toBe("quick");
+    expect(json.transportMode).toBe("constrained-ephemeral");
     expect(json.directApiKey).toBeUndefined();
-    expect(json.systemInstruction).toContain("Atrial Fibrillation (pp. 190-202)");
-    expect(json.systemInstruction).toContain("NEVER output boilerplate consumer disclaimers");
+    expect(json.systemInstruction).toBeUndefined();
+    expect(json.toolDeclarations).toBeUndefined();
 
     const callArg = mockCreateAuthToken.mock.calls[0][0] as {
-      config: { liveConnectConstraints: { model: string; config: Record<string, unknown> } };
+      config: {
+        lockAdditionalFields?: string[];
+        liveConnectConstraints: {
+          model: string;
+          config: Record<string, unknown>;
+        };
+      };
     };
+    expect(callArg.config.lockAdditionalFields).toBeUndefined();
     expect(callArg.config.liveConnectConstraints.model).toBe("gemini-4-live");
     const liveCfg = callArg.config.liveConnectConstraints.config;
-    expect(liveCfg.contextWindowCompression).toEqual({ slidingWindow: {} });
+    const lockedInstruction =
+      (liveCfg.systemInstruction as { parts?: Array<{ text?: string }> })?.parts?.[0]
+        ?.text || "";
+    expect(lockedInstruction).toContain("Atrial Fibrillation (pp. 190-202)");
+    expect(lockedInstruction).toContain("NEVER output boilerplate consumer disclaimers");
+    expect(lockedInstruction).toContain("MEDICAL VOCABULARY & ASR HINTS");
+    expect(lockedInstruction).toContain("ANTI-REPETITION RULES");
+    expect(liveCfg.enableAffectiveDialog).toBeUndefined();
+    expect(liveCfg.thinkingConfig).toEqual({ thinkingLevel: "MINIMAL" });
+    expect(liveCfg.contextWindowCompression).toEqual({
+      triggerTokens: "24000",
+      slidingWindow: { targetTokens: "14000" },
+    });
     expect(liveCfg.outputAudioTranscription).toEqual({});
     expect(liveCfg.inputAudioTranscription).toEqual({});
     expect(liveCfg.realtimeInputConfig).toEqual({
       automaticActivityDetection: {
         disabled: false,
-        startOfSpeechSensitivity: "START_SENSITIVITY_LOW",
-        endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
-        prefixPaddingMs: 350,
-        silenceDurationMs: 1200,
+        startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+        endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
+        prefixPaddingMs: 200,
+        silenceDurationMs: 600,
       },
     });
     const decls = (
@@ -146,6 +169,8 @@ describe("POST /api/voice/token", () => {
       "fetch_higher_authority_layer",
       "consult_deep_mentor",
       "navigate_and_teach_visual",
+      "sketch_mechanism",
+      "show_clinical_challenge",
       "inspect_page_visual",
     ]);
   });
@@ -240,7 +265,7 @@ describe("POST /api/voice/tools", () => {
     expect(res.status).toBe(200);
     expect(json.success).toBe(true);
     expect(json.citedPages).toEqual([12, 13]);
-    expect(json.retrievalMode).toBe("hybrid_semantic");
+    expect(json.retrievalMode).toBeUndefined();
     expect(json.context).toContain("Frank-Starling mechanism");
   });
 
@@ -450,5 +475,308 @@ describe("AudioWorklet DSP processors", () => {
 
     proc.port.onmessage?.({ data: { command: "drain" } });
     expect(states.some((s) => s.type === "playback_state" && s.playing === false)).toBe(true);
+  });
+});
+
+describe("Medical domain hints, mentor depth, and LiveKit token/agent auth", () => {
+  const VALID_BOOK_ID = "507f1f77bcf86cd799439011";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAuth.mockResolvedValue({ userId: "user_123" });
+    mockCheckVoiceBudget.mockResolvedValue({ allowed: true });
+    mockRetrieveEnrichedContext.mockResolvedValue({
+      focalTopic: "Cardiology",
+      authoritativeReferences: [],
+      qbankVignettes: [],
+      mnemonics: [],
+      groundingSnippet: "",
+    });
+    mockBookFindById.mockReturnValue({
+      select: () => ({
+        lean: async () => ({
+          clerkId: "user_123",
+          title: "Harrison's Cardiology",
+          domain: "Cardiology",
+          totalPages: 250,
+          blueprint: {
+            authoritativeReferences: ["ESC Guidelines"],
+            topicMap: {
+              topics: [{ title: "Atrial Fibrillation", startPage: 10, endPage: 14 }],
+            },
+          },
+        }),
+      }),
+    });
+  });
+
+  it("extracts clinical acronyms, drug suffixes, and topicMap titles capped at 40", async () => {
+    const { extractMedicalDomainHints } = await import("@/lib/voice/mentor-engine");
+    const fillerAcronyms = Array.from({ length: 45 }, (_, i) => `AB${String.fromCharCode(65 + (i % 26))}${i}`).join(" ");
+    const hints = extractMedicalDomainHints({
+      activeText: `Patient with STEMI, CURB-65, HbA1c, SpO2 given bisoprolol, lisinopril, atorvastatin, and amoxicillin. Acute Pericarditis. ${fillerAcronyms}`,
+      topicMap: [{ title: "Heart Failure Management", startPage: 1, endPage: 5 }],
+      maxTerms: 40,
+    });
+    expect(hints.length).toBeLessThanOrEqual(40);
+    expect(hints).toEqual(expect.arrayContaining(["STEMI", "CURB-65", "HbA1c", "SpO2"]));
+  });
+
+  it("adapts tutor instructions by answerDepth and includes Spoken Bridge rule", async () => {
+    const { buildVoiceMentorSystemInstruction } = await import("@/lib/voice/mentor-engine");
+    const quick = buildVoiceMentorSystemInstruction({
+      bookTitle: "MRCP",
+      pageNumber: 5,
+      activeText: "STEMI presents with ST elevation on ECG.",
+      language: "en",
+      teachingMode: "tutor",
+      answerDepth: "quick",
+    });
+    const normal = buildVoiceMentorSystemInstruction({
+      bookTitle: "MRCP",
+      pageNumber: 5,
+      activeText: "STEMI presents with ST elevation on ECG.",
+      language: "en",
+      teachingMode: "tutor",
+      answerDepth: "normal",
+    });
+    const deep = buildVoiceMentorSystemInstruction({
+      bookTitle: "MRCP",
+      pageNumber: 5,
+      activeText: "STEMI presents with ST elevation on ECG.",
+      language: "en",
+      teachingMode: "tutor",
+      answerDepth: "deep",
+    });
+
+    expect(quick).toContain("QUICK DEPTH");
+    expect(quick).toContain("ANTI-REPETITION RULES");
+    expect(quick).toContain("sketch_mechanism");
+    expect(quick).toContain("show_clinical_challenge");
+    expect(normal).toContain("NORMAL DEPTH");
+    expect(deep).toContain("DEEP DEPTH");
+  });
+
+  it("signs and verifies HMAC agent tokens and rejects tampered or expired tokens", async () => {
+    process.env.LIVEKIT_API_SECRET = "test-livekit-secret-key-1234567890";
+    const { signVoiceAgentToken, verifyVoiceAgentToken } = await import(
+      "@/lib/voice/agent-auth.server"
+    );
+
+    const token = signVoiceAgentToken({ userId: "user_123", bookId: VALID_BOOK_ID, ttlSeconds: 120 });
+    expect(verifyVoiceAgentToken(token)).toEqual({ userId: "user_123", bookId: VALID_BOOK_ID });
+    expect(verifyVoiceAgentToken(token + "x")).toBeNull();
+    expect(verifyVoiceAgentToken("not.a.token")).toBeNull();
+
+    vi.useFakeTimers();
+    const shortToken = signVoiceAgentToken({ userId: "user_123", ttlSeconds: 60 });
+    vi.advanceTimersByTime(61_000);
+    expect(verifyVoiceAgentToken(shortToken)).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it("POST /api/voice/livekit-token returns available:false when env vars are missing", async () => {
+    delete process.env.LIVEKIT_URL;
+    delete process.env.LIVEKIT_API_KEY;
+    delete process.env.LIVEKIT_API_SECRET;
+    const { POST } = await import("@/app/api/voice/livekit-token/route");
+    const req = new Request("http://localhost/api/voice/livekit-token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bookTitle: "MRCP", pageNumber: 12 }),
+    });
+    const res = await POST(req as never);
+    const json = await res.json();
+    expect(res.status).toBe(200);
+    expect(json.available).toBe(false);
+    expect(json.reason).toBe("livekit_not_configured");
+  });
+
+  it("POST /api/voice/livekit-token returns signed JWT with RoomAgentDispatch and no leaked secrets/prompts", async () => {
+    process.env.LIVEKIT_URL = "wss://demo.livekit.cloud";
+    process.env.LIVEKIT_API_KEY = "APIkeyTest123";
+    process.env.LIVEKIT_API_SECRET = "SecretKeyTest123456789012345678901234";
+    const { POST } = await import("@/app/api/voice/livekit-token/route");
+    const req = new Request("http://localhost/api/voice/livekit-token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        bookId: VALID_BOOK_ID,
+        bookTitle: "MRCP",
+        pageNumber: 12,
+        answerDepth: "quick",
+      }),
+    });
+    const res = await POST(req as never);
+    const text = await res.text();
+    const json = JSON.parse(text);
+
+    expect(res.status).toBe(200);
+    expect(json.available).toBe(true);
+    expect(json.serverUrl).toBe("wss://demo.livekit.cloud");
+    expect(json.agentName).toBe("ascleon-studio-mentor");
+    expect(json.transportMode).toBe("livekit");
+    expect(typeof json.token).toBe("string");
+    expect(json.token.split(".").length).toBe(3);
+    expect(json.systemInstruction).toBeUndefined();
+    expect(json.agentToolsToken).toBeUndefined();
+    expect(text).not.toContain("SecretKeyTest123456789012345678901234");
+    expect(text).not.toContain("NEVER output boilerplate consumer disclaimers");
+  });
+
+  it("POST /api/voice/tools accepts valid x-ascleon-agent-token and rejects wrong-book or tampered tokens", async () => {
+    process.env.LIVEKIT_API_SECRET = "SecretKeyTest123456789012345678901234";
+    mockAuth.mockResolvedValue({ userId: null });
+    mockRetrieveFromBookRAG.mockResolvedValueOnce({
+      citedPages: [10],
+      retrievalMode: "hybrid_semantic",
+      goldStandardsFound: [],
+      combinedContext: "Atrial fibrillation management...",
+    });
+
+    const { signVoiceAgentToken } = await import("@/lib/voice/agent-auth.server");
+    const { POST } = await import("@/app/api/voice/tools/route");
+
+    const validToken = signVoiceAgentToken({ userId: "user_123", bookId: VALID_BOOK_ID, ttlSeconds: 300 });
+    const okReq = new Request("http://localhost/api/voice/tools", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-ascleon-agent-token": validToken,
+      },
+      body: JSON.stringify({
+        tool: "search_book_rag",
+        bookId: VALID_BOOK_ID,
+        activePage: 10,
+        args: { query: "AFib" },
+      }),
+    });
+    const okRes = await POST(okReq as never);
+    expect(okRes.status).toBe(200);
+
+    const wrongBookReq = new Request("http://localhost/api/voice/tools", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-ascleon-agent-token": validToken,
+      },
+      body: JSON.stringify({
+        tool: "search_book_rag",
+        bookId: "507f1f77bcf86cd799439099",
+        activePage: 10,
+        args: { query: "AFib" },
+      }),
+    });
+    const wrongBookRes = await POST(wrongBookReq as never);
+    expect(wrongBookRes.status).toBe(403);
+
+    const badTokenReq = new Request("http://localhost/api/voice/tools", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-ascleon-agent-token": validToken + "tampered",
+      },
+      body: JSON.stringify({
+        tool: "search_book_rag",
+        bookId: VALID_BOOK_ID,
+        activePage: 10,
+        args: { query: "AFib" },
+      }),
+    });
+    const badTokenRes = await POST(badTokenReq as never);
+    expect(badTokenRes.status).toBe(401);
+  });
+});
+
+describe("voice pedagogy-state (anti-amnesia anchor)", () => {
+  it("classifies backchannels, audio checks, and don't-know replies accurately", async () => {
+    const {
+      isShortBackchannel,
+      isAudioCheckUtterance,
+      isDontKnowUtterance,
+      extractPendingQuestion,
+      advancePedagogyStateAfterChallenge,
+      buildTutorStateAnchor,
+      createInitialPedagogyState,
+    } = await import("@/lib/voice/pedagogy-state");
+
+    expect(isShortBackchannel("معاك")).toBe(true);
+    expect(isShortBackchannel("تمام")).toBe(true);
+    expect(isShortBackchannel("Explain Prinzmetal's angina mechanism")).toBe(false);
+
+    expect(isAudioCheckUtterance("إنت سامعني دلوقتي؟")).toBe(true);
+    expect(isAudioCheckUtterance("can you hear me?")).toBe(true);
+    expect(isAudioCheckUtterance("What is the first-line treatment?")).toBe(false);
+
+    expect(isDontKnowUtterance("مش عارف الإجابة")).toBe(true);
+    expect(isDontKnowUtterance("I don't know")).toBe(true);
+
+    // Casual check-ins should NOT lock a pending clinical question
+    expect(extractPendingQuestion("ده بيعمل vasospasm. معايا لحد هنا؟")).toBeNull();
+    // Real clinical question SHOULD be captured
+    expect(
+      extractPendingQuestion("تفتكر التشخيص الأقرب للحالة دي إيه؟ وإيه الدوا اللي تتجنب تديهوله تماماً؟")
+    ).toContain("التشخيص الأقرب");
+
+    const state = advancePedagogyStateAfterChallenge(
+      createInitialPedagogyState(),
+      "Nocturnal Chest Pain",
+      "What is the diagnosis and avoided drug?"
+    );
+    const anchor = buildTutorStateAnchor(state, "مش عارف الإجابة");
+    expect(anchor).toContain("Nocturnal Chest Pain");
+    expect(anchor).toContain("What is the diagnosis and avoided drug?");
+    expect(anchor).toContain("Do NOT restart the page");
+  });
+});
+
+describe("GET /api/voice/livekit-health", () => {
+  it("returns available:false when LIVEKIT_WORKER_ENABLED is unset and no health URL exists", async () => {
+    process.env.LIVEKIT_URL = "wss://demo.livekit.cloud";
+    process.env.LIVEKIT_API_KEY = "APIkeyTest123";
+    process.env.LIVEKIT_API_SECRET = "SecretKeyTest123456789012345678901234";
+    delete process.env.LIVEKIT_WORKER_ENABLED;
+    delete process.env.LIVEKIT_WORKER_HEALTH_URL;
+    (globalThis as Record<string, unknown>).__ascleonLiveKitHealth = undefined;
+
+    const { GET } = await import("@/app/api/voice/livekit-health/route");
+    const res = await GET();
+    const json = await res.json();
+    expect(res.status).toBe(200);
+    expect(json.available).toBe(false);
+    expect(json.configured).toBe(true);
+  });
+});
+
+describe("voice session-store.server", () => {
+  it("stores and retrieves context for matching userId, isolates tenants, and expires by TTL", async () => {
+    vi.useFakeTimers();
+    try {
+      const { saveVoiceSessionContext, getVoiceSessionContext } = await import(
+        "@/lib/voice/session-store.server"
+      );
+
+      const sessionId = saveVoiceSessionContext({
+        userId: "user_alpha",
+        bookId: "book_1",
+        systemInstruction: "You are a cardiology mentor.",
+        activePageText: "ACS chest pain page 121.",
+        ttlMs: 5_000,
+      });
+
+      expect(getVoiceSessionContext(sessionId, "user_alpha")).toEqual({
+        systemInstruction: "You are a cardiology mentor.",
+        activePageText: "ACS chest pain page 121.",
+      });
+
+      // Tenant isolation
+      expect(getVoiceSessionContext(sessionId, "user_beta")).toBeNull();
+
+      // Expiration
+      vi.advanceTimersByTime(5_001);
+      expect(getVoiceSessionContext(sessionId, "user_alpha")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

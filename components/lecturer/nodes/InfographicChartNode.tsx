@@ -9,6 +9,7 @@ import type { LiveCanvasArtifact } from "@/types/lecturer";
 
 interface InfographicChartNodeProps {
   data: {
+    sectionIndex?: number;
     artifact: LiveCanvasArtifact;
     isActive?: boolean;
     onAddNote?: (artifact: LiveCanvasArtifact) => void;
@@ -40,7 +41,8 @@ export function InfographicChartNode({ data }: InfographicChartNodeProps) {
 
   return (
     <div
-      className={`w-[360px] rounded-2xl border-2 bg-[var(--study-surface-solid)] p-4 text-[var(--study-text)] shadow-[var(--study-shadow-lg)] ${
+      data-professor-mark-id={typeof data.sectionIndex === "number" ? `chart-${data.sectionIndex}` : artifact.id}
+      className={`w-[420px] rounded-2xl border-2 bg-[var(--study-surface-solid)] p-4 text-[var(--study-text)] shadow-[var(--study-shadow-lg)] transition-all duration-300 ${
         isActive
           ? "border-[color:var(--orange)] ring-2 ring-[color:var(--orange)]/30"
           : "border-[var(--study-border-strong)]"
@@ -152,7 +154,14 @@ export function InfographicChartNode({ data }: InfographicChartNodeProps) {
                 const cy = svgH - padBottom - (Math.max(0, pt.value) / maxVal) * plotH;
                 const col = getToneColor(pt.tone);
                 return (
-                  <g key={i}>
+                  <g
+                    key={i}
+                    data-professor-mark-id={
+                      typeof data.sectionIndex === "number"
+                        ? `chart-${data.sectionIndex}-bar-${i}`
+                        : `${artifact.id}-pt-${i}`
+                    }
+                  >
                     <circle cx={cx} cy={cy} r={5} fill={col} />
                     <text
                       x={cx}
@@ -187,7 +196,14 @@ export function InfographicChartNode({ data }: InfographicChartNodeProps) {
               const barY = svgH - padBottom - barH;
               const col = getToneColor(pt.tone);
               return (
-                <g key={i}>
+                <g
+                  key={i}
+                  data-professor-mark-id={
+                    typeof data.sectionIndex === "number"
+                      ? `chart-${data.sectionIndex}-bar-${i}`
+                      : `${artifact.id}-bar-${i}`
+                  }
+                >
                   <rect
                     x={barX}
                     y={barY}

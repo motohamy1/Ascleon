@@ -54,6 +54,7 @@ export type BoardPrimitive =
       k: "fill";
       id: string;
       seq: number;
+      opIndex?: number;
       nodeId?: string;
       x: number;
       y: number;
@@ -67,6 +68,7 @@ export type BoardPrimitive =
       k: "text";
       id: string;
       seq: number;
+      opIndex?: number;
       nodeId?: string;
       x: number;
       y: number;
@@ -84,6 +86,7 @@ export type BoardPrimitive =
       k: "formula";
       id: string;
       seq: number;
+      opIndex?: number;
       nodeId?: string;
       x: number;
       y: number;
@@ -97,6 +100,7 @@ export type BoardPrimitive =
       k: "stroke";
       id: string;
       seq: number;
+      opIndex?: number;
       nodeId?: string;
       points: SketchPoint[];
       color: string;
@@ -107,6 +111,7 @@ export type BoardPrimitive =
       k: "badge";
       id: string;
       seq: number;
+      opIndex?: number;
       nodeId?: string;
       x: number;
       y: number;
@@ -222,20 +227,21 @@ export function layoutBoardOps(params: {
       : synthesizeOpsFromSection(section, links);
 
   // Ensure a title op is always first so every board page feels grounded
-  const ops: BoardOp[] =
-    rawOps[0]?.t === "title"
-      ? rawOps
-      : [
-          {
-            t: "title",
-            text: section.title,
-            subtitle: `STEP ${String(sectionIndex + 1).padStart(2, "0")} · ${section.kind.toUpperCase()}`,
-          },
-          ...rawOps,
-        ];
+  const prependedSyntheticTitle = rawOps[0]?.t !== "title";
+  const ops: BoardOp[] = !prependedSyntheticTitle
+    ? rawOps
+    : [
+        {
+          t: "title",
+          text: section.title,
+          subtitle: `STEP ${String(sectionIndex + 1).padStart(2, "0")} · ${section.kind.toUpperCase()}`,
+        },
+        ...rawOps,
+      ];
 
   const primitives: BoardPrimitive[] = [];
   let seq = 0;
+  let currentOpIndex = -1;
   let idCounter = 0;
   const nextId = (prefix: string) =>
     `${lessonId}:s${sectionIndex}:${prefix}:${++idCounter}`;
@@ -271,6 +277,7 @@ export function layoutBoardOps(params: {
       k: "fill",
       id: nextId("fill"),
       seq,
+      opIndex: currentOpIndex,
       nodeId,
       x: Math.max(BOARD.m, x),
       y: Math.max(BOARD.m, y),
@@ -293,6 +300,7 @@ export function layoutBoardOps(params: {
       k: "stroke",
       id: nextId("stroke"),
       seq,
+      opIndex: currentOpIndex,
       nodeId,
       points,
       color,
@@ -319,6 +327,7 @@ export function layoutBoardOps(params: {
       k: "text",
       id: nextId("text"),
       seq,
+      opIndex: currentOpIndex,
       nodeId: opts.nodeId,
       x: opts.x,
       y: opts.y,
@@ -353,6 +362,7 @@ export function layoutBoardOps(params: {
       k: "badge",
       id: nextId("badge"),
       seq,
+      opIndex: currentOpIndex,
       nodeId,
       x: badgeX,
       y: boxY + 6,
@@ -365,7 +375,9 @@ export function layoutBoardOps(params: {
     });
   };
 
-  for (const op of ops) {
+  for (let loopIdx = 0; loopIdx < ops.length; loopIdx++) {
+    const op = ops[loopIdx];
+    currentOpIndex = prependedSyntheticTitle ? loopIdx - 1 : loopIdx;
     if (cursorY >= maxContentY - 24 && op.t !== "pointer") break;
 
     if (op.t === "title") {
@@ -1036,6 +1048,7 @@ export function layoutBoardOps(params: {
         k: "formula",
         id: nextId("katex"),
         seq,
+        opIndex: currentOpIndex,
         nodeId: op.nodeId,
         x: op.label ? innerX + 250 : innerX + 20,
         y: cursorY + 8,
@@ -1361,6 +1374,7 @@ export function layoutBoardOps(params: {
         k: "badge",
         id: nextId("figpage"),
         seq,
+        opIndex: currentOpIndex,
         nodeId: op.nodeId,
         x: figRtl ? innerX + 14 : innerX + innerW - 88,
         y: cursorY + 10,
@@ -1474,13 +1488,69 @@ export interface BoardRevealFrame {
 export function revealAt(
   layout: BoardOpsLayout,
   fraction: number,
-  options: { isPosterFull?: boolean; activeNodeId?: string | null } = {}
+  options: {
+    isPosterFull?: boolean;
+    activeNodeId?: string | null;
+    revealedOpIndices?: number[] | null;
+    activeOpIndex?: number | null;
+  } = {}
 ): BoardRevealFrame {
   const progressById: Record<string, number> = {};
   const visibleStrokes = new Map<string, SketchPoint[]>();
-  const { isPosterFull = false } = options;
+  const {
+    isPosterFull = false,
+    revealedOpIndices = null,
+    activeOpIndex = null,
+  } = options;
 
-  if (isPosterFull || fraction >= 0.999) {
+  if (isPosterFull) {
+    for (const p of layout.primitives) {
+      progressById[p.id] = 1;
+      if (p.k === "stroke") visibleStrokes.set(p.id, p.points);
+    }
+    return { progressById, visibleStrokes, penTip: null };
+  }
+
+  // Exact reveal membership mode (zero prefix leakage on sparse cue reveals)
+  if (Array.isArray(revealedOpIndices)) {
+    const allowed = new Set(revealedOpIndices);
+    const activeDrawP = Math.max(0.15, Math.min(1, fraction > 0 ? fraction : 1));
+    let penTip: BoardRevealFrame["penTip"] = null;
+    let latestActiveSeq = -1;
+
+    for (const prim of layout.primitives) {
+      let p = 0;
+      if (prim.opIndex === undefined || prim.opIndex < 0) {
+        p = 1;
+      } else if (!allowed.has(prim.opIndex)) {
+        p = 0;
+      } else if (activeOpIndex !== null && prim.opIndex === activeOpIndex) {
+        p = activeDrawP;
+      } else {
+        p = 1;
+      }
+
+      progressById[prim.id] = p;
+      if (prim.k === "stroke" && p > 0) {
+        const sliced = p >= 0.999 ? prim.points : partialStroke(prim.points, p);
+        visibleStrokes.set(prim.id, sliced);
+        if (
+          p > 0.02 &&
+          p < 0.98 &&
+          prim.seq >= latestActiveSeq &&
+          sliced.length > 0
+        ) {
+          const tip = sliced[sliced.length - 1];
+          latestActiveSeq = prim.seq;
+          penTip = { x: tip.x, y: tip.y, color: prim.color, active: true };
+        }
+      }
+    }
+
+    return { progressById, visibleStrokes, penTip };
+  }
+
+  if (fraction >= 0.999) {
     for (const p of layout.primitives) {
       progressById[p.id] = 1;
       if (p.k === "stroke") visibleStrokes.set(p.id, p.points);
@@ -1529,6 +1599,8 @@ export interface PaintBoardCanvasOptions {
   fraction: number;
   isPosterFull?: boolean;
   activeNodeId?: string | null;
+  revealedOpIndices?: number[] | null;
+  activeOpIndex?: number | null;
   includeTextForExport?: boolean;
   studentInk?: InkStroke[];
 }
@@ -1575,13 +1647,20 @@ export function paintBoardOpsToCanvas(
     fraction,
     isPosterFull = false,
     activeNodeId = null,
+    revealedOpIndices = null,
+    activeOpIndex = null,
     includeTextForExport = false,
     studentInk = [],
   } = opts;
 
   canvas.width = targetW;
   canvas.height = targetH;
-  const reveal = revealAt(layout, fraction, { isPosterFull, activeNodeId });
+  const reveal = revealAt(layout, fraction, {
+    isPosterFull,
+    activeNodeId,
+    revealedOpIndices,
+    activeOpIndex,
+  });
 
   ctx.save();
   ctx.scale(targetW / BOARD.w, targetH / BOARD.h);

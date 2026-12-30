@@ -23,7 +23,13 @@ import {
   GLASS_BUTTON_ACTIVE,
   GLASS_BUTTON_VOICE_ACTIVE,
 } from "@/components/reader/StudioMenuDrawer";
-import { StudyLanguage, DEFAULT_STUDY_LANGUAGE, STUDY_LANGUAGES } from "@/lib/language";
+import {
+  StudyLanguage,
+  type ArabicDialect,
+  DEFAULT_ARABIC_DIALECT,
+  DEFAULT_STUDY_LANGUAGE,
+  STUDY_LANGUAGES,
+} from "@/lib/language";
 import {
   AVAILABLE_LIVE_VOICES,
   DEFAULT_LECTURER_VOICE,
@@ -455,6 +461,23 @@ export default function LivingReader({
     if (code === "mixed") return "mixed";
     return DEFAULT_STUDY_LANGUAGE;
   });
+  const [arabicDialect, setArabicDialect] = useState<ArabicDialect>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const stored = window.localStorage.getItem("ascleon:arabic-dialect");
+        if (stored === "msa" || stored === "egyptian") return stored;
+      } catch {}
+    }
+    return DEFAULT_ARABIC_DIALECT;
+  });
+  const handleArabicDialectChange = useCallback((next: ArabicDialect) => {
+    setArabicDialect(next);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem("ascleon:arabic-dialect", next);
+      } catch {}
+    }
+  }, []);
 
   // Morph Engine State
   const [morphArtifacts, setMorphArtifacts] = useState<
@@ -2841,6 +2864,12 @@ export default function LivingReader({
                 : undefined
             }
             onNavigateToPage={goToSourcePage}
+            onHighlightQuote={
+              book.fileURL
+                ? (pageNum, quote) =>
+                    Boolean(pdfViewerRef.current?.highlightTemporaryQuote?.(pageNum, quote))
+                : undefined
+            }
             onTriggerMorph={() => {
               setActiveIntent("morph");
               handleRunMorph();
@@ -3181,6 +3210,7 @@ export default function LivingReader({
                   <div className="relative flex-1 min-h-0">
                     <LecturerCanvasShell
                       language={studyLanguage}
+                      arabicDialect={arabicDialect}
                       voiceId={lecturerVoiceName}
                       blueprint={liveBlueprint}
                       initialStudyScope={studyScope}
@@ -3205,6 +3235,7 @@ export default function LivingReader({
                       requestedExternalScope={requestedLecturerScope}
                       onActiveScopeChange={setLecturerActiveScope}
                       onLanguageChange={setStudyLanguage}
+                      onArabicDialectChange={handleArabicDialectChange}
                       onVoiceChange={handleLecturerVoiceChange}
                     />
                   </div>

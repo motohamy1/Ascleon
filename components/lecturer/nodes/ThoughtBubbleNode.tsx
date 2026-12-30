@@ -67,7 +67,7 @@ export function ThoughtBubbleNode({ data }: ThoughtBubbleNodeProps) {
             Dr. Ascleon Thought
           </span>
         </div>
-        <p className="text-xs font-medium leading-relaxed text-[var(--study-text)]">
+        <p className="text-[14px] font-medium leading-relaxed text-[var(--study-text)]">
           <BiDiText text={thought.insight} />
         </p>
       </div>

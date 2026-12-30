@@ -34,6 +34,7 @@ import { cn } from "@/lib/utils";
 import { getCachedPdfBuffer, cachePdfBuffer } from "@/lib/storage/pdf-local-cache";
 import { resolvePdfLoadUrl } from "@/lib/storage/pdf-url";
 import { extractStructuredPageText } from "@/lib/ai/rag/pdf-text";
+import { normalizeEvidenceText } from "@/lib/lecturer/professor/evidence";
 
 export interface OriginalPdfViewerHandle {
   extractPageText: (pageNum: number) => Promise<string>;
@@ -43,6 +44,7 @@ export interface OriginalPdfViewerHandle {
     rectPct: { xPct: number; yPct: number; widthPct: number; heightPct: number }
   ) => Promise<string | null>;
   jumpToPage: (pageNum: number) => void;
+  highlightTemporaryQuote?: (pageNum: number, quote: string | null) => boolean;
 }
 
 interface OriginalPdfViewerProps {
@@ -1514,6 +1516,179 @@ const OriginalPdfViewer = forwardRef<OriginalPdfViewerHandle, OriginalPdfViewerP
       [totalPages, extractAndNotifyPage, scrollToPageElement]
     );
 
+    const activeHighlightSpansRef = useRef<
+      Array<{ el: HTMLElement; backgroundColor: string; borderRadius: string; boxShadow: string }>
+    >([]);
+    const pendingHighlightTimerRef = useRef<number | null>(null);
+    const pendingHighlightSeqRef = useRef<number>(0);
+
+    const cancelPendingHighlight = useCallback(() => {
+      pendingHighlightSeqRef.current += 1;
+      if (pendingHighlightTimerRef.current !== null) {
+        window.clearTimeout(pendingHighlightTimerRef.current);
+        pendingHighlightTimerRef.current = null;
+      }
+    }, []);
+
+    const clearTemporaryHighlight = useCallback(() => {
+      for (const entry of activeHighlightSpansRef.current) {
+        entry.el.removeAttribute("data-professor-highlight");
+        entry.el.style.backgroundColor = entry.backgroundColor;
+        entry.el.style.borderRadius = entry.borderRadius;
+        entry.el.style.boxShadow = entry.boxShadow;
+      }
+      activeHighlightSpansRef.current = [];
+    }, []);
+
+    const applyTemporaryQuoteHighlight = useCallback(
+      (pageNum: number, quote: string): boolean => {
+        const targetNorm = normalizeEvidenceText(quote);
+        if (targetNorm.length < 4) return false;
+
+        const container = document.querySelector(
+          `#pdf-page-container-${pageNum} .textLayer`
+        );
+        if (!container) return false;
+
+        const spans = Array.from(container.querySelectorAll("span")) as HTMLElement[];
+        if (spans.length === 0) return false;
+
+        const ranges: Array<{ el: HTMLElement; start: number; end: number; norm: string }> = [];
+        let combined = "";
+        for (const el of spans) {
+          const spanNorm = normalizeEvidenceText(el.textContent || "");
+          if (!spanNorm) continue;
+          if (combined.length > 0) combined += " ";
+          const start = combined.length;
+          combined += spanNorm;
+          ranges.push({ el, start, end: combined.length, norm: spanNorm });
+        }
+
+        let matchIdx = combined.indexOf(targetNorm);
+        let matchEnd = matchIdx >= 0 ? matchIdx + targetNorm.length : -1;
+
+        if (matchIdx === -1) {
+          const qTokens = targetNorm.split(/\s+/).filter((t) => t.length >= 2);
+          if (qTokens.length >= 3) {
+            const qSet = new Set(qTokens);
+            const wordPositions: Array<{ word: string; start: number; end: number }> = [];
+            const wordRe = /\S+/g;
+            let m: RegExpExecArray | null;
+            while ((m = wordRe.exec(combined)) !== null) {
+              wordPositions.push({
+                word: m[0],
+                start: m.index,
+                end: m.index + m[0].length,
+              });
+            }
+            const winSize = Math.min(wordPositions.length, Math.max(qTokens.length, qTokens.length + 2));
+            let bestScore = 0;
+            let bestStart = -1;
+            let bestEnd = -1;
+            for (let i = 0; i <= wordPositions.length - Math.min(3, winSize); i++) {
+              const endIdx = Math.min(wordPositions.length, i + winSize);
+              let hits = 0;
+              const seen = new Set<string>();
+              for (let j = i; j < endIdx; j++) {
+                const w = wordPositions[j].word;
+                if (qSet.has(w) && !seen.has(w)) {
+                  seen.add(w);
+                  hits += 1;
+                }
+              }
+              const ratio = hits / qSet.size;
+              if (ratio > bestScore && hits >= 3) {
+                bestScore = ratio;
+                bestStart = wordPositions[i].start;
+                bestEnd = wordPositions[endIdx - 1].end;
+              }
+            }
+            if (bestScore >= 0.7 && bestStart >= 0 && bestEnd > bestStart) {
+              matchIdx = bestStart;
+              matchEnd = bestEnd;
+            }
+          }
+        }
+
+        if (matchIdx === -1 || matchEnd <= matchIdx) return false;
+
+        const matchedEntries: Array<{
+          el: HTMLElement;
+          backgroundColor: string;
+          borderRadius: string;
+          boxShadow: string;
+        }> = [];
+        for (const r of ranges) {
+          if (r.end > matchIdx && r.start < matchEnd) {
+            matchedEntries.push({
+              el: r.el,
+              backgroundColor: r.el.style.backgroundColor,
+              borderRadius: r.el.style.borderRadius,
+              boxShadow: r.el.style.boxShadow,
+            });
+            r.el.setAttribute("data-professor-highlight", "true");
+            r.el.style.backgroundColor = "rgba(249, 115, 22, 0.24)";
+            r.el.style.boxShadow = "0 0 0 2px rgba(249, 115, 22, 0.45)";
+            r.el.style.borderRadius = "3px";
+          }
+        }
+        if (matchedEntries.length === 0) return false;
+
+        activeHighlightSpansRef.current = matchedEntries;
+        const firstEl = matchedEntries[0].el;
+        const scrollRect = scrollContainerEl?.getBoundingClientRect();
+        const elRect = firstEl.getBoundingClientRect();
+        if (
+          scrollRect &&
+          (elRect.top < scrollRect.top || elRect.bottom > scrollRect.bottom)
+        ) {
+          firstEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+        return true;
+      },
+      [scrollContainerEl]
+    );
+
+    const highlightTemporaryQuote = useCallback(
+      (pageNum: number, quote: string | null): boolean => {
+        cancelPendingHighlight();
+        clearTemporaryHighlight();
+        if (!quote || !quote.trim()) return true;
+        if (typeof document === "undefined") return false;
+
+        if (applyTemporaryQuoteHighlight(pageNum, quote)) {
+          return true;
+        }
+
+        const seq = pendingHighlightSeqRef.current;
+        let attempts = 0;
+        const maxAttempts = 18;
+        const retry = () => {
+          if (pendingHighlightSeqRef.current !== seq) return;
+          attempts += 1;
+          if (applyTemporaryQuoteHighlight(pageNum, quote)) {
+            pendingHighlightTimerRef.current = null;
+            return;
+          }
+          if (attempts < maxAttempts) {
+            pendingHighlightTimerRef.current = window.setTimeout(retry, 120);
+          } else {
+            pendingHighlightTimerRef.current = null;
+          }
+        };
+        pendingHighlightTimerRef.current = window.setTimeout(retry, 120);
+        return false;
+      },
+      [cancelPendingHighlight, clearTemporaryHighlight, applyTemporaryQuoteHighlight]
+    );
+
+    useEffect(() => {
+      return () => {
+        cancelPendingHighlight();
+        clearTemporaryHighlight();
+      };
+    }, [cancelPendingHighlight, clearTemporaryHighlight]);
+
     useImperativeHandle(
       ref,
       () => ({
@@ -1521,8 +1696,15 @@ const OriginalPdfViewer = forwardRef<OriginalPdfViewerHandle, OriginalPdfViewerP
         capturePageSnapshot,
         capturePageRegion,
         jumpToPage: handleJumpToPage,
+        highlightTemporaryQuote,
       }),
-      [extractPageText, capturePageSnapshot, capturePageRegion, handleJumpToPage]
+      [
+        extractPageText,
+        capturePageSnapshot,
+        capturePageRegion,
+        handleJumpToPage,
+        highlightTemporaryQuote,
+      ]
     );
 
     // User manual scroll handler using RAF + geometric page detection

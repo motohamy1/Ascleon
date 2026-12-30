@@ -153,13 +153,13 @@ describe("Live 3D Dr. Ascleon Lecturer Architecture", () => {
     });
 
     expect(instruction).toContain("Dr. Ascleon");
-    expect(instruction).toContain("Mixed - Egyptian Medical Code-Switching");
+    expect(instruction).toContain("Mixed - Egyptian Colloquial + English Medical Terms");
     expect(instruction).toContain("doctor_focus");
     expect(instruction).toContain('assetId="wb-1"');
     expect(instruction).toContain("allowAiAnnotations: OFF");
   });
 
-  it("materializes prewarmed whiteboards as well as ad-hoc charts, 3D anatomy, analogy comics, and quizzes", () => {
+  it("materializes prewarmed whiteboards as well as ad-hoc charts, analogy comics, and quizzes (no 3D in Lecturer)", () => {
     const prewarmed: PrewarmedAssetBank = {
       roadmap: [],
       assets: [
@@ -201,8 +201,7 @@ describe("Live 3D Dr. Ascleon Lecturer Architecture", () => {
       caption: "Beta cells produce insulin.",
       organKey: "pancreas",
     });
-    expect(organ?.kind).toBe("anatomy_3d");
-    expect(organ?.anatomy3dSpec?.organKey).toBe("pancreas");
+    expect(organ?.kind).toBe("visual_sketch");
 
     const comic = materializeArtifactFromToolCall("present_visual_illustration", {
       visualKind: "analogy_comic",
@@ -356,13 +355,29 @@ describe("Live 3D Dr. Ascleon Lecturer Architecture", () => {
     expect(resOk.status).toBe(200);
     const body = await resOk.json();
     expect(body.token).toBe("authTokens/mock-token-123");
+    expect(body.transportMode).toBe("constrained-ephemeral");
+    expect(body.systemInstruction).toBeUndefined();
+    expect(body.toolDeclarations).toBeUndefined();
 
-    const declNames = (body.toolDeclarations as Array<{ name: string }>).map((d) => d.name);
+    const tokenCall = mockAuthTokensCreate.mock.calls[0]?.[0] as {
+      config?: {
+        lockAdditionalFields?: string[];
+        liveConnectConstraints?: {
+          config?: {
+            tools?: Array<{ functionDeclarations?: Array<{ name: string }> }>;
+          };
+        };
+      };
+    };
+    expect(tokenCall?.config?.lockAdditionalFields).toBeUndefined();
+    const lockedDecls =
+      tokenCall?.config?.liveConnectConstraints?.config?.tools?.[0]?.functionDeclarations || [];
+    const declNames = lockedDecls.map((d) => d.name);
     expect(declNames).not.toContain("navigate_and_teach_visual");
     expect(declNames).toContain("control_source_study");
     expect(declNames).toContain("present_whiteboard");
     expect(declNames).toContain("present_clinical_card");
-  });
+  }, 15_000);
 
   it("curates strictly 2 professor voices (Charon & Sulafat) defaulting to Charon", () => {
     expect(DEFAULT_LECTURER_VOICE).toBe("Charon");

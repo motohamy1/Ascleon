@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Handle, Position } from "@xyflow/react";
-import { FileText, Image as ImageIcon, Layers, Loader2, Sparkles } from "lucide-react";
+import { FileText, Image as ImageIcon, Layers, Loader2, Maximize2, Sparkles, X } from "lucide-react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import { BiDiText } from "@/components/ui/BiDiText";
 import type { FigureRectPct, LayeredExhibitPayload } from "@/types/lecturer";
@@ -26,6 +26,7 @@ export function LayeredExhibitNode({ data }: LayeredExhibitNodeProps) {
   const { exhibit, figureRef, pageAnchor, isActive, fraction = 0 } = data;
   const [cropUrl, setCropUrl] = useState<string | null>(null);
   const [selectedPinIdx, setSelectedPinIdx] = useState<number | null>(null);
+  const [isZoomOpen, setIsZoomOpen] = useState(false);
 
   const isPdfFigure = exhibit.kind === "pdf_figure" && Boolean(figureRef);
 
@@ -57,17 +58,20 @@ export function LayeredExhibitNode({ data }: LayeredExhibitNodeProps) {
   const visualSrc = isPdfFigure ? cropUrl : exhibit.imageUrl;
 
   const badgeLabel =
-    exhibit.kind === "analogy_comic"
-      ? "Analogy Comic"
-      : exhibit.kind === "pdf_figure"
-        ? "Source Figure"
-        : exhibit.kind === "clinical_chart"
-          ? "Clinical Map"
-          : "Clinical Illustration";
+    exhibit.kind === "concept_infographic"
+      ? "Concept Summary Art"
+      : exhibit.kind === "analogy_comic"
+        ? "Analogy Comic"
+        : exhibit.kind === "pdf_figure"
+          ? "Source Figure"
+          : exhibit.kind === "clinical_chart"
+            ? "Clinical Map"
+            : "Clinical Illustration";
 
   return (
     <div
-      className={`w-[380px] rounded-2xl border-2 bg-[var(--study-surface-solid)] p-3.5 text-[var(--study-text)] shadow-[var(--study-shadow-lg)] ${
+      data-professor-mark-id={`exhibit-${data.sectionIndex}`}
+      className={`w-[420px] rounded-2xl border-2 bg-[var(--study-surface-solid)] p-3.5 text-[var(--study-text)] shadow-[var(--study-shadow-lg)] transition-all duration-300 ${
         isActive
           ? "border-[color:var(--orange)] ring-2 ring-[color:var(--orange)]/30"
           : "border-[var(--study-border-strong)]"
@@ -113,59 +117,117 @@ export function LayeredExhibitNode({ data }: LayeredExhibitNodeProps) {
         <BiDiText text={exhibit.title} />
       </h3>
 
-      <div className="nodrag relative h-[195px] w-full overflow-hidden rounded-xl border border-[var(--study-border)] bg-[#FCFBF8]">
+      <div className="nodrag relative min-h-[195px] w-full overflow-hidden rounded-xl border border-[var(--study-border)] bg-[#FCFBF8]">
         {visualSrc ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={visualSrc}
-            alt={exhibit.title}
-            className="h-full w-full object-contain"
-          />
+          <>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={visualSrc}
+              alt={exhibit.title}
+              className="h-[195px] w-full cursor-zoom-in object-contain"
+              onClick={() => setIsZoomOpen(true)}
+            />
+            <button
+              type="button"
+              onClick={() => setIsZoomOpen(true)}
+              className="nodrag absolute right-2 top-2 z-20 flex size-7 cursor-pointer items-center justify-center rounded-full border border-slate-300/80 bg-white/90 text-slate-700 shadow-xs hover:border-[color:var(--orange)] hover:text-[color:var(--orange)]"
+              title="Zoom illustration"
+            >
+              <Maximize2 className="size-3.5" />
+            </button>
+          </>
         ) : isPdfFigure ? (
-          <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500">
+          <div className="flex h-[195px] items-center justify-center gap-2 text-xs text-slate-500">
             <Loader2 className="size-4 animate-spin text-[color:var(--orange)]" />
             <span>Cropping figure p. {figureRef?.pageNumber}...</span>
           </div>
         ) : (
-          <div className="flex h-full flex-col items-center justify-center bg-gradient-to-br from-[#FCFBF8] to-[#F3EFE6] px-4 text-center">
-            <span className="mb-1 text-[10px] font-bold uppercase tracking-wider text-teal-700">
-              Ascleon Layered Visual Map
-            </span>
-            <span className="text-xs font-medium text-slate-600">
-              {callouts.length > 0
-                ? "Interactive clinical callout pins active"
-                : "Synced with primary whiteboard diagram"}
-            </span>
+          /* Structured Visual Concept Map fallback (when raster image quota is unavailable) */
+          <div className="flex min-h-[195px] flex-col justify-center gap-2 bg-gradient-to-br from-[#FCFBF8] via-[#FAF6EE] to-[#F3EDE0] p-3">
+            {callouts.length > 0 ? (
+              callouts.map((pin, idx) => {
+                const isPinned = highlightedIdx === idx;
+                const badgeCls =
+                  pin.tone === "pathology"
+                    ? "bg-rose-600 text-white"
+                    : pin.tone === "pearl"
+                      ? "bg-amber-500 text-slate-950"
+                      : "bg-teal-700 text-white";
+                const cardBorder = isPinned
+                  ? "border-[color:var(--orange)] bg-white shadow-sm ring-1 ring-[color:var(--orange)]/35"
+                  : pin.tone === "pathology"
+                    ? "border-rose-200 bg-white/90"
+                    : pin.tone === "pearl"
+                      ? "border-amber-200 bg-white/90"
+                      : "border-teal-200 bg-white/90";
+                return (
+                  <button
+                    key={pin.id}
+                    type="button"
+                    data-professor-mark-id={`exhibit-${data.sectionIndex}-pin-${idx}`}
+                    onClick={() => setSelectedPinIdx((prev) => (prev === idx ? null : idx))}
+                    className={`nodrag flex w-full cursor-pointer items-start gap-2 rounded-xl border px-2.5 py-1.5 text-left transition ${cardBorder}`}
+                  >
+                    <span
+                      className={`mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full text-[10px] font-black ${badgeCls}`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[11.5px] font-bold text-slate-900">
+                        <BiDiText text={pin.label} />
+                      </div>
+                      {pin.detail && (
+                        <div className="line-clamp-2 text-[10.5px] leading-snug text-slate-600">
+                          <BiDiText text={pin.detail} />
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            ) : (
+              <div className="px-3 text-center">
+                <span className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-teal-700">
+                  Visual Concept Summary
+                </span>
+                <span className="text-xs font-medium text-slate-600">
+                  Synced with the primary whiteboard diagram
+                </span>
+              </div>
+            )}
           </div>
         )}
 
-        {callouts.map((pin, idx) => {
-          const isPinned = highlightedIdx === idx;
-          const pinTone =
-            pin.tone === "pathology"
-              ? "bg-rose-600 text-white"
-              : pin.tone === "pearl"
-                ? "bg-amber-500 text-slate-950"
-                : "bg-teal-700 text-white";
+        {visualSrc &&
+          callouts.map((pin, idx) => {
+            const isPinned = highlightedIdx === idx;
+            const pinTone =
+              pin.tone === "pathology"
+                ? "bg-rose-600 text-white"
+                : pin.tone === "pearl"
+                  ? "bg-amber-500 text-slate-950"
+                  : "bg-teal-700 text-white";
 
-          return (
-            <button
-              key={pin.id}
-              type="button"
-              onClick={() => setSelectedPinIdx((prev) => (prev === idx ? null : idx))}
-              style={{ left: `${pin.xPct}%`, top: `${pin.yPct}%` }}
-              className={`nodrag absolute flex size-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-white text-[11px] font-extrabold shadow-md transition-transform ${pinTone} ${
-                isPinned ? "z-20 scale-125 ring-4 ring-[color:var(--orange)]/40" : "z-10 hover:scale-110"
-              }`}
-              title={pin.label}
-            >
-              {idx + 1}
-            </button>
-          );
-        })}
+            return (
+              <button
+                key={pin.id}
+                type="button"
+                data-professor-mark-id={`exhibit-${data.sectionIndex}-pin-${idx}`}
+                onClick={() => setSelectedPinIdx((prev) => (prev === idx ? null : idx))}
+                style={{ left: `${pin.xPct}%`, top: `${pin.yPct}%` }}
+                className={`nodrag absolute flex size-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-white text-[11px] font-extrabold shadow-md transition-transform ${pinTone} ${
+                  isPinned ? "z-20 scale-125 ring-4 ring-[color:var(--orange)]/40" : "z-10 hover:scale-110"
+                }`}
+                title={pin.label}
+              >
+                {idx + 1}
+              </button>
+            );
+          })}
       </div>
 
-      {activeCallout && (
+      {visualSrc && activeCallout && (
         <div className="mt-2.5 rounded-xl border border-[var(--study-border)] bg-[var(--study-surface-muted)] px-3 py-2 text-xs">
           <div className="flex items-center gap-1.5 font-bold">
             <span className="inline-flex size-4 items-center justify-center rounded-full bg-[color:var(--orange)] text-[10px] text-[color:var(--ink)]">
@@ -178,6 +240,38 @@ export function LayeredExhibitNode({ data }: LayeredExhibitNodeProps) {
               <BiDiText text={activeCallout.detail} />
             </p>
           )}
+        </div>
+      )}
+
+      {isZoomOpen && visualSrc && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setIsZoomOpen(false)}
+          className="nodrag fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/75 p-6 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-h-[88vh] max-w-[92vw] overflow-hidden rounded-3xl border border-white/15 bg-[#FCFBF8] p-4 shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => setIsZoomOpen(false)}
+              className="absolute right-3 top-3 flex size-8 cursor-pointer items-center justify-center rounded-full bg-slate-900/80 text-white hover:bg-slate-900"
+              aria-label="Close zoom preview"
+            >
+              <X className="size-4" />
+            </button>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={visualSrc}
+              alt={exhibit.title}
+              className="max-h-[78vh] w-auto rounded-2xl object-contain"
+            />
+            <p className="mt-2 text-center text-xs font-bold text-slate-700">
+              <BiDiText text={exhibit.title} />
+            </p>
+          </div>
         </div>
       )}
     </div>

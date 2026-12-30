@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import React from "react";
 import { Handle, Position } from "@xyflow/react";
 import katex from "katex";
-import { BookmarkPlus, Check, ChevronDown, ChevronUp, FileText, AlertTriangle, Volume2 } from "lucide-react";
+import { AlertTriangle, BookmarkPlus, Check, FileText, GitFork, ShieldAlert } from "lucide-react";
 import { useStudyWorkspace } from "@/components/reader/StudyWorkspaceContext";
 import { BiDiText } from "@/components/ui/BiDiText";
 import type { LectureOutlineItem, LectureSectionSpec } from "@/types/lecturer";
@@ -24,7 +24,6 @@ interface ExplanationCardNodeProps {
 export function ExplanationCardNode({ data }: ExplanationCardNodeProps) {
   const { onNavigateToPage, addAnnotation, weakTopics } = useStudyWorkspace();
   const [pinnedSet, setPinnedSet] = React.useState<Set<number>>(new Set());
-  const [showScript, setShowScript] = useState(false);
 
   const { outlineItem, section, isActive, allowAiAnnotations, sessionId } = data;
   const matchedWeak = weakTopics.find(
@@ -35,10 +34,11 @@ export function ExplanationCardNode({ data }: ExplanationCardNodeProps) {
 
   return (
     <div
-      className={`w-[380px] rounded-2xl border-2 bg-[var(--study-surface-solid)] p-4 text-[var(--study-text)] shadow-[var(--study-shadow-lg)] transition-all ${
+      data-professor-mark-id={`card-${data.sectionIndex}`}
+      className={`w-[464px] rounded-2xl border-2 bg-[var(--study-surface-solid)] p-4 text-[var(--study-text)] shadow-[var(--study-shadow-lg)] transition-all duration-300 ${
         isActive
           ? "border-[color:var(--orange)] ring-2 ring-[color:var(--orange)]/30"
-          : "border-[var(--study-border-strong)] opacity-90"
+          : "border-[var(--study-border-strong)]"
       }`}
     >
       <Handle type="target" position={Position.Left} className="!h-2.5 !w-2.5 !border-0 !bg-[color:var(--orange)]" />
@@ -86,11 +86,44 @@ export function ExplanationCardNode({ data }: ExplanationCardNodeProps) {
           {section.explanationCard.bullets.length > 0 && (
             <ul className="list-disc space-y-1 pl-4 text-[var(--study-text-soft)]">
               {section.explanationCard.bullets.map((b, idx) => (
-                <li key={idx}>
+                <li
+                  key={idx}
+                  data-professor-mark-id={`card-${data.sectionIndex}-bullet-${idx}`}
+                >
                   <BiDiText text={b} />
                 </li>
               ))}
             </ul>
+          )}
+
+          {section.explanationCard.atypicalTwist && (
+            <div className="rounded-xl border border-amber-500/45 bg-amber-500/10 px-3 py-2 text-[11.5px] leading-relaxed text-[var(--study-text)]">
+              <div className="mb-0.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-300">
+                <AlertTriangle className="size-3 shrink-0" />
+                <span>Atypical / Twisted Presentation</span>
+              </div>
+              <BiDiText text={section.explanationCard.atypicalTwist} />
+            </div>
+          )}
+
+          {section.explanationCard.differentialDiscriminator && (
+            <div className="rounded-xl border border-teal-500/40 bg-teal-500/10 px-3 py-2 text-[11.5px] leading-relaxed text-[var(--study-text)]">
+              <div className="mb-0.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300">
+                <GitFork className="size-3 shrink-0" />
+                <span>Key Discriminator</span>
+              </div>
+              <BiDiText text={section.explanationCard.differentialDiscriminator} />
+            </div>
+          )}
+
+          {section.explanationCard.examTrap && (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[11.5px] leading-relaxed text-[var(--study-text)]">
+              <div className="mb-0.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-300">
+                <ShieldAlert className="size-3 shrink-0" />
+                <span>Board Exam Trap</span>
+              </div>
+              <BiDiText text={section.explanationCard.examTrap} />
+            </div>
           )}
 
           {section.explanationCard.katexFormulas &&
@@ -111,27 +144,6 @@ export function ExplanationCardNode({ data }: ExplanationCardNodeProps) {
                 })}
               </div>
             )}
-
-          {section.narrationScript && (
-            <div className="rounded-xl border border-[var(--study-border)] bg-[var(--study-surface-muted)]/60 px-2.5 py-1.5">
-              <button
-                type="button"
-                onClick={() => setShowScript((prev) => !prev)}
-                className="flex w-full cursor-pointer items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[var(--study-text-muted)] hover:text-[var(--study-text)]"
-              >
-                <span className="flex items-center gap-1">
-                  <Volume2 className="size-3 text-[color:var(--orange)]" />
-                  <span>Lecturer Script</span>
-                </span>
-                {showScript ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
-              </button>
-              {showScript && (
-                <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--study-text-soft)]">
-                  <BiDiText text={section.narrationScript} />
-                </p>
-              )}
-            </div>
-          )}
 
           {!allowAiAnnotations &&
             section.highYieldSuggestions &&

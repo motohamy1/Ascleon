@@ -22,6 +22,8 @@ import {
   resolveProfessorVoiceId,
   synthesizeLecturerBeatAudio,
 } from "@/lib/lecturer/bilingual-voice";
+import { resolveProfessorFeatureFlags } from "@/lib/lecturer/professor/flags";
+import { mergeClientScopedPages } from "@/lib/lecturer/live-director";
 import {
   LECTURER_LIVE_PIPELINE_VERSION,
   LectureScopeSchema,
@@ -38,9 +40,19 @@ const CreateLecturerSessionSchema = z.object({
   currentPage: z.number().int().min(1).default(1),
   totalPages: z.number().int().min(1).max(10000).optional(),
   language: z.enum(["en", "ar", "mixed"]).default("en"),
+  arabicDialect: z.enum(["egyptian", "msa"]).optional().default("egyptian"),
   voiceId: z.string().optional(),
-  mode: z.enum(["live", "legacy"]).optional().default("live"),
+  mode: z.enum(["live", "legacy"]).optional().default("legacy"),
   permissions: LecturerPermissionsSchema.optional(),
+  clientScopedPages: z
+    .array(
+      z.object({
+        pageNumber: z.number().int().min(1).max(10000),
+        content: z.string().max(4000),
+      })
+    )
+    .max(25)
+    .optional(),
 });
 
 function isCatalogOrOwnedBook(book: { clerkId?: unknown } | null | undefined, userId: string): boolean {
@@ -132,7 +144,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid lecture session request" }, { status: 400 });
     }
 
-    const { bookId, currentPage, language, mode } = parsed.data;
+    const { bookId, currentPage, language, arabicDialect, mode } = parsed.data;
     const voiceId = resolveProfessorVoiceId(parsed.data.voiceId);
 
     await connectToDatabase();
@@ -166,7 +178,11 @@ export async function POST(req: NextRequest) {
       totalPages,
       requestedScope: parsed.data.scope,
     });
-    const scopeHash = computeScopeHash(String(book._id), scope);
+    const rawScopeHash = computeScopeHash(String(book._id), scope);
+    const scopeHash =
+      (language === "ar" || language === "mixed") && arabicDialect === "msa"
+        ? `${rawScopeHash}-msa`
+        : rawScopeHash;
     const pageSpan = Math.max(1, scope.endPage - scope.startPage + 1);
     const isPrivateBook =
       Boolean(book.clerkId) &&
@@ -357,28 +373,115 @@ export async function POST(req: NextRequest) {
         firstSec &&
         firstSec.status === "ready" &&
         !firstSec.audioUrl &&
-        firstSec.narrationScript?.trim()
+        (firstSec.narrationScript?.trim() ||
+          (Array.isArray(firstSec.teachingCues) && firstSec.teachingCues.length > 0))
       ) {
         try {
+          const profFlags = resolveProfessorFeatureFlags();
+          const teachingCues = firstSec.teachingCues;
+          const narrationText =
+            firstSec.narrationScript?.trim() ||
+            (Array.isArray(teachingCues)
+              ? teachingCues.map((c) => c.spokenText).join(" ").trim()
+              : "");
           const audioResult = await synthesizeLecturerBeatAudio({
             lessonId: String(existingBoard._id),
             sectionIndex: 0,
-            narration: firstSec.narrationScript,
+            narration: narrationText,
             language: existingSession.language,
+            arabicDialect: existingSession.arabicDialect || arabicDialect,
             voiceId: resolveProfessorVoiceId(existingSession.voiceId),
             preferredModel: existingSession.pinnedTtsModel,
             strictPin: false,
+            useVoiceV2: profFlags.professorVoiceV2,
+            ...(profFlags.professorPreciseTiming &&
+            Array.isArray(teachingCues) &&
+            teachingCues.length > 0
+              ? {
+                  cueIds: teachingCues.map((c) => c.id),
+                  cueTexts: teachingCues.map((c) => c.spokenText),
+                }
+              : {}),
           });
-          const healedFirst: LectureSectionSpec = {
-            ...firstSec,
-            audioUrl: audioResult.audioUrl,
-            audioDurationMs: audioResult.audioDurationMs,
-            cues: buildCuesFromNarration(
-              0,
-              firstSec.narrationScript,
-              audioResult.audioDurationMs
-            ),
-          };
+          let healedFirst: LectureSectionSpec;
+          if (Array.isArray(teachingCues) && teachingCues.length > 0) {
+            const anchorEntries =
+              audioResult.cueAnchorMap?.cues.length === teachingCues.length
+                ? audioResult.cueAnchorMap.cues
+                : null;
+            const weights = teachingCues.map((c) =>
+              Math.max(1, c.spokenText.split(/\s+/).filter(Boolean).length)
+            );
+            const totalWeight = weights.reduce((a, b) => a + b, 0);
+            let cursorMs = 0;
+            const updatedTeachingCues = teachingCues.map((cue, idx) => {
+              if (anchorEntries) {
+                return {
+                  ...cue,
+                  startMs: anchorEntries[idx].startMs,
+                  endMs: anchorEntries[idx].endMs,
+                  timingConfidence: audioResult.cueAnchorMap!.confidence,
+                };
+              }
+              const isLast = idx === teachingCues.length - 1;
+              const sliceMs = isLast
+                ? Math.max(500, audioResult.audioDurationMs - cursorMs)
+                : Math.max(
+                    500,
+                    Math.round((weights[idx] / totalWeight) * audioResult.audioDurationMs)
+                  );
+              const startMs = cursorMs;
+              const endMs = Math.min(audioResult.audioDurationMs, startMs + sliceMs);
+              cursorMs = endMs;
+              return { ...cue, startMs, endMs, timingConfidence: "estimated" as const };
+            });
+            const updatedCues = updatedTeachingCues.map((cue, idx) => ({
+              segmentId: `sec-0-cue-${idx}`,
+              nodeId: cue.focusTarget || "board-0",
+              text: cue.spokenText,
+              startMs: cue.startMs,
+              endMs: cue.endMs,
+            }));
+            healedFirst = {
+              ...firstSec,
+              teachingCues: updatedTeachingCues,
+              audioUrl: audioResult.audioUrl,
+              audioDurationMs: audioResult.audioDurationMs,
+              audioStatus: "ready",
+              cues: updatedCues,
+              ...(audioResult.cueAnchorMap ? { cueAnchorMap: audioResult.cueAnchorMap } : {}),
+              timingProvenance: audioResult.timingProvenance ?? "estimated",
+              voiceProfileMeta: {
+                provider: audioResult.provider || "gemini",
+                model: audioResult.model,
+                voiceId: audioResult.voiceId,
+                language: existingSession.language,
+                arabicDialect: existingSession.arabicDialect || arabicDialect,
+                ...(audioResult.fallbackReason ? { fallbackReason: audioResult.fallbackReason } : {}),
+              },
+            };
+          } else {
+            healedFirst = {
+              ...firstSec,
+              audioUrl: audioResult.audioUrl,
+              audioDurationMs: audioResult.audioDurationMs,
+              audioStatus: "ready",
+              cues: buildCuesFromNarration(
+                0,
+                narrationText,
+                audioResult.audioDurationMs
+              ),
+              timingProvenance: audioResult.timingProvenance ?? "estimated",
+              voiceProfileMeta: {
+                provider: audioResult.provider || "gemini",
+                model: audioResult.model,
+                voiceId: audioResult.voiceId,
+                language: existingSession.language,
+                arabicDialect: existingSession.arabicDialect || arabicDialect,
+                ...(audioResult.fallbackReason ? { fallbackReason: audioResult.fallbackReason } : {}),
+              },
+            };
+          }
           existingSections[0] = healedFirst;
           await LessonBoard.updateOne(
             { _id: existingBoard._id },
@@ -447,13 +550,23 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const segments = await BookSegment.find({
+    const segmentsRaw = await BookSegment.find({
       bookId: book._id,
       pageNumber: { $gte: scope.startPage, $lte: scope.endPage },
     })
       .sort({ pageNumber: 1 })
       .select("pageNumber content headings clinicalEntities goldStandards")
       .lean();
+    // Prefer exact live pdf.js page text when provided (prevents shifted multi-page DB chunks from teaching the wrong topic)
+    const segments = parsed.data.clientScopedPages?.length
+      ? mergeClientScopedPages(
+          segmentsRaw,
+          parsed.data.clientScopedPages,
+          scope.startPage,
+          scope.endPage,
+          true
+        )
+      : segmentsRaw;
 
     const rawTopics = (book.blueprint as { topicMap?: { topics?: unknown[] } } | undefined)?.topicMap?.topics;
     const bookHeadings: string[] = Array.isArray(rawTopics)
@@ -471,6 +584,7 @@ export async function POST(req: NextRequest) {
         bookTitle: book.title,
         scope,
         language,
+        arabicDialect,
         segments,
         bookHeadings,
       });
@@ -496,6 +610,7 @@ export async function POST(req: NextRequest) {
             mode: "lecturer",
             scope,
             language,
+            arabicDialect,
             pacing: "auto",
             title: outlineResult.title,
             objective: outlineResult.objective,
@@ -538,6 +653,7 @@ export async function POST(req: NextRequest) {
         scopeHash,
         scope,
         language,
+        arabicDialect,
         voiceId,
         outline,
         isFreeTrial: access.isFreeTrial && !access.isReplay,

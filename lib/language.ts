@@ -1,4 +1,16 @@
 export type StudyLanguage = "en" | "ar" | "mixed";
+export type ArabicDialect = "egyptian" | "msa";
+
+export const DEFAULT_ARABIC_DIALECT: ArabicDialect = "egyptian";
+
+export const ARABIC_DIALECT_OPTIONS: ReadonlyArray<{
+  id: ArabicDialect;
+  label: string;
+  sublabel: string;
+}> = [
+  { id: "egyptian", label: "مصري", sublabel: "عامية مصرية طبية سلسة" },
+  { id: "msa", label: "فصحى", sublabel: "عربية فصحى أكاديمية واضحة" },
+];
 
 export interface LanguageOption {
   id: StudyLanguage;
@@ -10,8 +22,8 @@ export interface LanguageOption {
 
 export const STUDY_LANGUAGES: LanguageOption[] = [
   { id: "en", label: "EN", sublabel: "English only", dir: "ltr" },
-  { id: "ar", label: "عربي", sublabel: "Egyptian Colloquial", dir: "rtl" },
-  { id: "mixed", label: "Mix عربي/EN", sublabel: "مكس مصري + English", dir: "ltr" },
+  { id: "ar", label: "عربي", sublabel: "مصري أو فصحى", dir: "rtl" },
+  { id: "mixed", label: "Mix عربي/EN", sublabel: "مصري أو فصحى + EN", dir: "ltr" },
 ];
 
 export const DEFAULT_STUDY_LANGUAGE: StudyLanguage = "en";
@@ -67,61 +79,4 @@ export function isHallucinatedNoiseTranscript(text: string): boolean {
   }
 
   return false;
-}
-
-/**
- * Builds a strict prompt directive for language mode.
- * - Egyptian Colloquial Arabic (اللهجة المصرية الإكلينيكية زي شرح دكتور وائل)
- * - Mixed Egyptian Arabic + English medical terms
- * - Pure English
- */
-export function buildLanguageDirective(
-  mode: StudyLanguage = "en",
-  target: "voice" | "text" | "json" = "text"
-): string {
-  const jsonRule =
-    target === "json"
-      ? "\nCRITICAL: Keep all JSON keys exactly in English as specified in the schema. Only the user-facing string values should be localized."
-      : "";
-
-  const spokenRule =
-    target === "voice"
-      ? `\nSpoken Delivery & Teaching Cadence:
-- Speak like a brilliant Egyptian/international university professor sitting next to the student: build intuition first, explain *why* and *how* cause leads to effect, use natural academic transitions ("الفكرة الأساسية هنا إن...", "لاحظ بقى ليه ده بيحصل...", "The key intuition is..."), and NEVER merely read or translate the slide text word-for-word.
-- Keep your speech natural, warm, and conversational. Do NOT use markdown symbols (*, #, \`), bullet lists, or emojis because this is being streamed directly as spoken audio.
-ASR & LANGUAGE CONSTRAINTS: The student speaks ONLY in English, Egyptian Arabic (العامية المصرية), or a clinical mix of both. The student does NOT speak Spanish, French, or other languages. Never hallucinate foreign greetings or words (such as Spanish ¿Qué tal?) from ambient noise or breaths.`
-      : "";
-
-  const voiceTeachingStyleAr =
-    target === "voice"
-      ? `\n- TEACHING CADENCE (Voice): Use authentic Egyptian academic storytelling — open with a clear mental picture, unpack the mechanism step-by-step in natural Egyptian dialect, and highlight why an exam trap or clinical rule works that way.`
-      : "";
-
-  const voiceTeachingStyleMixed =
-    target === "voice"
-      ? `\n- TEACHING CADENCE (Voice): Explain the underlying logic and causal reasoning in smooth Egyptian Arabic while keeping every scientific/medical term, pathway, drug, and cutoff in crisp English — teach the concept like a senior registrar or professor on rounds, NEVER just sprinkle a few Arabic filler words around translated slide sentences.`
-      : "";
-
-  switch (mode) {
-    case "ar":
-      return `LANGUAGE DIRECTIVE (عربي - Egyptian Colloquial):
-- You MUST respond strictly in authentic, natural Egyptian Colloquial Arabic (اللهجة المصرية السلسة الحية زي أسلوب كبار أساتذة الطب ودكتور وائل).
-- Explain medical concepts warmly and clearly in Egyptian dialect (e.g. "علشان نفهم الـ case دي كويس", "لاحظ هنا إن العيان بيشتكي من...", "خد بالك من النقطة دي").
-- Keep clinical English terminology available by pairing key terms with their standard English names when first introduced (e.g. "تضخم الغدة الدرقية (Goiter)").${voiceTeachingStyleAr}
-- DYNAMIC OVERRIDE: If the student explicitly asks you in speech or text to switch to English or to Mixed Arabic/English, switch immediately and cheerfully without ever refusing.${jsonRule}${spokenRule}`;
-
-    case "mixed":
-      return `LANGUAGE DIRECTIVE (Mixed - Egyptian Medical Code-Switching):
-- You MUST respond in the authentic clinical Egyptian-English medical mix used by Egyptian medical students, residents, and consultants on clinical rounds.
-- Sentences and conversational framing MUST be in friendly Egyptian Arabic, while ALL medical terms, anatomy, symptoms, diagnoses, drugs, and pathophysiology remain in standard English.
-- Example tone:
-  "الـ swelling ده طالما onset بتاعه gradual و progressive course، يبقى أول حاجة تيجي في بالك benign neoplasm أو chronic inflammation. لكن لو كان sudden ومعه severe pain، نفكر على طول في hematoma أو acute vascular event."${voiceTeachingStyleMixed}
-- DYNAMIC OVERRIDE: If the student explicitly asks you to explain purely in English or purely in Egyptian Arabic, switch immediately and cheerfully without ever refusing.${jsonRule}${spokenRule}`;
-
-    case "en":
-    default:
-      return `LANGUAGE DIRECTIVE (English):
-- Respond primarily in clear, academic, professional English by default.
-- DYNAMIC OVERRIDE: If the student explicitly asks you during the conversation to explain in Arabic (Egyptian Colloquial / العامية المصرية) or Mixed Arabic & English (or asks "اشرح بالعربي" or "can you explain in Arabic?"), you MUST immediately and cheerfully switch to Egyptian Arabic or Mixed mode without ever refusing or apologizing. Academic flexibility is paramount.${jsonRule}${spokenRule}`;
-  }
 }

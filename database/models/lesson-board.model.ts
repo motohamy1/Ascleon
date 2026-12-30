@@ -1,5 +1,5 @@
 import { Document, model, models, Schema } from "mongoose";
-import { StudyLanguage } from "@/lib/language";
+import { ArabicDialect, StudyLanguage } from "@/lib/language";
 import {
   DroppedFactNotice,
   LessonLink,
@@ -21,6 +21,7 @@ export interface ILessonBoardDocument extends Document {
   mode: "whiteboard" | "lecturer";
   scope: WhiteboardScopePayload;
   language: StudyLanguage;
+  arabicDialect?: ArabicDialect;
   pacing: WhiteboardPacing;
   title: string;
   objective: string;
@@ -54,6 +55,7 @@ const LessonBoardSchema = new Schema<ILessonBoardDocument>(
     },
     scope: { type: Schema.Types.Mixed, required: true },
     language: { type: String, enum: ["en", "ar", "mixed"], default: "en", index: true },
+    arabicDialect: { type: String, enum: ["egyptian", "msa"], default: "egyptian" },
     pacing: { type: String, enum: ["auto", "concise", "deep"], default: "auto" },
     title: { type: String, required: true },
     objective: { type: String, default: "" },

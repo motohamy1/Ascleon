@@ -11,8 +11,12 @@ import {
   Square,
   Volume2,
 } from "lucide-react";
-import type { StudyLanguage } from "@/lib/language";
-import { STUDY_LANGUAGES } from "@/lib/language";
+import type { ArabicDialect, StudyLanguage } from "@/lib/language";
+import {
+  ARABIC_DIALECT_OPTIONS,
+  DEFAULT_ARABIC_DIALECT,
+  STUDY_LANGUAGES,
+} from "@/lib/language";
 import {
   buildLecturerTopicCandidates,
   MAX_LECTURER_PAGE_SPAN,
@@ -27,6 +31,7 @@ interface TopicScopeGateProps {
   totalPages: number;
   currentPage: number;
   language: StudyLanguage;
+  arabicDialect?: ArabicDialect;
   voiceId?: string;
   blueprint?: { topicMap?: { topics?: unknown }; chapterMap?: unknown } | null;
   segments?: Array<{ pageNumber: number; headings?: string[] }>;
@@ -39,6 +44,7 @@ interface TopicScopeGateProps {
   initialPermissions?: LecturerPermissions;
   isBootstrapping: boolean;
   onLanguageChange?: (lang: StudyLanguage) => void;
+  onArabicDialectChange?: (dialect: ArabicDialect) => void;
   onVoiceChange?: (voiceId: string) => void;
   onStart: (scope: LectureScope, permissions: LecturerPermissions) => void;
 }
@@ -48,6 +54,7 @@ export function TopicScopeGate({
   totalPages,
   currentPage,
   language,
+  arabicDialect = DEFAULT_ARABIC_DIALECT,
   voiceId = DEFAULT_LECTURER_VOICE,
   blueprint,
   segments,
@@ -55,6 +62,7 @@ export function TopicScopeGate({
   initialPermissions,
   isBootstrapping,
   onLanguageChange,
+  onArabicDialectChange,
   onVoiceChange,
   onStart,
 }: TopicScopeGateProps) {
@@ -85,56 +93,15 @@ export function TopicScopeGate({
     [voiceId]
   );
 
-  const [hasUserEditedScope, setHasUserEditedScope] = useState(false);
-  const [scopeMode, setScopeMode] = useState<"topic" | "range">("range");
-  const [selectedTopicTitle, setSelectedTopicTitle] = useState<string | undefined>(undefined);
-  const [startPage, setStartPage] = useState<number>(safeCurrentPage);
-  const [endPage, setEndPage] = useState<number>(() =>
-    Math.min(safeTotalPages, safeCurrentPage + 11)
-  );
-  const [startInput, setStartInput] = useState<string>(String(safeCurrentPage));
-  const [endInput, setEndInput] = useState<string>(
-    String(Math.min(safeTotalPages, safeCurrentPage + 11))
-  );
-  const [spanWarning, setSpanWarning] = useState<string | null>(null);
-  const [permissions, setPermissions] = useState<LecturerPermissions>(
-    () =>
-      initialPermissions || {
-        syncPdfPages: true,
-        allowAiAnnotations: true,
-      }
-  );
-
-  const [isPreviewLoading, setIsPreviewLoading] = useState(false);
-  const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
-  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
-
-  const stopVoicePreview = useCallback(() => {
-    if (previewAudioRef.current) {
-      try {
-        previewAudioRef.current.pause();
-        previewAudioRef.current.src = "";
-      } catch {
-      }
-      previewAudioRef.current = null;
-    }
-    setIsPreviewPlaying(false);
-    setIsPreviewLoading(false);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      stopVoicePreview();
-    };
-  }, [stopVoicePreview]);
-
-  useEffect(() => {
-    stopVoicePreview();
-  }, [resolvedVoiceId, language, stopVoicePreview]);
-
-  useEffect(() => {
-    if (hasUserEditedScope) return;
-
+  const defaultScope = useMemo<{
+    scopeMode: "topic" | "range";
+    selectedTopicTitle: string | undefined;
+    startPage: number;
+    endPage: number;
+    startInput: string;
+    endInput: string;
+    spanWarning: string | null;
+  }>(() => {
     if (
       initialStudyScope &&
       (initialStudyScope.type === "topic" || initialStudyScope.type === "range")
@@ -142,19 +109,19 @@ export function TopicScopeGate({
       const s = Math.max(1, Math.min(safeTotalPages, initialStudyScope.startPage || safeCurrentPage));
       const maxE = Math.min(safeTotalPages, s + MAX_LECTURER_PAGE_SPAN - 1);
       const e = Math.max(s, Math.min(maxE, initialStudyScope.endPage || s));
-      setStartPage(s);
-      setEndPage(e);
-      setStartInput(String(s));
-      setEndInput(String(e));
-      if (initialStudyScope.type === "topic" && initialStudyScope.topicTitle) {
-        setScopeMode("topic");
-        setSelectedTopicTitle(initialStudyScope.topicTitle);
-      } else {
-        setScopeMode("range");
-        setSelectedTopicTitle(undefined);
-      }
-      setSpanWarning(null);
-      return;
+      return {
+        scopeMode:
+          initialStudyScope.type === "topic" && initialStudyScope.topicTitle
+            ? "topic"
+            : "range",
+        selectedTopicTitle:
+          initialStudyScope.type === "topic" ? initialStudyScope.topicTitle : undefined,
+        startPage: s,
+        endPage: e,
+        startInput: String(s),
+        endInput: String(e),
+        spanWarning: null,
+      };
     }
 
     if (detectedTopic) {
@@ -164,55 +131,107 @@ export function TopicScopeGate({
           safeCurrentPage,
           Math.min(safeTotalPages, detectedTopic.endPage, safeCurrentPage + 9)
         );
-        setScopeMode("range");
-        setSelectedTopicTitle(undefined);
-        setStartPage(safeCurrentPage);
-        setEndPage(rangeEnd);
-        setStartInput(String(safeCurrentPage));
-        setEndInput(String(rangeEnd));
-        setSpanWarning(null);
-        return;
+        return {
+          scopeMode: "range",
+          selectedTopicTitle: undefined,
+          startPage: safeCurrentPage,
+          endPage: rangeEnd,
+          startInput: String(safeCurrentPage),
+          endInput: String(rangeEnd),
+          spanWarning: null,
+        };
       }
       const e = Math.max(
         s,
         Math.min(safeTotalPages, detectedTopic.endPage, s + MAX_LECTURER_PAGE_SPAN - 1)
       );
-      setScopeMode("topic");
-      setSelectedTopicTitle(detectedTopic.title);
-      setStartPage(s);
-      setEndPage(e);
-      setStartInput(String(s));
-      setEndInput(String(e));
-      setSpanWarning(null);
-      return;
+      return {
+        scopeMode: "topic",
+        selectedTopicTitle: detectedTopic.title,
+        startPage: s,
+        endPage: e,
+        startInput: String(s),
+        endInput: String(e),
+        spanWarning: null,
+      };
     }
 
     if (safeTotalPages <= 30) {
-      setScopeMode("range");
-      setSelectedTopicTitle(undefined);
-      setStartPage(1);
-      setEndPage(safeTotalPages);
-      setStartInput("1");
-      setEndInput(String(safeTotalPages));
-      setSpanWarning(null);
-      return;
+      return {
+        scopeMode: "range",
+        selectedTopicTitle: undefined,
+        startPage: 1,
+        endPage: safeTotalPages,
+        startInput: "1",
+        endInput: String(safeTotalPages),
+        spanWarning: null,
+      };
     }
 
     const fallbackEnd = Math.min(safeTotalPages, safeCurrentPage + 11);
-    setScopeMode("range");
-    setSelectedTopicTitle(undefined);
-    setStartPage(safeCurrentPage);
-    setEndPage(fallbackEnd);
-    setStartInput(String(safeCurrentPage));
-    setEndInput(String(fallbackEnd));
-    setSpanWarning(null);
-  }, [
-    hasUserEditedScope,
-    initialStudyScope,
-    detectedTopic,
-    safeTotalPages,
-    safeCurrentPage,
-  ]);
+    return {
+      scopeMode: "range",
+      selectedTopicTitle: undefined,
+      startPage: safeCurrentPage,
+      endPage: fallbackEnd,
+      startInput: String(safeCurrentPage),
+      endInput: String(fallbackEnd),
+      spanWarning: null,
+    };
+  }, [initialStudyScope, detectedTopic, safeTotalPages, safeCurrentPage]);
+
+  const [customScope, setCustomScope] = useState<typeof defaultScope | null>(null);
+  const effectiveScope = customScope ?? defaultScope;
+  const {
+    scopeMode,
+    selectedTopicTitle,
+    startPage,
+    endPage,
+    startInput,
+    endInput,
+    spanWarning,
+  } = effectiveScope;
+
+  const [permissions, setPermissions] = useState<LecturerPermissions>(
+    () =>
+      initialPermissions || {
+        syncPdfPages: true,
+        allowAiAnnotations: true,
+      }
+  );
+
+  const previewKey = `${resolvedVoiceId}:${language}:${arabicDialect}`;
+  const [previewState, setPreviewState] = useState<{
+    key: string;
+    loading: boolean;
+    playing: boolean;
+  }>({ key: "", loading: false, playing: false });
+  const isPreviewLoading = previewState.key === previewKey && previewState.loading;
+  const isPreviewPlaying = previewState.key === previewKey && previewState.playing;
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  const pausePreviewAudioOnly = useCallback(() => {
+    if (previewAudioRef.current) {
+      try {
+        previewAudioRef.current.pause();
+        previewAudioRef.current.src = "";
+      } catch {
+      }
+      previewAudioRef.current = null;
+    }
+  }, []);
+
+  const stopVoicePreview = useCallback(() => {
+    pausePreviewAudioOnly();
+    setPreviewState({ key: "", loading: false, playing: false });
+  }, [pausePreviewAudioOnly]);
+
+  useEffect(() => {
+    pausePreviewAudioOnly();
+    return () => {
+      pausePreviewAudioOnly();
+    };
+  }, [resolvedVoiceId, language, arabicDialect, pausePreviewAudioOnly]);
 
   const commitDraftBounds = useCallback(
     (rawStart: string, rawEnd: string): { start: number; end: number } => {
@@ -227,16 +246,20 @@ export function TopicScopeGate({
       const maxAllowedEnd = Math.min(safeTotalPages, s + MAX_LECTURER_PAGE_SPAN - 1);
       const e = Math.min(rawE, maxAllowedEnd);
 
-      if (rawE > maxAllowedEnd) {
-        setSpanWarning(`Single lecture sessions cover up to ${MAX_LECTURER_PAGE_SPAN} pages (clamped to p.${e}).`);
-      } else {
-        setSpanWarning(null);
-      }
+      const warning =
+        rawE > maxAllowedEnd
+          ? `Single lecture sessions cover up to ${MAX_LECTURER_PAGE_SPAN} pages (clamped to p.${e}).`
+          : null;
 
-      setStartPage(s);
-      setEndPage(e);
-      setStartInput(String(s));
-      setEndInput(String(e));
+      setCustomScope({
+        scopeMode: "range",
+        selectedTopicTitle: undefined,
+        startPage: s,
+        endPage: e,
+        startInput: String(s),
+        endInput: String(e),
+        spanWarning: warning,
+      });
       return { start: s, end: e };
     },
     [endPage, safeTotalPages, startPage]
@@ -244,17 +267,18 @@ export function TopicScopeGate({
 
   const applyPresetRange = useCallback(
     (s: number, e: number) => {
-      setHasUserEditedScope(true);
-      setScopeMode("range");
-      setSelectedTopicTitle(undefined);
       const validS = Math.max(1, Math.min(safeTotalPages, s));
       const maxE = Math.min(safeTotalPages, validS + MAX_LECTURER_PAGE_SPAN - 1);
       const validE = Math.max(validS, Math.min(maxE, e));
-      setStartPage(validS);
-      setEndPage(validE);
-      setStartInput(String(validS));
-      setEndInput(String(validE));
-      setSpanWarning(null);
+      setCustomScope({
+        scopeMode: "range",
+        selectedTopicTitle: undefined,
+        startPage: validS,
+        endPage: validE,
+        startInput: String(validS),
+        endInput: String(validE),
+        spanWarning: null,
+      });
     },
     [safeTotalPages]
   );
@@ -264,38 +288,37 @@ export function TopicScopeGate({
       stopVoicePreview();
       return;
     }
-    setIsPreviewLoading(true);
+    const activeKey = previewKey;
+    setPreviewState({ key: activeKey, loading: true, playing: false });
     try {
       const res = await fetch("/api/whiteboard/voices/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ voiceId: resolvedVoiceId, language }),
+        body: JSON.stringify({ voiceId: resolvedVoiceId, language, arabicDialect }),
       });
       if (!res.ok) {
-        setIsPreviewLoading(false);
+        setPreviewState({ key: "", loading: false, playing: false });
         return;
       }
       const data = await res.json();
       if (!data?.audioUrl) {
-        setIsPreviewLoading(false);
+        setPreviewState({ key: "", loading: false, playing: false });
         return;
       }
       const audio = new Audio(data.audioUrl);
       previewAudioRef.current = audio;
       audio.onended = () => {
-        setIsPreviewPlaying(false);
+        setPreviewState({ key: "", loading: false, playing: false });
       };
       audio.onerror = () => {
-        setIsPreviewPlaying(false);
+        setPreviewState({ key: "", loading: false, playing: false });
       };
       await audio.play();
-      setIsPreviewPlaying(true);
+      setPreviewState({ key: activeKey, loading: false, playing: true });
     } catch {
-      setIsPreviewPlaying(false);
-    } finally {
-      setIsPreviewLoading(false);
+      setPreviewState({ key: "", loading: false, playing: false });
     }
-  }, [isPreviewPlaying, language, resolvedVoiceId, stopVoicePreview]);
+  }, [isPreviewPlaying, language, arabicDialect, previewKey, resolvedVoiceId, stopVoicePreview]);
 
   const draftStartNum = parseInt(startInput, 10);
   const draftEndNum = parseInt(endInput, 10);
@@ -358,14 +381,15 @@ export function TopicScopeGate({
                     key={`${c.title}-${idx}`}
                     type="button"
                     onClick={() => {
-                      setHasUserEditedScope(true);
-                      setScopeMode("topic");
-                      setSelectedTopicTitle(c.title);
-                      setStartPage(c.startPage);
-                      setEndPage(clampedEnd);
-                      setStartInput(String(c.startPage));
-                      setEndInput(String(clampedEnd));
-                      setSpanWarning(null);
+                      setCustomScope({
+                        scopeMode: "topic",
+                        selectedTopicTitle: c.title,
+                        startPage: c.startPage,
+                        endPage: clampedEnd,
+                        startInput: String(c.startPage),
+                        endInput: String(clampedEnd),
+                        spanWarning: null,
+                      });
                     }}
                     className={`cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                       isSelected
@@ -403,6 +427,25 @@ export function TopicScopeGate({
                 </button>
               ))}
             </div>
+            {(language === "ar" || language === "mixed") && (
+              <div className="mt-1.5 flex gap-1" role="group" aria-label="Arabic dialect">
+                {ARABIC_DIALECT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onArabicDialectChange?.(opt.id)}
+                    title={opt.sublabel}
+                    className={`flex-1 cursor-pointer rounded-lg border px-1.5 py-1 text-[10px] font-bold transition-colors ${
+                      arabicDialect === opt.id
+                        ? "border-[color:var(--orange)] bg-[color:var(--orange)]/15 text-[color:var(--orange)]"
+                        : "border-[var(--study-border)] bg-[var(--study-surface-solid)] text-[var(--study-text-muted)] hover:text-[var(--study-text)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div>
@@ -471,11 +514,13 @@ export function TopicScopeGate({
                 onChange={(e) => {
                   const val = e.target.value;
                   if (!/^\d*$/.test(val)) return;
-                  setHasUserEditedScope(true);
-                  setScopeMode("range");
-                  setSelectedTopicTitle(undefined);
-                  setStartInput(val);
-                  setSpanWarning(null);
+                  setCustomScope((prev) => ({
+                    ...(prev ?? defaultScope),
+                    scopeMode: "range",
+                    selectedTopicTitle: undefined,
+                    startInput: val,
+                    spanWarning: null,
+                  }));
                 }}
                 onBlur={() => {
                   commitDraftBounds(startInput, endInput);
@@ -501,11 +546,13 @@ export function TopicScopeGate({
                 onChange={(e) => {
                   const val = e.target.value;
                   if (!/^\d*$/.test(val)) return;
-                  setHasUserEditedScope(true);
-                  setScopeMode("range");
-                  setSelectedTopicTitle(undefined);
-                  setEndInput(val);
-                  setSpanWarning(null);
+                  setCustomScope((prev) => ({
+                    ...(prev ?? defaultScope),
+                    scopeMode: "range",
+                    selectedTopicTitle: undefined,
+                    endInput: val,
+                    spanWarning: null,
+                  }));
                 }}
                 onBlur={() => {
                   commitDraftBounds(startInput, endInput);

@@ -261,6 +261,8 @@ export async function retrieveFromBookRAG(params: {
   activePage?: number;
   livePageText?: string;
   topK?: number;
+  embedTimeoutMs?: number;
+  skipSecondaryEmbed?: boolean;
 }): Promise<BookRagRetrievalResult> {
   const {
     bookId,
@@ -269,6 +271,8 @@ export async function retrieveFromBookRAG(params: {
     activePage = 1,
     livePageText = "",
     topK = 4,
+    embedTimeoutMs = 3500,
+    skipSecondaryEmbed = false,
   } = params;
 
   const cleanLiveText = (livePageText || "").trim();
@@ -299,7 +303,7 @@ export async function retrieveFromBookRAG(params: {
     Book.findById(bookId)
       .select("title domain subspecialty blueprint")
       .lean(),
-    shouldEmbedQuery ? embedQuery(query, { timeoutMs: 3500 }).catch(() => null) : Promise.resolve(null),
+    shouldEmbedQuery ? embedQuery(query, { timeoutMs: embedTimeoutMs }).catch(() => null) : Promise.resolve(null),
   ]);
 
   const primaryField = book?.domain || book?.blueprint?.primaryField || "General Academic";
@@ -578,8 +582,8 @@ export async function retrieveFromBookRAG(params: {
       : query;
 
   const effectiveQueryEmbedding =
-    alignmentStatus === "misaligned_fallback" && hasRealLiveText
-      ? await embedQuery(effectiveQuery, { timeoutMs: 3500 }).catch(() => queryEmbedding)
+    !skipSecondaryEmbed && alignmentStatus === "misaligned_fallback" && hasRealLiveText
+      ? await embedQuery(effectiveQuery, { timeoutMs: embedTimeoutMs }).catch(() => queryEmbedding)
       : queryEmbedding;
 
   const queryTokens = Array.from(new Set(tokenizeText(effectiveQuery)));
